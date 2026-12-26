@@ -1,0 +1,156 @@
+{
+ "agent-guard-pre-numbers-01": {
+  "finding": "agent-guard pre allows a blocked command when the payload holds a very long integer",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-5.md"
+ },
+ "api-get-activity-query-01": {
+  "finding": "HTTP API: an integer past the 64-bit range reaches SQLite and the request ends in a 500",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-8.md"
+ },
+ "api-get-pipeline-math-query-01": {
+  "finding": "HTTP API: NaN and Infinity reach arithmetic and the response encoder",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-9.md"
+ },
+ "api-get-review-queue-query-01": {
+  "finding": "HTTP API: an integer past the 64-bit range reaches SQLite and the request ends in a 500",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-8.md"
+ },
+ "api-get-suggestions-query-01": {
+  "finding": "HTTP API: an integer past the 64-bit range reaches SQLite and the request ends in a 500",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-8.md"
+ },
+ "api-patch-tasks-task-sprint-body-01": {
+  "finding": "HTTP API: body fields of the wrong type reach SQL and string methods in handlers that take a raw dict",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-10.md"
+ },
+ "api-post-agents-body-01": {
+  "finding": "HTTP API: body fields of the wrong type reach SQL and string methods in handlers that take a raw dict",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-10.md"
+ },
+ "api-post-claim-next-body-01": {
+  "finding": "HTTP API: body fields of the wrong type reach SQL and string methods in handlers that take a raw dict",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-10.md"
+ },
+ "api-post-session-events-body-01": {
+  "finding": "HTTP API: NaN and Infinity reach arithmetic and the response encoder",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-9.md"
+ },
+ "api-post-tasks-bulk-accept-body-01": {
+  "finding": "HTTP API: body fields of the wrong type reach SQL and string methods in handlers that take a raw dict",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-10.md"
+ },
+ "api-post-tasks-task-blocked-body-01": {
+  "also": [
+   "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-11.md"
+  ],
+  "finding": "HTTP API: body fields of the wrong type reach SQL and string methods in handlers that take a raw dict",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-10.md"
+ },
+ "api-post-tasks-task-claim-body-01": {
+  "finding": "HTTP API: body fields of the wrong type reach SQL and string methods in handlers that take a raw dict",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-10.md"
+ },
+ "api-post-tasks-task-result-body-01": {
+  "also": [
+   "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-11.md"
+  ],
+  "finding": "HTTP API: body fields of the wrong type reach SQL and string methods in handlers that take a raw dict",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-10.md"
+ },
+ "api-post-tasks-task-run-envelope-body-01": {
+  "finding": "HTTP API: body fields of the wrong type reach SQL and string methods in handlers that take a raw dict",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-10.md"
+ },
+ "delegate-ledger-keeps-bom-01": {
+  "finding": "A byte order mark at the start of a JSONL store hides its first record",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-3.md"
+ },
+ "delegate-ledger-list-nan-infinity-01": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "delegate-ledger-list-nan-infinity-03": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "delegate-ledger-list-nan-infinity-05": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "delegate-ledger-list-numbers-01": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "delegate-ledger-list-numbers-05": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "delegate-ledger-record-half-written-01": {
+  "finding": "delegate-ledger record glues its row onto a torn last line and reports success",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-2.md"
+ },
+ "delegate-ledger-record-half-written-02": {
+  "finding": "delegate-ledger record glues its row onto a torn last line and reports success",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-2.md"
+ },
+ "delegate-ledger-record-truncated-01": {
+  "finding": "delegate-ledger record glues its row onto a torn last line and reports success",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-2.md"
+ },
+ "delegate-ledger-stats-nan-infinity-03": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "intent-queue-keeps-bom-01": {
+  "finding": "A byte order mark at the start of a JSONL store hides its first record",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-3.md"
+ },
+ "intent-queue-list-nan-infinity-01": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "loop-queue-keeps-bom-01": {
+  "finding": "A byte order mark at the start of a JSONL store hides its first record",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-3.md"
+ },
+ "loop-queue-list-nan-infinity-01": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "loop-queue-list-nan-infinity-02": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "loop-queue-list-numbers-01": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "memoryctl-add-long-line-02": {
+  "finding": "memoryctl add spends seconds on one long line: the PII pattern backtracks quadratically",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-6.md"
+ },
+ "tool-use-eval-run-deep-nesting-03": {
+  "finding": "tool-use-eval extract_answer is quadratic in the number of opening braces",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-7.md"
+ },
+ "tool-use-eval-run-nan-infinity-02": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "win-log-keeps-bom-01": {
+  "finding": "A byte order mark at the start of a JSONL store hides its first record",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-3.md"
+ },
+ "win-log-list-nan-infinity-01": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "win-log-list-nan-infinity-02": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ },
+ "win-log-match-nan-infinity-02": {
+  "finding": "NaN and Infinity held in a store are printed back under --json as bare constants",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/ugly-inputs-to-dataflow-sweep-1.md"
+ }
+}

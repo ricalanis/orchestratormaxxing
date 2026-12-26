@@ -1,0 +1,29 @@
+{
+ "argv": [
+  "list",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/orchestration-wins.jsonl": "base64:eyJpZCI6ICJ3aW4tZjM4ZDI5NDciLCAidHMiOiAiMjAyNi0xMi0yNFQxMjowMDowMFoiLCAidGFza19jbGFzcyI6ICJmaXJzdC1wYXNzLWNvZGUiLCAic2hhcGUiOiAiZmFub3V0LTIiLCAid29ya2VycyI6IFsiZ2xtLTUuNCIsICJraW1pLWszIl0sICJzdXJ2aXZvcnMiOiAwLCAiZGVsaXZlcmVkIjogdHJ1ZSwgImNvc3RfdXNkIjogMC4xLCAiY29udHJhY3QiOiAicGFyc2VyIGhhbmRsZXMgZW1wdHkgaW5wdXQiLCAic3RhdHVzIjogImFjdGl2ZSIsICJhc3N1bXB0aW9ucyI6IFtdLCAiZXhjZXB0aW9ucyI6IFtdLCAic3VwcG9ydGVkX2Nhc2VzIjogW10sICJzcGVjaWZpY2l0eV9jb21wbGV0ZSI6IGZhbHNlfQp7ImlkIjogIndpbi0wMGMwZmZlZSIsICJ0cyI6ICIyMDI2LTExLTE1VDA3OjMwOjAwWiIsICJ0YXNrX2NsYXNzIjogImZpcnN0LXBhc3MtY29kZSIsICJzaGFwZSI67aCAICJzaW5nbGUiLCAid29ya2VycyI6IFsiZGVlcHNlZWstdjQuMS1mbGFzaCJdLCAic3Vydml2b3JzIjogMCwgImRlbGl2ZXJlZCI6IHRydWUsICJjb3N0X3VzZCI6IG51bGwsICJjb250cmFjdCI6ICJzb3J0cyBhIGxpc3QiLCAic3RhdHVzIjogImRlbW90ZWQiLCAiYXNzdW1wdGlvbnMiOiBbImFzY2lpIl0sICJleGNlcHRpb25zIjogWyJlbXB0eSJdLCAic3VwcG9ydGVkX2Nhc2VzIjogWyJzb3J0ZWQiLCAicmV2ZXJzZWQiXSwgInNwZWNpZmljaXR5X2NvbXBsZXRlIjogdHJ1ZSwgIm5vdGUiOiAicmVncmVzc2VkIn0KeyJpZCI6ICJ3aW4tMTIzNDU2NzgiLCAidHMiOiAiMjAyNi0xMi0yNFQxMjowMDowMFoiLCAidGFza19jbGFzcyI6ICJyZXZpZXciLCAic2hhcGUiOiAic2luZ2xlIiwgIndvcmtlcnMiOiBbImtpbWktazMiXSwgInN1cnZpdm9ycyI6IDAsICJkZWxpdmVyZWQiOiB0cnVlLCAiY29zdF91c2QiOiAwLjAsICJjb250cmFjdCI6ICJmbGFncyB0aGUgb2ZmLWJ5LW9uZSIsICJzdGF0dXMiOiAiYWN0aXZlIiwgImFzc3VtcHRpb25zIjogW10sICJleGNlcHRpb25zIjogW10sICJzdXBwb3J0ZWRfY2FzZXMiOiBbXSwgInNwZWNpZmljaXR5X2NvbXBsZXRlIjogZmFsc2V9Cg=="
+ },
+ "id": "win-log-list-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/win-log"
+}

@@ -1,10 +1,10 @@
 ---
 name: wrap-up
-description: Persist the current project's completed work and forward state through the deterministic session-log tool. Use at the end of a material implementation session; skip read-only or trivial sessions.
+description: Summarize a completed session in chat using the actual diff, verification and next steps. Use on a handoff or wrap-up request.
 ---
 
-1. Review `git status --short` and the relevant diff/stat. Preserve unrelated user changes.
-2. Write one concise changelog entry with `session-log changelog "<what changed and why>" --tag <feat|fix|docs|refactor|chore>`. Do not hand-edit the generated logs.
-3. Replace the WIP note using `session-log wip set` on stdin. Include current state, decisions, unresolved questions, next steps, and the few files needed to resume. WIP is forward state, not history.
-4. Run `session-log check`; it should be silent.
-5. Report what was persisted in one line.
+1. Check `git status --short`, relevant diffs and commits. Separate this session's work from earlier changes.
+2. Report the user-visible result and why it changed. Name the checks actually run, the boundary tested and any verification gaps.
+3. Link the changed code or commit, explain how to undo risky changes and give one concrete next step if work remains.
+
+Keep the handoff in chat. Do not create or update a project log. Only write an external handoff if explicitly requested, using a project-specific `SESSION_LOG_DIR` outside Git.

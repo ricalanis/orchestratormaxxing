@@ -1,0 +1,31 @@
+{
+ "argv": [
+  "reverify",
+  "alpha-fact"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "memory/MEMORY.md": "# Shared project memory\n\nOne line per active fact. Read the linked file only when relevant.\n\n- [alpha-fact](alpha-fact.md) \u2014 Alpha description\n- [beta-fact](beta-fact.md) \u2014 Beta description\n",
+  "memory/alpha-fact.md": "---\nname: alpha-fact\ndescription: \"l\u00ednea\u2028separada\u2029aqu\u00ed\"\nmetadata:\n  node_type: memory\n  type: project\n  origin: shared-memory\n  created: 2026-12-20\n  last_verified: 2026-12-20\n  valid_from: 2026-12-20\n  valid_to: \n  status: active\n  superseded_by: \n  resolution_rule:\n  sensitivity: normal\n  source: \"synthetic\"\n---\nBody of alpha-fact.\n",
+  "memory/beta-fact.md": "---\nname: beta-fact\ndescription: \"Beta description\"\nmetadata:\n  node_type: memory\n  type: reference\n  origin: shared-memory\n  created: 2026-12-20\n  last_verified: 2026-12-20\n  valid_from: 2026-12-20\n  valid_to: \n  status: active\n  superseded_by: \n  resolution_rule:\n  sensitivity: normal\n  source: \"synthetic\"\n---\nBody of beta-fact.\n"
+ },
+ "id": "memoryctl-reverify-spanish-unicode-01",
+ "kinds": [
+  "spanish-unicode"
+ ],
+ "note": "U+2028 and U+2029 inside a description",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/memoryctl"
+}

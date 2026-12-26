@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-get-tasks-query-01",
+ "kinds": [
+  "amount-formats",
+  "duplicate-keys",
+  "empty",
+  "invalid-utf8",
+  "nan-infinity",
+  "nul",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode"
+ ],
+ "note": "no parameters, then every query parameter set to each ugly value, then given twice",
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=abc&limit=abc&backlog=abc\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=-1&limit=-1&backlog=-1\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=0&limit=0&backlog=0\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=99999999999999999999&limit=99999999999999999999&backlog=99999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=1e999&limit=1e999&backlog=1e999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=NaN&limit=NaN&backlog=NaN\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=Infinity&limit=Infinity&backlog=Infinity\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=&limit=&backlog=\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=%00&limit=%00&backlog=%00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=1,500.00&limit=1,500.00&backlog=1,500.00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=1.500%2C00&limit=1.500%2C00&backlog=1.500%2C00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=2026-02-30&limit=2026-02-30&backlog=2026-02-30\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=2026-W53&limit=2026-W53&backlog=2026-W53\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=31%2F12%2F2026&limit=31%2F12%2F2026&backlog=31%2F12%2F2026\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=%E2%80%AE&limit=%E2%80%AE&backlog=%E2%80%AE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=..%2F..%2Fetc%2Fpasswd&limit=..%2F..%2Fetc%2Fpasswd&backlog=..%2F..%2Fetc%2Fpasswd\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999&limit=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999&backlog=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=true&limit=true&backlog=true\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=null&limit=null&backlog=null\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=%C3%B1and%C3%BA&limit=%C3%B1and%C3%BA&backlog=%C3%B1and%C3%BA\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=%FF%FE&limit=%FF%FE&backlog=%FF%FE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/tasks?offset=1&offset=2&limit=1&limit=2&backlog=1&backlog=2\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

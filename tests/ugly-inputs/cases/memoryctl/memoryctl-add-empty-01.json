@@ -1,0 +1,36 @@
+{
+ "argv": [
+  "add",
+  "gamma-fact",
+  "--description",
+  "Gamma description",
+  "--source",
+  "synthetic",
+  "--body",
+  "Body of gamma."
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "memory/MEMORY.md": "# Shared project memory\n\nOne line per active fact. Read the linked file only when relevant.\n\n- [alpha-fact](alpha-fact.md) \u2014 Alpha description\n- [beta-fact](beta-fact.md) \u2014 Beta description\n",
+  "memory/alpha-fact.md": "",
+  "memory/beta-fact.md": "---\nname: beta-fact\ndescription: \"Beta description\"\nmetadata:\n  node_type: memory\n  type: reference\n  origin: shared-memory\n  created: 2026-12-20\n  last_verified: 2026-12-20\n  valid_from: 2026-12-20\n  valid_to: \n  status: active\n  superseded_by: \n  resolution_rule:\n  sensitivity: normal\n  source: \"synthetic\"\n---\nBody of beta-fact.\n"
+ },
+ "id": "memoryctl-add-empty-01",
+ "kinds": [
+  "empty"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/memoryctl"
+}

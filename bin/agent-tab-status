@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Set the Warp-visible tmux window title for Claude/Codex lifecycle state.
-# Hooks call this with the current TMUX_PANE. Launchers may pass an explicit
-# pane id as argv[2] immediately after creating a detached session.
+# Set the Warp-visible tmux window title for Claude/Codex/OpenCode lifecycle
+# state. Hooks call this with the current TMUX_PANE. Launchers may pass an
+# explicit pane id as argv[2] immediately after creating a detached session.
+# OpenCode calls it from the orchestratormaxxing-notify plugin (same event mapping
+# as the Claude/Codex hooks).
 set -uo pipefail
 
 state="${1:-}"

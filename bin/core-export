@@ -10,6 +10,7 @@ allowlist-driven projection of a committed tree-ish of the private repo:
 
   select   only tracked paths named by `include` lines, minus `exclude` globs
   strip    <!-- tenant:begin --> … <!-- tenant:end --> blocks from `strip` files
+           and private incident links and fleet controls from the tool-use eval
   rename   <private identifier> → <public identifier> in every text file and path (all case
            forms), so the public tree is internally consistent; skill manifests re-hashed
   gate     every `block` regex must match nothing; gitleaks must find nothing
@@ -206,6 +207,50 @@ def strip_tenant_blocks(text: str, label: str) -> tuple[str, int]:
     if depth:
         raise ExportError(f"{label}: tenant:begin without end", 2)
     return "".join(out), blocks
+
+
+def project_tool_cases(tree: Path, files: list[str]) -> None:
+    """Keep the portable benchmark runnable without exposing the incident queue."""
+    rel = "evals/tool-use/cases.json"
+    if rel not in files:
+        return
+    path = tree / rel
+    if path.is_symlink():
+        raise ExportError(f"{rel}: expected a regular file", 2)
+    public = []
+    try:
+        for case in json.loads(path.read_bytes()):
+            if case["expect"]["tool"] == "design-eval" and "bin/design-eval" not in files:
+                continue
+            if case["source"].startswith("lq-"):
+                case["source"] = "reported"
+            public.append(case)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ExportError(f"{rel}: invalid tool-use cases", 2) from exc
+    if not public:
+        raise ExportError(f"{rel}: no portable cases", 2)
+    path.write_text(json.dumps(public, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def package_outline_styles(tree: Path, files: list[str]) -> None:
+    """Keep the vendor sources intact and stamp the CSS actually shipped."""
+    web = "orchestrator/dashboard/outline/web"
+    css, html = f"{web}/outline.css", f"{web}/index.html"
+    if css not in files and html not in files:
+        return
+    if any(rel not in files or (tree / rel).is_symlink() for rel in (css, html)):
+        raise ExportError(f"{web}: expected both regular dashboard assets", 2)
+    # Drop standalone commentary only. Preserve licenses, strings and inline comments.
+    data = (tree / css).read_bytes()
+    data = re.sub(rb"(?m)^[ \t]*/\*(?!!)(?:[^*]|\*(?!/))*\*/[ \t]*\r?\n", b"", data)
+    data = re.sub(rb"(?m); +}(?=\r?$)", b";}", data)
+    key = hashlib.sha256(data).hexdigest()[:16].encode("ascii")
+    page, count = re.subn(rb"/m/outline\.css\?v=[0-9a-f]{16}\b",
+                          b"/m/outline.css?v=" + key, (tree / html).read_bytes())
+    if count != 1:
+        raise ExportError(f"{html}: expected a single versioned stylesheet", 2)
+    (tree / css).write_bytes(data)
+    (tree / html).write_bytes(page)
 
 
 def is_text(data: bytes) -> bool:
@@ -721,7 +766,9 @@ def main(argv=None) -> int:
                 if is_text(data) and any(MARKER_RE.match(l) for l in data.decode("utf-8", "replace").splitlines()):
                     raise ExportError(f"{rel}: tenant markers present but file is not covered by a `strip` line", 2)
 
+            project_tool_cases(tree, present)
             present, rename_summary = apply_renames(tree, present, m.renames)
+            package_outline_styles(tree, present)
             rehashed = rehash_skill_manifests(tree, present) if m.renames else {}
             hits = gate_literals(tree, present, m)
             wants_push = a.push or a.dry_push or a.pr
@@ -782,11 +829,18 @@ def main(argv=None) -> int:
                         raise ExportError("--push needs --remote or a manifest `remote` line", 2)
                     branch = a.branch or m.branch
                     repo_dir = Path(a.repo_dir) if a.repo_dir else (repo.parent / DEFAULT_PUBLIC_PROJECT)
+                    # Publish the private tree this run gated, never `out`. `out`
+                    # is a shared path: another core-export (a --worktree check of
+                    # uncommitted work, whose gate may be weaker than a pusher's)
+                    # can replace it between the write above and the copy into
+                    # the public checkout, and its bytes would be the ones pushed.
+                    # This closes that window only. `out.staging` and `repo_dir`
+                    # are still shared between two simultaneous publishers.
                     if a.pr:
                         subs = source_subjects(repo, repo_dir, branch, commit, m) if (repo_dir / ".git").is_dir() else []
-                        summary["push"] = sync_and_pr(out, repo_dir, remote, branch, a.pr_branch, commit, summary, dry=a.dry_push, subjects=subs)
+                        summary["push"] = sync_and_pr(tree, repo_dir, remote, branch, a.pr_branch, commit, summary, dry=a.dry_push, subjects=subs)
                     else:
-                        summary["push"] = sync_and_push(out, repo_dir, remote, branch, commit, dry=a.dry_push)
+                        summary["push"] = sync_and_push(tree, repo_dir, remote, branch, commit, dry=a.dry_push)
                     log(f"push: {summary['push']}")
             if a.json:
                 print(json.dumps(summary, indent=2, sort_keys=True))

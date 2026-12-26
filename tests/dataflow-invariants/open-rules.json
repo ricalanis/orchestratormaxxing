@@ -1,0 +1,111 @@
+{
+ "schema": 1,
+ "about": "Candidate business rules nobody has ratified yet. observed_status is what the rule's check measures on this tree: reproduced (today's code violates the rule in at least one scenario), not_reproduced, or not_testable. run.sh fails when a check observes a different status, so this file changes in the same commit as the code that changes the answer. operator_decision is the operator's and stays pending until they rule: the checks never set it.",
+ "rules": {
+  "R01": {
+   "question": 1,
+   "rule": "A split deal counts once: the children carry the money, the parent is a container, and a paid parent cannot be invoiced again through a child",
+   "check": "rules/r01_split_deal_counts_once.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R02": {
+   "question": 2,
+   "rule": "A partial payment leaves the rest of the receivable open",
+   "check": "rules/r02_partial_payment_leaves_rest_open.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R03": {
+   "question": 3,
+   "rule": "Money is bucketed by local date (America/Mexico_City)",
+   "check": "rules/r03_money_bucketed_by_local_date.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R04": {
+   "question": 4,
+   "rule": "Collected cash stays collected: moving a won deal to another stage, or deleting it after lost, does not remove money already received from any total",
+   "check": "rules/r04_collected_cash_stays_collected.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R05": {
+   "question": 5,
+   "rule": "A retry never creates a second row: creating the same deal, cost row, failure strike or task twice returns the first",
+   "check": "rules/r05_retry_creates_no_second_row.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R06": {
+   "question": 6,
+   "rule": "CLTV is ticket times purchases per customer",
+   "check": "rules/r06_cltv_is_ticket_times_purchases.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R07": {
+   "question": 7,
+   "rule": "MRR counts every recurring won deal normalised to a month (quarterly divided by 3, yearly by 12)",
+   "check": "rules/r07_mrr_counts_every_recurring_deal.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R08": {
+   "question": 8,
+   "rule": "Different currencies are never added together: totals are per currency",
+   "check": "rules/r08_currencies_never_added_together.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R09": {
+   "question": 9,
+   "rule": "A carried task counts once in velocity, in the cycle where it is delivered",
+   "check": "rules/r09_carried_task_counts_once.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R10": {
+   "question": 10,
+   "rule": "A week belongs to one month in the monthly rollup: the month of its Monday",
+   "check": "rules/r10_week_belongs_to_one_month.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R11": {
+   "question": 11,
+   "rule": "Proposals counts proposals sent, not stage moves",
+   "check": "rules/r11_proposals_counts_proposals_sent.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R12": {
+   "question": 12,
+   "rule": "A project that has hours or deals cannot be deleted",
+   "check": "rules/r12_project_with_hours_or_deals_not_deleted.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R13": {
+   "question": 13,
+   "rule": "The agent that did the work cannot accept it or sign off its validation",
+   "check": "rules/r13_worker_cannot_accept_own_work.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R14": {
+   "question": 14,
+   "rule": "Only a task in review can be accepted",
+   "check": "rules/r14_only_a_task_in_review_is_accepted.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  },
+  "R15": {
+   "question": 15,
+   "rule": "An agent proves who it is with its own token, not a name the caller supplies",
+   "check": "rules/r15_agent_proves_identity_with_a_token.py",
+   "observed_status": "reproduced",
+   "operator_decision": "pending"
+  }
+ }
+}

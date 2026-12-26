@@ -29,12 +29,16 @@ exempt_sourced() {
   esac
 }
 
+# Some tracked fixtures are binary. Keep their bytes out of Bash variables.
+has_bash_header() {
+  head -n 3 "$1" | LC_ALL=C grep -aE '#!.*bash' >/dev/null
+}
+
 missing=()
 exempted=0
 while IFS= read -r f; do
   [ -f "$f" ] || continue
-  hdr="$(head -3 "$f" 2>/dev/null || true)"
-  [[ "$hdr" =~ \#\!.*bash ]] || continue
+  has_bash_header "$f" || continue
   if exempt_sourced "$f"; then
     grep -qE '^#.*[Ss]ource this' "$f" \
       || fail "$f is exempted as sourced but no longer says so — re-check the exemption"
@@ -53,8 +57,7 @@ fi
 # caught. A guard that has never rejected anything is unfalsified.
 probe="$(mktemp -d)/probe.sh"
 printf '#!/usr/bin/env bash\nset -u\nfalse | true\n' > "$probe"
-probe_hdr="$(head -3 "$probe" || true)"
-if [[ "$probe_hdr" =~ \#\!.*bash ]] && ! grep -q 'pipefail' "$probe"; then
+if has_bash_header "$probe" && ! grep -q 'pipefail' "$probe"; then
   :
 else
   fail "the detector does not flag a pipefail-less bash script"

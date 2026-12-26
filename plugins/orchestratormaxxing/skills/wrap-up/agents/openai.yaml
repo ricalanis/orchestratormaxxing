@@ -1,4 +1,4 @@
 interface:
   display_name: "Wrap up"
-  short_description: "Help with Wrap up tasks and workflows"
-  default_prompt: "Use $orchestratormaxxing:wrap-up to persist the current session and handoff state."
+  short_description: "Summarize the verified diff and handoff in chat"
+  default_prompt: "Use $orchestratormaxxing:wrap-up to summarize the current session in chat."

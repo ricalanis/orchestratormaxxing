@@ -6,7 +6,7 @@ all answers and synthesizes the best one, grafting good ideas from each.
 
 Usage:
     bin/oll-council "How should I design X? Give your best approach + tradeoffs."
-    bin/oll-council "approach for Y" --models glm-5.3,deepseek-v4-pro,kimi-k3
+    bin/oll-council "approach for Y" --models glm-5.4,deepseek-v4.1-flash,kimi-k3
     bin/oll-council "approach for Y" --effort low   # bound every member's thinking
     cat spec.md | bin/oll-council "Propose an implementation approach."
 
@@ -19,7 +19,7 @@ AUTH_JSON = os.path.expanduser("~/.local/share/opencode/auth.json")
 URL = "https://ollama.com/v1/chat/completions"
 # diverse panel: HEAVY frontier models from different labs (max diversity, not speed)
 # Zhipu / DeepSeek / Moonshot / Alibaba / MiniMax / Mistral
-DEFAULT_MODELS = ["deepseek-v4-flash:0731", "glm-5.3", "kimi-k3", "qwen3.5:397b", "minimax-m3", "mistral-large-3:675b"]
+DEFAULT_MODELS = ["deepseek-v4.1-flash", "glm-5.4", "kimi-k3", "minimax-m3", "mistral-large-4"]
 # Ollama Max allows 10 concurrent models. Default to 5 so Hermes, crons, and
 # interactive tmux sessions retain headroom; OLL_MAX_PARALLEL may lower/raise it.
 DEFAULT_MAX_PARALLEL = 5
@@ -82,25 +82,33 @@ def load_key():
     return key
 
 
-def ask(model, system, user, max_tokens, key, build, effort=None):
+def ask(model, system, user, max_tokens, key, build, effort=None, scorecards=None):
     """One council member. `build` is bin/oll's build_payload, passed in rather
     than looked up here: the fan-out runs on a thread pool, so resolving it once
     in main() keeps every member on the same builder and off a shared global."""
-    payload = build(model=model, system=system, user=user,
-                    max_tokens=max_tokens, temperature=TEMPERATURE, effort=effort)
-    req = urllib.request.Request(URL, data=json.dumps(payload).encode(),
-                                 headers={"Content-Type": "application/json",
-                                          "Authorization": f"Bearer {key}"})
+    api = scorecards or worker_policy()["scorecard_api"]()
     try:
-        with urllib.request.urlopen(req, timeout=300, context=ssl_ctx()) as r:
-            d = json.loads(r.read())
-        msg = (d["choices"][0]["message"]["content"] or "").strip()
-        u = d.get("usage", {})
-        return model, msg or "(empty)", f"{u.get('prompt_tokens','?')}/{u.get('completion_tokens','?')} tok"
-    except urllib.error.HTTPError as e:
-        return model, f"(error HTTP {e.code}: {e.read().decode()[:120]})", "-"
-    except Exception as e:
-        return model, f"(error: {type(e).__name__})", "-"
+        with api.Attempt("oll", model) as attempt:
+            payload = build(model=model, system=system, user=user,
+                            max_tokens=max_tokens, temperature=TEMPERATURE, effort=effort)
+            req = urllib.request.Request(URL, data=json.dumps(payload).encode(),
+                                         headers={"Content-Type": "application/json",
+                                                  "Authorization": f"Bearer {key}"})
+            try:
+                with urllib.request.urlopen(req, timeout=attempt.timeout(300), context=ssl_ctx()) as r:
+                    d = json.loads(r.read())
+                msg = (d["choices"][0]["message"]["content"] or "").strip()
+                u = d.get("usage", {})
+                attempt.complete(u, status="completed" if msg else "infra")
+                return model, msg or "(empty)", f"{u.get('prompt_tokens','?')}/{u.get('completion_tokens','?')} tok"
+            except urllib.error.HTTPError as e:
+                attempt.complete(status="infra")
+                return model, f"(error HTTP {e.code}: {e.read().decode()[:120]})", "-"
+            except Exception as e:
+                attempt.complete(status="infra")
+                return model, f"(error: {type(e).__name__})", "-"
+    except (api.Refused, OSError, ValueError) as ex:
+        return model, "(scorecard refused: " + str(ex) + ")", "-"
 
 
 def main():
@@ -194,11 +202,17 @@ def main():
         m: policy["resolve_effort"](args.effort, env_effort, m) for m in models
     }
 
+    api = policy["scorecard_api"]()
+    try:
+        api.check(os.environ.get("DELEGATE_RUN_DIR"), "oll", models[0], needed=len(models))
+    except (api.Refused, OSError, ValueError) as ex:
+        sys.stderr.write(f"scorecard refused: {ex}\n")
+        return 3
     key = load_key()
     with ThreadPoolExecutor(max_workers=workers) as ex:
         results = list(ex.map(
             lambda m: ask(m, args.system, user, args.max_tokens, key,
-                          policy["build_payload"], member_efforts[m]), models))
+                          policy["build_payload"], member_efforts[m], scorecards=api), models))
 
     print(f"# Council: {len(results)} models, same prompt, parallel\n")
     for model, msg, usage in results:

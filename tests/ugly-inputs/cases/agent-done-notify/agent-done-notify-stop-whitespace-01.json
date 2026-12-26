@@ -1,0 +1,24 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "fleet.env": "ORCHESTRATORMAXXING_NOTIFY_TARGET=\"telegram:0:0\"\n",
+  "transcript.jsonl": "{\"type\": \"user\", \"message\": {\"content\": \"hola\"}}\n{\"type\": \"assistant\", \"message\": {\"content\": [{\"type\": \"text\", \"text\": \"Listo: 3 archivos.\"}]}}\n"
+ },
+ "id": "agent-done-notify-stop-whitespace-01",
+ "kinds": [
+  "whitespace"
+ ],
+ "origin": "synthetic",
+ "stdin": "\n\n\n",
+ "surface": "bin/agent-done-notify"
+}

@@ -1,60 +1,55 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
 
-python3 - "$ROOT" <<'PY'
-import pathlib
-import runpy
-import sys
-
-root = pathlib.Path(sys.argv[1])
-routing = (root / "knowledge/provider-routing.md").read_text()
-claude = (root / ".claude/agents/ollama-worker.md").read_text()
-codex = (root / ".codex/agents/ollama-worker.toml").read_text()
-oll = runpy.run_path(root / "bin/oll")
-playbook = (root / "knowledge/delegation-playbook.md").read_text()
-claude_lane = (root / ".claude/commands/cheap-delegate.md").read_text()
-codex_lane = (root / "plugins/orchestratormaxxing/skills/cheap-delegate/SKILL.md").read_text()
-oplanner = (root / "opencode/agents/oplanner.md").read_text()
-
-for text, label in ((routing, "provider routing"), (claude, "Claude worker"), (codex, "Codex worker")):
-    assert "kimi-k3" in text, f"{label} does not admit kimi-k3"
-    assert "kimi-k2.7-code" in text, f"{label} retired kimi-k2.7-code"
-
-# Assert the ROUTING RELATIONSHIP, not one branch's sentence. Both machines
-# documented "long-horizon work goes to K3" in different words, and the verbatim
-# form silently went red on a rewrite that changed nothing about the routing.
+python3 - <<'PY'
+import json
 import re
-_pair = lambda t, m: re.search(rf"long-horizon[^\n]*{m}|{m}[^\n]*long-horizon", t, re.I)
-assert _pair(claude, "kimi-k3"), "Claude worker does not route long-horizon work to kimi-k3"
-assert _pair(codex, "kimi-k3"), "Codex worker does not route long-horizon work to kimi-k3"
-assert _pair(routing, "kimi-k3"), "provider routing does not route long-horizon work to kimi-k3"
-# The host lanes deliberately stopped naming agents: they select a PROFILE and
-# bin/oll resolves the agent/model, so "K3 is not the default" stays true in one
-# place. Assert the indirection end-to-end instead of the agent name on surfaces
-# that no longer carry one — naming the agent on a lane is now the regression.
-for text, label in ((claude_lane, "Claude lane"), (codex_lane, "Codex lane")):
-    assert "--profile long-horizon" in text, f"{label} does not expose the long-horizon profile"
-assert "kimi-k3-coder" in playbook, "playbook does not expose kimi-k3-coder"
-# oplanner is now a compatibility ALIAS for the kimiplan planner, not a coder —
-# planning and long-horizon coding are separate profiles on the same model, so
-# assert the alias resolves rather than that a planner names a coder agent.
-assert "kimi-k3" in oplanner, "OpenCode planner no longer runs on kimi-k3"
-assert oll["STATEFUL_AGENT_ALIASES"].get("oplanner") == "kimiplan", \
-    "oplanner no longer aliases to the kimiplan planner"
-assert oll["STATEFUL_ROUTES"]["planning"] == {"agent": "kimiplan", "model": "kimi-k3"}, \
-    "the planning profile no longer resolves to kimiplan/kimi-k3"
-assert oll["STATEFUL_ROUTES"]["long-horizon"] == {"agent": "kimi-k3-coder", "model": "kimi-k3"}, \
-    "the long-horizon profile no longer resolves to kimi-k3-coder/kimi-k3"
-assert _pair(playbook, "kimi-k3-coder"), "playbook does not bind long-horizon chains to kimi-k3-coder"
-assert oll["NORMAL_WORKER_MODELS"] == (
-    "deepseek-v4-flash:0731",
-    "glm-5.3",
-    "kimi-k3",
-    "kimi-k2.7-code",
-    "qwen3.5:397b",
-)
-PY
+from pathlib import Path
+import runpy
+import subprocess
 
-printf 'kimi-k3 routing contract: PASS\n'
+oll = runpy.run_path('bin/oll')
+flash = 'deepseek-v4.1-flash:1214'
+ember = 'opencode-go/muse-ember-1.1'
+for profile in ('volume', 'general', 'reasoning', 'bounded-code', 'long-context', 'long-horizon'):
+    result = json.loads(subprocess.check_output(['bin/oll', '--route-profile', profile, '--json']))
+    agent, model = ('ember-coder', ember) if profile in ('volume','general') else ('deepseekv4-coder', flash)
+    assert result == dict(profile=profile, agent=agent, model=model), result
+assert oll['resolve_stateful_agent']('kimi-k3-coder') == oll['resolve_stateful_route']('long-horizon')
+assert oll['select_model']() == ember
+assert oll['select_model'](reasoning=True) == flash
+assert oll['select_model']('other') == 'other'
+assert set(oll['STATEFUL_ROUTES']) == set(oll['ROLE_USAGE_CEILING'])
+for name in ('kimiplan', 'oplanner', 'plan', 'oplan', 'planning'):
+    for argv in (['bin/oll', '--route-agent', name],
+                 ['bin/task-plan', 'fake', '--planner', name],
+                 ['bash', '-c', 'source shell/opencode-o.sh; o delegate test --agent "$1" --run-dir . --json', 'test', name]):
+        p = subprocess.run(argv, capture_output=True, text=True)
+        assert p.returncode == 2, (argv, p.stderr)
+        if argv[0] == 'bash':
+            assert 'invalid_route' in p.stdout and 'Codex' in p.stdout and 'Claude' in p.stdout
+    for args in (['--agent', name], ['--role', name]):
+        p = subprocess.run(['bash','-c', 'source shell/opencode-o.sh; o "$@" --attach --detach',
+                            'test', *args], capture_output=True, text=True)
+        assert p.returncode == 2 and 'Codex or Claude' in p.stderr, (args, p.stderr)
+    p = subprocess.run(['bash','-c', 'source shell/opencode-o.sh; _o_run_turn --agent "$1"',
+                        'test', name], capture_output=True, text=True)
+    assert p.returncode == 2 and 'Codex or Claude' in p.stderr
+assert subprocess.run(['bin/oll', '--route-profile', 'planning'], capture_output=True).returncode == 2
+for p in ('agents/kimiplan.md', 'agents/oplanner.md', 'commands/kimiplan.md', 'commands/oplan.md'):
+    assert not (Path('opencode') / p).exists()
+for name in ('kimiplandeepseekprobuild', 'kimiplanglmbuild'):
+    assert not (Path('plugins/orchestratormaxxing/skills') / name).exists()
+    assert not (Path('.claude/commands') / (name + '.md')).exists()
+    assert name not in Path('skills/external-stack.json').read_text()
+for f in ('knowledge/provider-routing.md', '.claude/agents/ollama-worker.md', '.codex/agents/ollama-worker.toml'):
+    text = Path(f).read_text()
+    assert ember in text and re.search(r'long-horizon.*deepseek-v4\.1-flash:1214|deepseek-v4\.1-flash:1214.*long-horizon', text, re.I), f
+for f in ('.claude/commands/cheap-delegate.md','plugins/orchestratormaxxing/skills/cheap-delegate/SKILL.md'):
+    text = Path(f).read_text()
+    assert '--profile long-horizon' in text and '--profile planning' not in text
+    assert flash in text and 'astraplan' in text and 'fableplan' in text
+PY
+printf 'worker routing and planner retirement: PASS\n'

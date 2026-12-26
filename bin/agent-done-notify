@@ -3,16 +3,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -36,10 +39,140 @@ CREDENTIAL_RES = (
 )
 
 
+# ── one process-wide wall-clock deadline (lq-5f90ad15) ──────────────────────
+# Every host gives this hook 15 s (Claude's default; Codex pins `"timeout": 15`
+# in plugins/orchestratormaxxing/hooks/hooks.json). The per-transport budgets below
+# SUM to more than that — tmux 2 s + `hermes send` 10 s + the dashboard POST's
+# 5 s urllib, whose macOS CERTIFICATE_VERIFY_FAILED path then falls through to
+# curl for another 7 s — so when two transports were slow at once the HOST
+# killed the hook mid-dashboard-write: the Telegram message was already gone,
+# the session_events row (the Needs-you queue's only writer) was lost, and the
+# session saw a killed hook. A per-call timeout cannot see that; only a shared
+# deadline can. So the deadline is fixed once at process start and every
+# bounded call asks `_budget()` for what is LEFT of it. Two consequences, both
+# deliberate: a slow phase is CLAMPED rather than the process being killed, and
+# an exhausted budget SKIPS its transport (fail-open, the tool's whole posture)
+# instead of starting a call the host will not wait for.
+#
+# The total is 12 s, not 15, and the margin is arithmetic rather than hopeful:
+# every clamped phase draws from the same deadline, so clamped work is <= 12.0 s;
+# curl's subprocess wrapper may run 1 s past its own -m, so the process is
+# bounded at <= 13.0 s. That leaves ~2 s for the three things no clamp covers —
+# interpreter startup, the transcript read (bounded: the last 64 KiB, see
+# _claude_summary) and building the message — all of which measure in tens of
+# milliseconds. Lower this if a host ever tightens its hook timeout below 15 s.
+HOOK_BUDGET_SECONDS = 12.0
+# `hermes send` runs BEFORE the dashboard POST and would otherwise be free to
+# eat the whole budget. This is the slice it may not touch, so the durable
+# writer still gets a real attempt on a slow day. It is NOT a promise the POST
+# succeeds — it is a promise the POST is ATTEMPTED inside the host's timeout.
+#
+# The magnitude of the resulting narrowing, stated rather than implied (a critic
+# reasonably objected that the comment declared the intent and hid the size):
+# with a dashboard configured, `hermes send` goes from a flat 10 s to ~8 s, and
+# to ~6 s if the tmux probe spent its full 2 s. A send that legitimately needed
+# 8-10 s used to deliver and now can be cut. That is not free, and it is not
+# avoidable either: 2 + 10 + 7 = 19 s cannot fit in 15 s, so the only question
+# was which phase absorbs the difference. The host killing the whole process is
+# strictly worse than one clamped phase, because it loses BOTH transports.
+_POST_RESERVE_SECONDS = 4.0
+_DEADLINE = time.monotonic() + HOOK_BUDGET_SECONDS
+
+
+@contextlib.contextmanager
+def _hard_deadline(seconds: float):
+    """Give a block a TRUE wall-clock cap, raising TimeoutError when it expires.
+
+    Needed because `urllib`'s `timeout=` bounds each socket OPERATION, not the
+    call: a server that completes the handshake and then dribbles one byte every
+    few seconds keeps every individual read under the limit and the request alive
+    indefinitely, so a per-call timeout cannot honour a process deadline. `curl -m`
+    and `subprocess.run(timeout=)` are already true wall-clock caps; this closes
+    the one path that was not. (Raised by a cross-family critic of the deadline
+    change itself, 2026-09-12 — the per-socket/total distinction is exactly the
+    kind of hole an author re-reading their own diff does not see.)
+
+    Off the main thread, or on a platform without ITIMER_REAL, it degrades to the
+    caller's per-operation timeout instead of raising: this runs in a hook, so
+    being unable to install the cap must never be worse than not having it.
+
+    Two guards, both from cross-family critics of this function (2026-09-12, one
+    finding raised independently by two families):
+      * The handler is restored whenever it was REPLACED, not whenever the timer
+        was armed. `signal.signal` succeeding and `setitimer` then failing would
+        otherwise leave `_expire` installed process-wide, so a later SIGALRM
+        would raise TimeoutError at an arbitrary point instead of being ignored.
+      * If SIGALRM already has a handler, this does not install at all. We cannot
+        know what a parent or library is using it for, and suppressing someone
+        else's timeout to enforce ours would be the same class of bug this whole
+        change fixes. A hook's cap is not worth breaking an unrelated one.
+    """
+    replaced = False
+    previous = None
+
+    def _expire(_signum, _frame):
+        raise TimeoutError("hook deadline reached")
+
+    try:
+        current = signal.getsignal(signal.SIGALRM)
+        if current not in (signal.SIG_DFL, signal.SIG_IGN, None):
+            yield                      # someone else owns SIGALRM: stay out
+            return
+        previous = signal.signal(signal.SIGALRM, _expire)
+        replaced = True
+        signal.setitimer(signal.ITIMER_REAL, max(0.05, seconds))
+    except (AttributeError, OSError, ValueError):
+        pass
+    try:
+        yield
+    finally:
+        # Two independent try blocks on purpose: sharing one meant a failing
+        # disarm skipped the restore and leaked `_expire` process-wide — which is
+        # precisely the leak the guard above was added to prevent. C15 caught it.
+        if replaced:
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            except (AttributeError, OSError, ValueError):
+                pass
+            try:
+                signal.signal(signal.SIGALRM, previous)
+            except (AttributeError, OSError, ValueError):
+                pass
+
+
+def _post_possible() -> bool:
+    """Whether a session_events POST could happen at all — checked so `_send`
+    does not reserve budget to protect a call that will never be made: with no
+    dashboard configured, a standalone client keeps the full send budget it
+    always had.
+
+    Deliberately the BASE only, never the token. The base comes from the
+    already-parsed fleet.env cache (and `main` has read it for the session link
+    before `_send` runs), so this adds NO filesystem access to the Telegram path
+    — whereas reading the token file here would put a new blocking read in front
+    of the human notification, which two cross-family critics flagged: on a
+    stalled filesystem that would cost the message as well as the write. The
+    residual is declared: base set + token missing still reserves 4 s for a POST
+    that `_post_session_event` will decline. That narrows the send on a
+    half-configured fleet machine, and costs nothing on a standalone one."""
+    return bool(_dashboard_base())
+
+
+def _budget(want: float, reserve: float = 0.0, floor: float = 0.5) -> float:
+    """Seconds this call may spend: never more than `want`, never past the
+    process deadline, and never inside `reserve` seconds a later phase needs.
+    Returns 0.0 when what is left is under `floor` — the caller MUST then skip
+    the call rather than start one it cannot finish."""
+    left = _DEADLINE - time.monotonic() - reserve
+    if left < floor:
+        return 0.0
+    return min(want, left)
+
+
 def _agent_from_argv(argv: list[str]) -> str | None:
     if not argv:
         return "claude"
-    if len(argv) == 2 and argv[0] == "--agent" and argv[1] in {"claude", "codex", "opencode"}:
+    if len(argv) == 2 and argv[0] == "--agent" and argv[1] in {"claude", "codex", "opencode", "omp"}:
         return argv[1]
     return None
 
@@ -146,8 +279,10 @@ def _post_session_event(kind: str, session: str, payload: dict) -> None:
     the Needs-you queue (orchestration.pending_input). The queue lost its only
     writer when orchestrator/hooks/orch-notify.py was retired; this notifier already
     fires on every host for exactly these events, so it is the writer now.
-    Fail-open by construction: no base or no token -> no request; 2 s timeout;
-    every error swallowed. Never blocks or breaks the session it serves."""
+    Fail-open by construction: no base or no token -> no request; the timeout is
+    whatever `_budget` has left of the process deadline (up to 5 s, and 0 -> no
+    request at all); every error swallowed. Never blocks or breaks the session
+    it serves, and never outlives the host's hook timeout."""
     base = _dashboard_base()
     token = _dashboard_token()
     if not base or not token:
@@ -164,13 +299,19 @@ def _post_session_event(kind: str, session: str, payload: dict) -> None:
     url = f"{base}/api/session-events"
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
     # The fleet dashboard sits behind a Tailscale-served HTTPS endpoint; measured
-    # 2026-09-06 from the Mac: ~3 s per POST, so the budget is 5 s, not 2.
-    timeout = 5
+    # 2026-09-06 from the Mac: ~3 s per POST, so the budget is 5 s, not 2 —
+    # clamped to what is left of the process deadline, and 0 means the earlier
+    # transports already spent the host's hook timeout, so do not start a POST.
+    timeout = _budget(5.0)
+    if not timeout:
+        return
     try:
         import urllib.request
         req = urllib.request.Request(url, data=body, method="POST", headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            resp.read(64)
+        # timeout= bounds each socket operation; _hard_deadline bounds the call.
+        with _hard_deadline(timeout):
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                resp.read(64)
         return
     except Exception as exc:
         # macOS system Python ships no CA bundle, so a valid Tailscale/Let's
@@ -182,13 +323,17 @@ def _post_session_event(kind: str, session: str, payload: dict) -> None:
     curl = shutil.which("curl")
     if not curl:
         return
+    # Re-clamp: the urllib attempt above already spent part of the deadline.
+    timeout = _budget(5.0)
+    if not timeout:
+        return
     try:
         subprocess.run(
             [curl, "-sS", "-o", "/dev/null", "-m", str(timeout), "-X", "POST",
              "-H", "Content-Type: application/json",
              "-H", f"Authorization: Bearer {token}",
              "--data-binary", "@-", url],
-            input=body, capture_output=True, timeout=timeout + 2, check=False)
+            input=body, capture_output=True, timeout=timeout + 1, check=False)
     except Exception:
         pass
 
@@ -251,10 +396,13 @@ def _session_name() -> str:
     tmux = shutil.which("tmux")
     if not tmux:
         return ""
+    probe = _budget(2.0)
+    if not probe:
+        return ""
     try:
         r = subprocess.run(
             [tmux, "display-message", "-p", "#{session_name}"],
-            capture_output=True, text=True, timeout=2, check=False,
+            capture_output=True, text=True, timeout=probe, check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -311,20 +459,163 @@ def _send(message: str) -> None:
     if not resolved:
         return
     argv, _ = resolved
+    # Clamped, and holding back _POST_RESERVE_SECONDS for the dashboard write
+    # that runs after this: a slow `tailscale ssh` must not spend the budget the
+    # session_events row needs. The reserve applies ONLY when that write can
+    # actually happen — see _dashboard_writable.
+    reserve = _POST_RESERVE_SECONDS if _post_possible() else 0.0
+    budget = _budget(10.0, reserve=reserve)
+    if not budget:
+        return
     try:
         subprocess.run(
             argv,
             input=message.encode("utf-8"),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=10,
+            timeout=budget,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
         pass
 
 
+# ── opt-in attention policy ────────────────────────────────────────────────
+# With ORCHESTRATORMAXXING_ATTENTION_POLICY unset (the default) nothing below runs and
+# this tool behaves exactly as it did before the key existed. With it set to a
+# policy file, `attention-budget` decides whether this event's push goes out
+# now, waits for a digest, or repeats one already sent. Three properties hold:
+#   * Only the push is governed. The dashboard write happens as before, so a
+#     held event is in the Needs-you queue at once.
+#   * Fail-open. A missing tool, an invalid policy, a crash, a timeout or an
+#     answer that is not JSON all mean "send", which is today's behaviour.
+#   * It draws on the same process deadline as every other phase.
+def _attention_policy() -> str:
+    return _fleet("ORCHESTRATORMAXXING_ATTENTION_POLICY")
+
+
+def _attention(verb: str, request: dict | None) -> dict | None:
+    """Ask the policy tool. None means: behave as if there were no policy."""
+    policy = _attention_policy()
+    if not policy:
+        return None
+    sibling = Path(__file__).resolve().parent / "attention-budget"
+    tool = str(sibling) if sibling.is_file() else shutil.which("attention-budget")
+    if not tool:
+        return None
+    budget = _budget(3.0)
+    if not budget:
+        return None
+    try:
+        result = subprocess.run(
+            [sys.executable, tool, verb, "--policy", policy],
+            input=json.dumps(request or {}).encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=budget, check=False,
+        )
+        if result.returncode != 0:
+            return None
+        verdict = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return verdict if isinstance(verdict, dict) else None
+
+
+def _claude_turn_age(transcript_path: object) -> float | None:
+    """Seconds since the prompt that began this turn, from the transcript tail.
+    None when the tail holds no prompt. Tool results, compaction summaries and
+    background task notifications are not prompts."""
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return None
+    try:
+        with open(transcript_path, "rb") as transcript:
+            transcript.seek(0, os.SEEK_END)
+            size = transcript.tell()
+            transcript.seek(max(0, size - 65536))
+            tail = transcript.read(65536).decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+    latest = None
+    for line in tail.splitlines():
+        try:
+            entry = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(entry, dict) or entry.get("type") != "user":
+            continue
+        if entry.get("isMeta") or entry.get("isSidechain") or entry.get("isCompactSummary"):
+            continue
+        if entry.get("promptSource") == "system":
+            continue
+        origin = entry.get("origin")
+        if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
+            continue
+        message = entry.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list) and any(
+                isinstance(block, dict) and block.get("type") == "tool_result"
+                for block in content):
+            continue
+        stamp = entry.get("timestamp")
+        if not isinstance(stamp, str):
+            continue
+        try:
+            # Transcript stamps are UTC with a trailing Z.
+            moment = datetime.fromisoformat(stamp[:-1] if stamp.endswith("Z") else stamp)
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            latest = moment.timestamp()
+        except ValueError:
+            continue
+    if latest is None:
+        return None
+    return max(0.0, time.time() - latest)
+
+
+def _attention_verdict(kind: str, agent: str, payload: dict, line: str, body: str) -> dict | None:
+    """The policy's answer for this event, or None when no policy is set."""
+    if not _attention_policy():
+        return None
+    try:
+        session_id = payload.get("session_id")
+        session_id = session_id if isinstance(session_id, str) else ""
+        session = hashlib.sha256(f"{agent}|{session_id}".encode("utf-8")).hexdigest()[:16]
+        # The same event delivered twice by a host arrives within a second or
+        # two with the same text, so a ten-second bucket identifies it. Two
+        # turns that end with the same words minutes apart stay two events.
+        digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        bucket = int(time.time() // 10)
+        event_id = hashlib.sha256(
+            f"{session}|{kind}|{digest}|{bucket}".encode("utf-8")).hexdigest()[:24]
+        event = {"id": event_id, "kind": kind, "session": session}
+        if kind == "done" and agent == "claude":
+            age = _claude_turn_age(payload.get("transcript_path"))
+            if age is not None:
+                event["engaged_s"] = round(age, 1)
+        return _attention("submit", {"event": event, "line": line})
+    except Exception:
+        # A fault in this optional path must never cost the notification: the
+        # caller treats None as "no policy" and sends.
+        return None
+
+
+def _push(message: str, verdict: dict | None) -> None:
+    """Send this event's push unless the policy held or dropped it, then send
+    any digest the policy released."""
+    if verdict is None or verdict.get("action") not in {"hold", "drop"}:
+        _send(message)
+    digest = verdict.get("digest") if verdict else None
+    if isinstance(digest, str) and digest:
+        _send(digest)
+
+
 def main(argv: list[str]) -> int:
+    if argv == ["--flush"]:
+        # Release a digest that is due. A timer calls this; without a policy it
+        # does nothing, as any unknown argument always has.
+        released = _attention("flush", None) or {}
+        _push("", {"action": "hold", "digest": released.get("digest")})
+        return 0
     agent = _agent_from_argv(argv)
     if agent is None:
         return 0
@@ -340,20 +631,23 @@ def main(argv: list[str]) -> int:
     cwd = payload.get("cwd")
     project = os.path.basename(cwd.rstrip(os.sep)) if isinstance(cwd, str) else ""
     project = project or "proyecto"
-    agent_name = {"opencode": "OpenCode"}.get(agent, agent.capitalize())
+    agent_name = {"opencode": "OpenCode", "omp": "omp"}.get(agent, agent.capitalize())
     session = _session_name()
     link = _session_link(session)
     where = f"{project} · {session}" if session else project
 
     if event == "Stop":
-        if agent in {"codex", "opencode"}:
-            # Both hosts hand the final text directly: Codex via its notify
-            # hook, OpenCode via the orchestratormaxxing-notify plugin (session.idle).
+        if agent in {"codex", "opencode", "omp"}:
+            # These hosts hand the final text directly: Codex via its notify
+            # hook, OpenCode via the orchestratormaxxing-notify plugin (session.idle),
+            # omp via omp/hooks/orchestratormaxxing-notify.ts (session_stop).
             value = payload.get("last_assistant_message")
             summary = value if isinstance(value, str) else ""
         else:
             summary = _claude_summary(payload.get("transcript_path"))
-        _send(_bounded_message(f"✅ {agent_name} terminó — {where}", summary, link))
+        first = f"✅ {agent_name} terminó — {where}"
+        message = _bounded_message(first, summary, link)
+        _push(message, _attention_verdict("done", agent, payload, first, message))
         _post_session_event("stop", session, {
             "hook_event_name": event, "agent": agent, "project": project,
             "session_id": payload.get("session_id"),
@@ -364,7 +658,12 @@ def main(argv: list[str]) -> int:
             return 0
         value = payload.get("message")
         reason = value if isinstance(value, str) and value else "permiso o pregunta pendiente"
-        _send(_bounded_message(f"⚠️ {agent_name} necesita input — {where}", reason, link))
+        first = f"⚠️ {agent_name} necesita input — {where}"
+        message = _bounded_message(first, reason, link)
+        # An idle prompt is the agent waiting after a finished turn. The policy
+        # may recognise it as a repeat of that turn's "done".
+        kind = "idle" if payload.get("notification_type") == "idle_prompt" else "needs_input"
+        _push(message, _attention_verdict(kind, agent, payload, first, message))
         _post_session_event("input_needed", session, {
             "hook_event_name": event, "agent": agent, "project": project,
             "session_id": payload.get("session_id"),

@@ -1150,10 +1150,6 @@ def get_store() -> GraphStore:
     return _DEFAULT_STORE
 
 
-def search_nodes(query: str, type: str = None) -> list[dict]:
-    return get_store().search(query, type=type)
-
-
 def expand(node_id: str, hops: int = 2) -> dict:
     return get_store().expand(node_id, hops=hops)
 

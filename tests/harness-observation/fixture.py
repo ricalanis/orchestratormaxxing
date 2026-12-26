@@ -77,6 +77,20 @@ if mode == "clean-exit-open-pipe":
     trace("END", "clean-exit-open-pipe")
     raise SystemExit(0)
 
+if mode == "timeout-uninstrumented":
+    # Times out having never touched $HARNESS_TRACE_FILE — the shape of nearly
+    # every contract in this harness. The runner must EXPLAIN the missing stage,
+    # never emit a bare None that reads as if the observer had failed to record
+    # where the contract was (lq-347293ea).
+    time.sleep(30)
+
+if mode == "timeout-empty-trace":
+    # Opts INTO the stage protocol (the trace file exists) but writes no marker,
+    # then outlives the deadline: exercises the no-markers source through the
+    # real runner instead of only a direct _active_stage() call.
+    open(os.environ["HARNESS_TRACE_FILE"], "a", encoding="utf-8").close()
+    time.sleep(30)
+
 trace("BEGIN", "waiting-child")
 ready = os.path.join(state_dir, f"child-{attempt}.ready")
 child = subprocess.Popen([

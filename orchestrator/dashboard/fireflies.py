@@ -273,26 +273,6 @@ def fetch_transcripts(limit: int = 25, after_date: Optional[str] = None) -> list
     return transcripts
 
 
-def latest_signals() -> dict:
-    """Fail-soft read model for dashboard: latest meeting signals or no_api_key."""
-    if not _api_key():
-        return {"available": False, "reason": "no_api_key"}
-    try:
-        transcripts = fetch_transcripts(limit=10)
-        meetings = []
-        for t in transcripts:
-            signals = extract_signals(t)
-            meetings.append({
-                "id": t.get("id"),
-                "title": t.get("title"),
-                "date": _parse_date(t.get("date")),
-                "signals": signals,
-            })
-        return {"available": True, "meetings": meetings}
-    except Exception as e:
-        return {"available": False, "reason": f"fetch_error: {e}"}
-
-
 def _participant_email(p) -> str:
     """Participants are plain strings in the current Fireflies schema."""
     return str(p or "").lower().strip()
@@ -434,13 +414,6 @@ def latest_signals_for_deal(deal_id: str) -> Optional[dict]:
     if not m:
         return None
     return m.get("signals") or {}
-
-
-def meetings_for_deal(deal_id: str) -> list[dict]:
-    """Return stored Fireflies meetings for a deal, newest first."""
-    from . import db
-    db.ensure_fireflies_schema()
-    return db.fireflies_meetings_for_deal(deal_id)
 
 
 # ==========================================================================

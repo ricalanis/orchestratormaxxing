@@ -1,0 +1,504 @@
+#!/usr/bin/env python3
+"""Contribute to tasks through the private dashboard API (standard library only)."""
+import argparse
+import fcntl
+import json
+import os
+import re
+import selectors
+from pathlib import Path
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+LABELS = {"ready": "lista", "in_progress": "en curso", "blocked": "bloqueada",
+          "review": "en revisión", "done": "terminada", "cancelled": "cancelada"}
+STATUSES = {**{key: key for key in LABELS}, **{value: key for key, value in LABELS.items()},
+            "revision": "review"}
+
+
+class Failure(Exception):
+    def __init__(self, code, message):
+        self.code, self.message = code, message
+
+
+class NoRedirect(HTTPRedirectHandler):
+    # Never forward a credential to a different address, nor repeat a write.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def read_file(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def access_error(message):
+    return Failure(3, "sin acceso a tareas: " + message)
+
+
+def read_issuer(config):
+    raw = os.environ.get("TASK_UPDATE_ISSUER")
+    if raw is None:
+        path = config / "issuer"
+        try:
+            if path.stat().st_mode & 0o022:
+                return None, "emisor inválido: archivo escribible por grupo u otros"
+            raw = path.read_text()
+        except FileNotFoundError:
+            return None, "sin emisor configurado"
+        except (OSError, UnicodeError):
+            return None, "emisor inválido: archivo ilegible"
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, dict) or value.get("mode") not in ("local", "ssh"):
+            raise ValueError
+        for key in ("python", "script"):
+            if not isinstance(value.get(key), str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", value[key]):
+                raise ValueError
+        if value["mode"] == "ssh" and (not isinstance(value.get("ssh"), str)
+                or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*", value["ssh"])):
+            raise ValueError
+    except (ValueError, TypeError):
+        return None, "emisor inválido: configuración no válida"
+    return value, None
+
+
+def run_issuer(issuer, member):
+    argv = [issuer["python"], issuer["script"], "add", member]
+    if issuer["mode"] == "ssh":
+        argv = ["/usr/bin/ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", issuer["ssh"], *argv]
+    process = None
+    try:
+        deadline = time.monotonic() + 20
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        output = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise ValueError
+                chunk = os.read(process.stdout.fileno(), 1024 - len(output))
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if len(output) == 1024:
+                    raise ValueError
+        result = process.wait(timeout=max(0.001, deadline - time.monotonic()))
+        if result != 0 or not re.fullmatch(rb"[A-Za-z0-9_-]{32,128}\n?", output):
+            raise ValueError
+        return output.decode("ascii").rstrip("\n")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise access_error("el emisor falló") from None
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            process.stdout.close()
+
+
+def atomic_private(path, content):
+    fd, temporary = tempfile.mkstemp(prefix=".task-update-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def machine_name(config):
+    return (os.environ.get("TASK_UPDATE_MACHINE") or read_file(config / "machine")
+            or socket.gethostname().split(".")[0]).lower()
+
+
+class Client:
+    def __init__(self, needs_token):
+        self.config = Path.home() / ".config/task-update"
+        config = self.config
+        address = os.environ["TASK_UPDATE_URL"] if "TASK_UPDATE_URL" in os.environ else read_file(config / "url")
+        self.url = address.strip().rstrip("/")
+        parsed = urlsplit(self.url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
+            raise access_error("falta TASK_UPDATE_URL o una dirección http(s) válida")
+        if parsed.query or parsed.fragment:
+            raise access_error("la dirección no admite consulta ni fragmento")
+        self.harness = detected_harness()
+        self.member = self.harness + "@" + machine_name(config)
+        self.issuer, self.issuer_error = read_issuer(config)
+        self.target = Path(os.environ.get("TASK_UPDATE_TOKEN_FILE") or config / (
+            "token" if self.harness == "agent" else "token." + self.harness))
+        self.attempted = False
+        self.secrets = set()
+        self.token = os.environ.get("TASK_UPDATE_TOKEN", "").strip()
+        if not self.token and needs_token:
+            self.token = self.read_token()
+        if any(ord(c) < 33 or ord(c) > 126 for c in self.token):
+            raise access_error("el token no es válido")
+        if self.token:
+            self.secrets.add(self.token)
+
+    def read_token(self, fallback=True):
+        path = self.target
+        # A known agent borrows the shared `token` only where nothing can issue its own: with an issuer,
+        # a missing `token.<harness>` means "ask for mine", not "sign as whoever owns the default".
+        if fallback and not self.issuer and not os.environ.get("TASK_UPDATE_TOKEN_FILE") and not path.exists():
+            path = self.config / "token"
+        try:
+            if stat.S_IMODE(path.stat().st_mode) & 0o077:
+                raise access_error("archivo de token no privado; usa chmod 600 en el archivo")
+            return path.read_text().strip()
+        except (OSError, UnicodeError):
+            return ""
+
+    def diagnostics(self):
+        issuer = {"mode": self.issuer["mode"]} if self.issuer else None
+        if issuer and self.issuer["mode"] == "ssh":
+            issuer["ssh"] = self.issuer["ssh"]
+        return {"address": self.url, "credential_present": bool(self.token), "issuer": issuer,
+                "issuer_error": self.issuer_error, "expected_member": self.member,
+                "token_file_exists": self.target.is_file()}
+
+    def identity_matches(self):
+        if not self.token:
+            return False
+        try:
+            return self._request("/api/v1/agent").get("member") == self.member
+        except Failure as error:
+            if getattr(error, "http_status", None) == 401:
+                return False
+            raise
+
+    def setup(self, rotate=False):
+        if self.attempted:
+            raise access_error("ya se intentó configurar la credencial en esta ejecución")
+        self.attempted = True
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.:@-]{1,39}", self.member):
+            raise access_error("nombre de miembro inválido")
+        try:
+            self.config.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(self.config / "issue.lock", os.O_CREAT | os.O_RDWR, 0o600)
+            with os.fdopen(fd, "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                stored = self.read_token()
+                if stored:
+                    self.token = stored
+                    self.secrets.add(stored)
+                if not rotate and self.identity_matches():
+                    return
+                if not self.issuer:
+                    raise access_error(self.issuer_error)
+                state_path = self.config / "issue-state.json"
+                try:
+                    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+                    if not isinstance(state, dict) or any(
+                            not isinstance(k, str) or not isinstance(v, (int, float)) for k, v in state.items()):
+                        raise ValueError
+                except (ValueError, UnicodeError):
+                    raise access_error("estado del límite de emisión inválido") from None
+                now = time.time()
+                if not rotate and self.member in state and now - state[self.member] < 600:
+                    raise access_error("límite de emisión: espera diez minutos o usa setup --rotate")
+                state = {key: value for key, value in state.items() if now - value < 600}
+                state[self.member] = now
+                atomic_private(state_path, json.dumps(state) + "\n")
+                token = run_issuer(self.issuer, self.member)
+                self.secrets.add(token)
+                atomic_private(self.target, token + "\n")
+                self.token = token
+                if not self.identity_matches():
+                    raise access_error("el emisor devolvió una identidad distinta de la esperada")
+        except OSError:
+            raise access_error("no se pudo guardar la configuración privada") from None
+
+    def request(self, path, body=None):
+        if not self.token:
+            self.setup()
+        try:
+            return self._request(path, body)
+        except Failure as error:
+            if getattr(error, "http_status", None) != 401:
+                raise
+            if self.attempted:
+                raise access_error("la credencial renovada fue rechazada") from None
+            self.setup()
+            try:
+                return self._request(path, body)
+            except Failure as retry_error:
+                if getattr(retry_error, "http_status", None) == 401:
+                    raise access_error("la credencial renovada fue rechazada") from None
+                raise
+
+    def _request(self, path, body=None):
+        headers = {"Accept": "application/json"}
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        req = Request(self.url + path, data=payload, headers=headers)
+        try:
+            with build_opener(NoRedirect()).open(req, timeout=15) as response:
+                return json.load(response)
+        except HTTPError as error:
+            try:
+                message = json.load(error).get("detail", "El servidor rechazó la solicitud")
+            except (ValueError, AttributeError):
+                message = "El servidor rechazó la solicitud"
+            failure = Failure(4, str(message))
+            failure.http_status = error.code
+            raise failure from None
+        except (URLError, OSError, ValueError):
+            raise Failure(5, "No se pudo conectar con el servidor de tareas") from None
+
+
+def detected_harness():
+    harness = os.environ.get("OMAXX_AGENT", "").strip().lower()
+    if harness not in ("claude", "codex", "opencode", "cursor", "omp", "devin", "hermes", "warp", "zed", "t3"):
+        harness = next((name for name, enabled in (
+            ("claude", os.environ.get("CLAUDECODE") == "1"),
+            ("codex", bool(os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SANDBOX"))),
+            ("opencode", os.environ.get("OPENCODE") == "1"),
+            ("cursor", os.environ.get("CURSOR_AGENT") == "1"),
+            ("omp", bool(os.environ.get("PI_SESSION_ID"))),
+            ("hermes", bool(os.environ.get("HERMES_SESSION_ID"))),
+            ("warp", os.environ.get("TERM_PROGRAM") == "WarpTerminal")) if enabled), None)
+    if harness:
+        return harness
+    fallback = os.environ.get("OMAXX_AGENT", "")
+    return fallback if re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,19}", fallback) else "agent"
+
+
+def origin(args):
+    harness = detected_harness()
+    thread = args.thread or os.environ.get("T3CODE_THREAD_ID") or os.environ.get("T3_THREAD_ID")
+    if not thread and os.environ.get("TMUX"):
+        try:
+            result = subprocess.run(["tmux", "display-message", "-p", "#{session_name}"],
+                                    capture_output=True, text=True, timeout=2, check=False)
+            thread = result.stdout.strip() if result.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            pass
+    values = {"machine": machine_name(Path.home() / ".config/task-update"),
+              "harness": harness, "thread_id": thread, "url": args.link, "on_behalf_of": args.member}
+    return {key: value for key, value in values.items() if value}
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Comenta y propone cambios; solo el operador los aplica.")
+    # Accept --json both before and after the verb.
+    argv = sys.argv[1:]
+    as_json = "--json" in argv
+    argv = [arg for arg in argv if arg != "--json"]
+    sub = parser.add_subparsers(dest="verb", required=True)
+    sub.add_parser("find").add_argument("words", nargs="+")
+    sub.add_parser("show").add_argument("task_id")
+    comment = sub.add_parser("comment")
+    comment.add_argument("task_id")
+    comment.add_argument("text")
+    propose = sub.add_parser("propose")
+    propose.add_argument("task_id")
+    propose.add_argument("status", choices=STATUSES)
+    propose.add_argument("text")
+    propose.add_argument("--for", dest="member")
+    propose.add_argument("--thread")
+    propose.add_argument("--link")
+    sub.add_parser("catalog", help="Muestra proyectos y topics disponibles")
+    batch = sub.add_parser("batch", help="Prepara un lote para que el operador lo cree")
+    batch.add_argument("file")
+    batch.add_argument("--dry-run", action="store_true")
+    batch.add_argument("--for", dest="member")
+    batch.add_argument("--thread")
+    batch.add_argument("--link")
+    sub.add_parser("mine")
+    sub.add_parser("doctor")
+    sub.add_parser("setup").add_argument("--rotate", action="store_true")
+    return parser.parse_args(argv), as_json
+
+
+def execute(args, client):
+    verb = args.verb
+    if verb == "setup":
+        client.setup(args.rotate)
+        return {"member": client.member}, "Configurado: " + client.member
+    if verb in ("doctor", "mine"):
+        if verb == "doctor":
+            if not client.token:
+                raise access_error("falta credencial; " + (client.issuer_error or "ejecuta task-update setup"))
+            identity = client._request("/api/v1/agent")
+            data = {**client.diagnostics(), "reachable": True, **identity}
+            return data, (f"Acceso a tareas: {client.url}; disponible; credencial presente; {identity['member']}; "
+                          f"emisor: {data['issuer'] or client.issuer_error}; miembro: {client.member}; "
+                          f"archivo de token: {data['token_file_exists']}")
+        identity = client.request("/api/v1/agent")
+        rows = client.request("/api/v1/proposals?state=open")["proposals"]
+        rows = [row for row in rows if row["author"] == identity["member"]]
+        line = "Propuestas abiertas: " + str(len(rows))
+        line += "".join(f" | {p['task_id']}: {LABELS[p['status']]}: {p['reason']}" for p in rows)
+        return {"proposals": rows, "count": len(rows)}, line
+    if verb == "find":
+        outline = client._request("/api/v1/outline")
+        horizons = {row["id"]: horizon for horizon, tasks in outline["horizons"].items() for row in tasks}
+        rows, cursor = [], None
+        while True:
+            query = {"limit": 100}
+            if cursor:
+                query["cursor"] = cursor
+            page = client._request("/api/v1/task-catalog?" + urlencode(query))
+            for row in page["tasks"]:
+                if all(word.casefold() in row["title"].casefold() for word in args.words):
+                    rows.append({"id": row["task_id"], "status": row["native_status"],
+                                 "horizon": horizons.get(row["task_id"], "later"),
+                                 "group": row["topic_id"], "title": row["title"]})
+                if len(rows) == 20:
+                    break
+            cursor = page.get("next_cursor")
+            if not cursor or len(rows) == 20:
+                break
+        return {"tasks": rows}, "Tareas: " + "; ".join(
+            f"{r['id']} | {r['status']} | {r['horizon']} | {r['group'] or '-'} | {r['title']}" for r in rows)
+    if verb == "catalog":
+        data = client.request("/api/v1/agent/catalog")
+        rows = [f"{row['id']} | {row['name']}" for row in data['projects'] + data['topics']]
+        return data, f"{data['label']} | ciclo activo: {data['cycle_active']} | " + "; ".join(rows)
+    if verb == "batch":
+        try:
+            body = json.loads(Path(args.file).read_text())
+        except (OSError, ValueError):
+            raise Failure(1, "No se pudo leer el archivo JSON del lote.") from None
+        catalog = client.request("/api/v1/agent/catalog")
+        errors = batch_errors(body, catalog)
+        if errors and args.dry_run:
+            raise Failure(1, "; ".join(errors))
+        if args.dry_run:
+            # The dashboard runs the checks the operator's create will run; nothing is stored.
+            checked = client.request("/api/v1/agent/task-batches", {**body, "dry_run": True})
+            if checked['warnings']:
+                raise Failure(1, "; ".join(f"{w['index']}: {w['detail']}" for w in checked['warnings']))
+            return {"valid": True, "count": checked['count']}, f"Lote válido: {checked['count']} tareas."
+        data = client.request("/api/v1/agent/task-batches", {**body, "origin": origin(args)})
+        url = client.url + data['url']
+        warnings = "; ".join(f"{w['index']}: {w['detail']}" for w in data['warnings'])
+        return data, f"Preparé el lote {data['id']} con {data['count']} tareas; {url} {warnings}"
+    task = quote(args.task_id, safe="")
+    if verb == "show":
+        row = client._request("/api/v1/tasks/" + task)
+        proposals = client._request(f"/api/v1/tasks/{task}/proposals")["proposals"]
+        comments = client._request(f"/api/tasks/{task}/comments")["comments"][-5:]
+        pending = next((p for p in proposals if p["state"] == "open"), None)
+        data = {"task": row, "proposal": pending, "comments": comments}
+        line = f"{args.task_id}: {row['title']} | {row['native_status']}"
+        if pending:
+            line += f" | propuesta: {LABELS[pending['status']]}: {pending['reason']}"
+        line += "".join(f" | {c['author']}: {c['body']}" for c in comments)
+        return data, line
+    text = sys.stdin.read().strip() if args.text == "-" else args.text
+    if verb == "comment":
+        return client.request(f"/api/tasks/{task}/comments", {"body": text}), f"Comenté en {args.task_id}"
+    status = STATUSES[args.status]
+    pending = client.request(f"/api/v1/tasks/{task}/proposals")["proposals"]
+    same = next((p for p in pending if p["state"] == "open" and p["status"] == status
+                 and p["reason"] == text), None)
+    if same:
+        return same, f"La propuesta ya está abierta para {args.task_id}: {text}"
+    try:
+        data = client.request(f"/api/v1/tasks/{task}/proposals",
+                              {"status": status, "reason": text, "origin": origin(args)})
+    except Failure as error:
+        if getattr(error, "http_status", None) == 409:
+            rows = client.request(f"/api/v1/tasks/{task}/proposals")["proposals"]
+            same = next((p for p in rows if p["state"] == "open" and p["status"] == status
+                         and p["reason"] == text), None)
+            if same:
+                return same, f"La propuesta ya está abierta para {args.task_id}: {text}"
+        raise
+    return data, f"Propuse {LABELS[status]} para {args.task_id}: {text}"
+
+
+
+def batch_errors(body, catalog):
+    from datetime import date
+    import unicodedata
+    def plain(value, limit, empty=False, multiline=False):
+        return (isinstance(value, str) and len(value) <= limit and (empty or bool(value.strip()))
+                and not any(unicodedata.category(c) == 'Cc' and not (multiline and c in '\n\t') for c in value))
+    if (not isinstance(body, dict) or set(body) - {'title', 'note', 'tasks'}
+            or not plain(body.get('title'), 120) or not plain(body.get('note', ''), 600, True)
+            or not isinstance(body.get('tasks'), list) or not 1 <= len(body['tasks']) <= 50):
+        return ['Formato de lote inválido; indica título y entre 1 y 50 tareas.']
+    errors = []
+    for i, item in enumerate(body['tasks']):
+        issue = []
+        if not isinstance(item, dict):
+            errors.append(f'{i}: Formato de tarea inválido.')
+            continue
+        if set(item) - {'title', 'description', 'checklist', 'horizon', 'project_id', 'topic_id',
+                        'due_date', 'starred'}:
+            issue.append('Campos desconocidos.')
+        if not plain(item.get('title'), 500):
+            issue.append('Título inválido.')
+        if item.get('horizon', 'next') not in catalog['horizons']:
+            issue.append('Horizonte inválido.')
+        if item.get('horizon') in ('today', 'week') and not catalog['cycle_active']:
+            issue.append('No hay un ciclo activo.')
+        for field, rows, label in [('project_id', catalog['projects'], 'Proyecto'),
+                                   ('topic_id', catalog['topics'], 'Topic')]:
+            if item.get(field) is not None and item[field] not in {r['id'] for r in rows}:
+                issue.append(label + ' desconocido.')
+        if 'description' in item and not plain(item['description'], 20000, True, True):
+            issue.append('Descripción inválida.')
+        if 'checklist' in item and (not isinstance(item['checklist'], list) or len(item['checklist']) > 50
+                or not all(plain(v, 500) for v in item['checklist'])):
+            issue.append('Lista inválida.')
+        if 'due_date' in item:
+            try:
+                value = item['due_date']
+                if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+                    raise ValueError
+                date.fromisoformat(value)
+            except ValueError:
+                issue.append('Fecha inválida.')
+        if 'starred' in item and type(item['starred']) is not bool:
+            issue.append('La estrella debe ser booleana.')
+        errors.extend(f'{i}: {text}' for text in issue)
+    return errors
+
+def main():
+    args, as_json = parse_args()
+    client = None
+    try:
+        client = Client(args.verb not in ("find", "show"))
+        data, line = execute(args, client)
+        print(json.dumps(data, ensure_ascii=False) if as_json else " ".join(line.splitlines()))
+        return 0
+    except Failure as error:
+        message = error.message
+        secrets = client.secrets if client else {os.environ.get("TASK_UPDATE_TOKEN", "")}
+        for token in secrets:
+            if token:
+                message = message.replace(token, "[credencial]")
+        details = client.diagnostics() if client and args.verb == "doctor" else {}
+        if details and not as_json:
+            message += (f"; emisor: {details['issuer'] or client.issuer_error}; miembro: {client.member}; "
+                        f"archivo de token: {details['token_file_exists']}")
+        print(json.dumps({**details, "error": message, "code": error.code}, ensure_ascii=False)
+              if as_json else " ".join(message.splitlines()), file=sys.stderr)
+        return error.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

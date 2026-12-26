@@ -1,0 +1,25 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "fleet.env": "ORCHESTRATORMAXXING_NOTIFY_TARGET=\"telegram:0:0\"\n",
+  "transcript.jsonl": "{\"type\": \"user\", \"message\": {\"content\": \"hola\"}}\r\n{\"type\": \"assistant\", \"message\": {\"content\": [{\"type\": \"text\", \"text\": \"Listo: 3 archivos.\"}]}}\r\n"
+ },
+ "id": "agent-done-notify-stop-crlf-02",
+ "kinds": [
+  "crlf"
+ ],
+ "note": "the ugliness is in the transcript file",
+ "origin": "synthetic",
+ "stdin": "{\"hook_event_name\": \"Stop\", \"cwd\": \"/srv/proyecto\", \"session_id\": \"s-1\", \"transcript_path\": \"{SANDBOX}/transcript.jsonl\"}",
+ "surface": "bin/agent-done-notify"
+}

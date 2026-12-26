@@ -71,6 +71,19 @@ from mcp_server import (  # noqa: E402
     handle_request,
 )
 
+from dashboard.outline import bridge as _proposal_bridge, proposals as _task_proposals
+
+_SESSION_MEMBERS = {}
+
+
+def _handle_member_request(req, member):
+    context = _task_proposals.REMOTE_MEMBER.set(member)
+    try:
+        return handle_request(req)
+    finally:
+        _task_proposals.REMOTE_MEMBER.reset(context)
+
+
 BIND = os.environ.get("HERMES_MCP_SSE_BIND", "127.0.0.1")
 PORT = int(os.environ.get("HERMES_MCP_SSE_PORT", "5556"))
 
@@ -178,6 +191,12 @@ def _auth_reject(request: Request):
         (Over ``tailscale funnel`` the URL is TLS-encrypted end-to-end, so the
         query string is not exposed on the wire; keep the URL itself secret.)
     """
+    supplied = request.headers.get("authorization", "")
+    bearer = supplied[7:].strip() if supplied.startswith("Bearer ") else ""
+    member = _task_proposals.member_for_token(_proposal_bridge.agent_token_path(), bearer)
+    request.state.agent_member = member
+    if member:
+        return None
     token = _configured_token()
     if not token:
         return None  # dev mode
@@ -225,7 +244,13 @@ def _origin_reject(request: Request):
 
 def _security_reject(request: Request):
     """Combined gate for /sse and /messages: auth first, then origin."""
-    return _auth_reject(request) or _origin_reject(request)
+    rejected = _auth_reject(request) or _origin_reject(request)
+    if rejected is not None:
+        return rejected
+    if (getattr(request.state, "agent_member", None) and request.method == "POST"
+            and request.url.path not in ("/", "/mcp", MESSAGES_PATH)):
+        return JSONResponse({"error": "Agent credential cannot change transport state."}, status_code=403)
+    return None
 
 
 def _client_key(request: Request) -> str:
@@ -336,6 +361,7 @@ async def _event_stream(session_id: str, queue: asyncio.Queue, is_disconnected,
             yield _sse_event(payload, event="message")
     finally:
         _SESSIONS.pop(session_id, None)
+        _SESSION_MEMBERS.pop(session_id, None)
 
 
 async def drain_sse_connections(timeout: float = DRAIN_TIMEOUT) -> int:
@@ -483,6 +509,7 @@ async def sse(request: Request):
     session_id = uuid.uuid4().hex
     queue: asyncio.Queue = asyncio.Queue()
     _SESSIONS[session_id] = queue
+    _SESSION_MEMBERS[session_id] = getattr(request.state, "agent_member", None)
     headers = {
         "Cache-Control": "no-cache",
         "Connection": "keep-alive",
@@ -519,6 +546,9 @@ async def messages(request: Request):
             status_code=404,
         )
 
+    if _SESSION_MEMBERS.get(session_id) != getattr(request.state, "agent_member", None):
+        return JSONResponse({"error": "session credential mismatch"}, status_code=403)
+
     try:
         body = await request.json()
     except Exception as e:
@@ -535,7 +565,8 @@ async def messages(request: Request):
             continue
         # handle_request runs the tool synchronously; keep the event loop free by
         # offloading it to a thread (tool handlers touch sqlite / subprocess).
-        response = await asyncio.to_thread(handle_request, req)
+        response = await asyncio.to_thread(_handle_member_request, req,
+                                           getattr(request.state, "agent_member", None))
         if response is not None:  # notifications (e.g. `initialized`) yield None
             await queue.put(json.dumps(response))
 
@@ -595,7 +626,8 @@ async def mcp_http(request: Request):
         if not isinstance(req, dict):
             continue
         # Tool handlers touch sqlite/subprocess — run off the event loop.
-        response = await asyncio.to_thread(handle_request, req)
+        response = await asyncio.to_thread(_handle_member_request, req,
+                                           getattr(request.state, "agent_member", None))
         if response is not None:  # notifications (e.g. `initialized`) yield None
             responses.append(response)
 

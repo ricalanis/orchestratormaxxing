@@ -1,0 +1,30 @@
+{
+ "argv": [
+  "wip",
+  "show"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_has": [
+   "# WIP"
+  ],
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "docs/WIP.md": "base64:IyBXSVAKX1VwZGF0ZWQ6IDIwMjYtMTItMjQgMTc6NDlfCgpTaWd1aWVudGUgcGFzbzogbmFkYS4KY2Fm6SD//iBzZfFhbAo="
+ },
+ "id": "session-log-wip-show-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "showing a WIP.md that is not UTF-8",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/session-log"
+}

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Emit one privacy-minimal Warp CLI-agent lifecycle event through tmux.
 
-The c/g launchers run inside tmux. Hook processes are not guaranteed to own a
+The c/g/o launchers run inside tmux. Hook processes are not guaranteed to own a
 controlling TTY, so /dev/tty is not a reliable transport. Resolve the exact
-pane from TMUX_PANE, verify that it belongs to the matching claude-*/codex-*
-session, then write a tmux DCS-wrapped OSC 777 frame to that pane's TTY.
+pane from TMUX_PANE, verify that it belongs to the matching claude-*/codex-*/
+opencode-* session, then write a tmux DCS-wrapped OSC 777 frame to that pane's
+TTY. OpenCode reaches this through the orchestratormaxxing-notify plugin.
 
 Every production failure is a silent no-op: a notification must never block or
 corrupt an agent turn.

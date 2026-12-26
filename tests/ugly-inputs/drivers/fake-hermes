@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""Stand-in for `hermes send`: keeps the message inside the sandbox, sends nothing."""
+import os
+import sys
+
+with open(os.path.join(os.environ.get("TMPDIR", "."), "hermes-sent.bin"), "ab") as out:
+    out.write(sys.stdin.buffer.read())

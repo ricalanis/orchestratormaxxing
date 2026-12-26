@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "list",
+  "--status",
+  "all",
+  "--json"
+ ],
+ "dirs": [
+  "knowledge/intent-queue.jsonl"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "any",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "intent-queue-list-path-traversal-03",
+ "kinds": [
+  "path-traversal"
+ ],
+ "note": "the store path is a directory",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/intent-queue"
+}

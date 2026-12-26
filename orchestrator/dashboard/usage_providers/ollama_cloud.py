@@ -1,9 +1,4 @@
-"""Ollama Cloud usage provider — wraps usage.get_ollama_usage().
-
-Primary source is the oll-usage.jsonl log (Ollama Cloud has no usage API);
-the CDP scraper enriches with a real % when available. All of that logic
-lives in usage.py — this is just the interface adapter.
-"""
+"""Expose Ollama Cloud account readings and local history through the provider interface."""
 from __future__ import annotations
 
 from typing import Optional
@@ -22,24 +17,28 @@ class OllamaCloudProvider:
         r = self._raw()
         cap = r.get("capacity", {}) or {}
         health = r.get("health", {}) or {}
+        session = cap.get("session") or {}
+        weekly = cap.get("weekly") or {}
         return UsageSnapshot(
             provider=self.name,
             healthy=bool(health.get("healthy")),
-            session_pct=(cap.get("session") or {}).get("pct"),
-            weekly_pct=(cap.get("weekly") or {}).get("pct"),
+            session_pct=session.get("pct"),
+            weekly_pct=weekly.get("pct"),
             tier=cap.get("tier"),
             source=health.get("source") or cap.get("source"),
             reason=health.get("reason"),
             detail={
                 "key_present": r.get("key_present"),
                 "totals": r.get("totals"),
-                "scrape_stale": cap.get("scrape_stale"),
-                "settings_url": cap.get("settings_url"),
+                "session_resets_at": session.get("resets_at"),
+                "weekly_resets_at": weekly.get("resets_at"),
+                "usage_24h": r.get("usage_24h"),
+                "usage_24h_error": r.get("usage_24h_error"),
                 "log_present": r.get("log_present"),
             },
         )
 
-    # Both windows come from the one underlying (TTL-cached) fetch.
+    # Both windows are supplied by the same account balance endpoint.
     def get_session_usage(self) -> Optional[UsageSnapshot]:
         return self._snapshot()
 
@@ -47,7 +46,8 @@ class OllamaCloudProvider:
         return self._snapshot()
 
     def get_history(self, limit: int = 100) -> list[UsageEvent]:
-        r = self._raw()
+        from .. import usage
+        r = usage.get_ollama_history()
         out = []
         for e in (r.get("recent") or [])[:limit]:
             out.append(UsageEvent(

@@ -32,6 +32,8 @@ fail() { printf 'not ok %d - %s\n' "$((PASS + 1))" "$1" >&2; exit 1; }
 [[ -f "$GUARD_SRC/security_patterns.py" ]] || fail 'vendored security_patterns.py missing'
 
 export HOME="$TMP/home"; mkdir -p "$HOME"
+# Each fixture switches HOME. Inherited XDG roots would keep pointing at the host.
+unset XDG_CONFIG_HOME XDG_DATA_HOME
 export ORCHESTRATORMAXXING_GUARD_DIR="$GUARD_SRC"
 unset SECURITY_GUIDANCE_DISABLE ORCHESTRATORMAXXING_AGENT_GUARD WARP_MODEL_PIN_LAYOUT || true
 
@@ -454,12 +456,17 @@ ok "C10: Zed tool_permissions — strict merge keeps user entries, JSONC inserti
 mkdir -p "$HOME/.claude" "$HOME/.config/opencode/plugins"
 cp "$S" "$HOME/.claude/settings.json"
 cp "$PLUGIN" "$HOME/.config/opencode/plugins/orchestratormaxxing-guard.js"
+# omp is on this machine's PATH (the hermetic HOME does not hide it), so a
+# present-omp host must be wired here too or the gate would read it as missing.
+mkdir -p "$HOME/.omp/agent/hooks/pre"
+cp "$ROOT/omp/hooks/orchestratormaxxing-guard.ts" "$HOME/.omp/agent/hooks/pre/orchestratormaxxing-guard.ts"
 "$TOOL" status --gate --repo "$ROOT" > "$TMP/gate.out" 2>&1 || fail "C11: gate must be green with claude+opencode wired and warp/zed/hermes absent: $(cat "$TMP/gate.out")"
 "$TOOL" status --json --repo "$ROOT" | python3 -c '
 import json,sys; s=json.load(sys.stdin); h=s["hosts"]
 assert h["claude"]["state"]=="wired", h["claude"]
 assert h["opencode"]["state"]=="wired", h["opencode"]
 assert h["codex"]["state"]=="wired", h["codex"]
+assert h["omp"]["state"]=="wired", h["omp"]
 for k in ("warp","zed","hermes"): assert h[k]["state"]=="absent", (k, h[k])
 ' || fail 'C11: status --json host states'
 rm "$HOME/.config/opencode/plugins/orchestratormaxxing-guard.js"
@@ -507,7 +514,7 @@ cat > "$INV" <<'JSON'
  {"key":"other@vendor:hooks/hooks.json:stop:0:0","pluginId":"other@vendor","currentHash":"sha256:dddd","trustStatus":"untrusted"}]}]}
 JSON
 CFG="$TMP/config.toml"
-printf 'model = "gpt-5.6-sol"\n\n[hooks.state]\n\n[hooks.state."orchestratormaxxing@personal:hooks/hooks.json:stop:0:0"]\ntrusted_hash = "sha256:old"\n\n[hooks.state."orchestratormaxxing@personal:hooks/hooks.json:session_start:0:0"]\ntrusted_hash = "sha256:cccc"\n\n[features]\nvoice_transcription = true\n' > "$CFG"
+printf 'model = "gpt-6.1-sol"\n\n[hooks.state]\n\n[hooks.state."orchestratormaxxing@personal:hooks/hooks.json:stop:0:0"]\ntrusted_hash = "sha256:old"\n\n[hooks.state."orchestratormaxxing@personal:hooks/hooks.json:session_start:0:0"]\ntrusted_hash = "sha256:cccc"\n\n[features]\nvoice_transcription = true\n' > "$CFG"
 if "$TOOL" trust-codex --check --inventory "$INV" --config "$CFG" >/dev/null 2>&1; then fail 'C15: --check must be red with untrusted orchestratormaxxing hooks'; fi
 "$TOOL" trust-codex --apply --inventory "$INV" --config "$CFG" >/dev/null || fail 'C15: apply failed'
 cp "$CFG" "$TMP/config.first.toml"; "$TOOL" trust-codex --apply --inventory "$INV" --config "$CFG" >/dev/null; cmp -s "$CFG" "$TMP/config.first.toml" || fail 'C15: not idempotent'
@@ -523,11 +530,41 @@ assert st["orchestratormaxxing@personal:hooks/hooks.json:pre_tool_use:1:0"]["tru
 assert st["orchestratormaxxing@personal:hooks/hooks.json:stop:0:0"]["trusted_hash"] == "sha256:bbbb"
 assert st["orchestratormaxxing@personal:hooks/hooks.json:session_start:0:0"]["trusted_hash"] == "sha256:cccc"
 assert "other@vendor:hooks/hooks.json:stop:0:0" not in st, "never trust another plugin's hooks"
-assert d["model"] == "gpt-5.6-sol" and d["features"]["voice_transcription"] is True
+assert d["model"] == "gpt-6.1-sol" and d["features"]["voice_transcription"] is True
 PY
 grep -q '^voice_transcription = true$' "$CFG" || fail 'C15: unrelated lines must survive byte-for-byte'
 ok "C15: trust-codex — orchestratormaxxing hooks trusted from the inventory, other plugins untouched, idempotent"
 
+
+# Codex includes the plugin payload digest after the hook identity. Exercise
+# existing, missing-field and entirely new entries on a version upgrade.
+python3 - "$TOOL" "$TMP" <<'PY' || fail 'C15b: Codex plugin upgrade'
+import json, pathlib, subprocess, sys
+tmp = pathlib.Path(sys.argv[2])
+cfg, inv = tmp / "upgrade.toml", tmp / "hooks.json"
+key = "orchestratormaxxing@personal:hooks/hooks.json:stop:0:"
+identity, content = ("sha256:" + x * 64 for x in "ab")
+cfg.write_text(f'''[hooks.state."{key}0"]
+trusted_hash = "{identity}"  # keep
+trusted_content_hash = "old"  # replace
+[hooks.state."{key}1"]
+trusted_hash = "old"
+[hooks.state."other"]
+trusted_content_hash = "other"
+''')
+entries = [dict(key=key + str(n), pluginId="orchestratormaxxing@personal", currentHash=identity + "/" + content)
+           for n in range(3)]
+inv.write_text(json.dumps({"data": [{"cwd": "/x", "hooks": entries}]}))
+args = [sys.argv[1], "trust-codex", "--apply", "--inventory", str(inv), "--config", str(cfg)]
+subprocess.run(args, check=True, stdout=subprocess.PIPE)
+first = cfg.read_text()
+assert first.count(f'trusted_hash = "{identity}"') == 3, first
+assert first.count(f'trusted_content_hash = "{content}"') == 3
+assert '# keep' in first and '# replace' in first and 'trusted_content_hash = "other"' in first
+subprocess.run(args, check=True, stdout=subprocess.PIPE)
+assert cfg.read_text() == first
+PY
+ok "C15b: plugin upgrades persist the separate hook and content digests"
 
 # ---------------------------------------------------------------------------
 # Cases C16–C20 were added after the 2026-09-05 adversarial review; each was
@@ -611,4 +648,131 @@ python3 "$ROOT/tests/agent-guard/warp-parser.py" || fail 'C21: Warp canonical se
 ok "C21: Warp canonical serialization and owned deduplication"
 python3 "$ROOT/tests/agent-guard/warp-policy.py" || fail 'C22: Warp defaults, bypass and desktop/CLI coverage'
 ok "C22: Warp defaults, bypass and desktop/CLI coverage"
+# C23: status — host `omp` has three different states, honours $HOME and $OMP_AGENT_DIR,
+# and only `missing` (omp present, hook undeployed) may red the gate.
+OMPDIR="$TMP/omp23"; mkdir -p "$OMPDIR/emptyhome" "$OMPDIR/binwithomp"
+printf '#!/bin/sh\nexit 0\n' > "$OMPDIR/binwithomp/omp"; chmod +x "$OMPDIR/binwithomp/omp"
+omp_state() {  # $1 = HOME, $2 = PATH, [$3 = OMP_AGENT_DIR]; prints the omp state
+  env -u OMP_AGENT_DIR HOME="$1" PATH="$2" ${3:+OMP_AGENT_DIR="$3"} "$TOOL" status --json --repo "$ROOT" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["hosts"]["omp"]["state"])'
+}
+[[ "$(omp_state "$OMPDIR/emptyhome" /usr/bin:/bin)" == absent ]] || fail 'C23: no omp binary and no ~/.omp/agent must read absent'
+[[ "$(omp_state "$OMPDIR/emptyhome" "$OMPDIR/binwithomp:/usr/bin:/bin")" == missing ]] || fail 'C23: omp on PATH without the hook must read missing'
+mkdir -p "$OMPDIR/emptyhome/.omp/agent"
+[[ "$(omp_state "$OMPDIR/emptyhome" /usr/bin:/bin)" == missing ]] || fail 'C23: ~/.omp/agent present without the hook must read missing'
+env -u OMP_AGENT_DIR HOME="$OMPDIR/emptyhome" PATH=/usr/bin:/bin "$TOOL" status --gate --repo "$ROOT" >/dev/null 2>&1 \
+  && fail 'C23: gate must go red when omp is present but the hook is not deployed'
+mkdir -p "$OMPDIR/emptyhome/.omp/agent/hooks/pre"
+: > "$OMPDIR/emptyhome/.omp/agent/hooks/pre/orchestratormaxxing-guard.ts"
+[[ "$(omp_state "$OMPDIR/emptyhome" /usr/bin:/bin)" == wired ]] || fail 'C23: hook file present must read wired'
+# the hook in the WRONG directory (post/ is for observers) must not count
+mv "$OMPDIR/emptyhome/.omp/agent/hooks/pre/orchestratormaxxing-guard.ts" "$OMPDIR/emptyhome/.omp/agent/hooks/post/" 2>/dev/null \
+  || { mkdir -p "$OMPDIR/emptyhome/.omp/agent/hooks/post"; mv "$OMPDIR/emptyhome/.omp/agent/hooks/pre/orchestratormaxxing-guard.ts" "$OMPDIR/emptyhome/.omp/agent/hooks/post/"; }
+[[ "$(omp_state "$OMPDIR/emptyhome" /usr/bin:/bin)" == missing ]] || fail 'C23: a guard in hooks/post must not read wired'
+mv "$OMPDIR/emptyhome/.omp/agent/hooks/post/orchestratormaxxing-guard.ts" "$OMPDIR/emptyhome/.omp/agent/hooks/pre/"
+# OMP_AGENT_DIR override: points elsewhere → that dir decides, HOME's hook is ignored
+mkdir -p "$OMPDIR/other/hooks/pre"
+[[ "$(omp_state "$OMPDIR/emptyhome" /usr/bin:/bin "$OMPDIR/other")" == missing ]] || fail 'C23: OMP_AGENT_DIR override must be honoured (existing dir without hook = missing)'
+: > "$OMPDIR/other/hooks/pre/orchestratormaxxing-guard.ts"
+[[ "$(omp_state "$OMPDIR/emptyhome" /usr/bin:/bin "$OMPDIR/other")" == wired ]] || fail 'C23: OMP_AGENT_DIR with the hook must read wired'
+env -u OMP_AGENT_DIR HOME="$OMPDIR/emptyhome" PATH=/usr/bin:/bin "$TOOL" status --gate --repo "$ROOT" >/dev/null 2>&1 \
+  || fail "C23: gate must be green with omp wired and every other host absent"
+# human output lists the host
+env -u OMP_AGENT_DIR HOME="$OMPDIR/emptyhome" PATH=/usr/bin:/bin "$TOOL" status --repo "$ROOT" | grep -E '^ +omp +wired ' >/dev/null \
+  || fail 'C23: text status must list omp'
+ok "C23: status — omp is absent/missing/wired, honours HOME + OMP_AGENT_DIR, only missing reds the gate"
+
+# C24: the omp hooks, executed for real under bun against a fake ExtensionAPI.
+BUNRUN="$(command -v bun 2>/dev/null || true)"
+if [[ -z "$BUNRUN" ]]; then
+  ok "C24: SKIPPED — bun unavailable (omp hooks are TypeScript; C23 still covers status)"
+else
+  GUARD_HOOK="$ROOT/omp/hooks/orchestratormaxxing-guard.ts"
+  NOTE_HOOK="$ROOT/omp/hooks/orchestratormaxxing-notify.ts"
+  for f in "$GUARD_HOOK" "$NOTE_HOOK"; do [[ -f "$f" ]] || fail "C24: $f missing"; done
+  mkdir -p "$TMP/c24/real" "$TMP/c24/exit1" "$TMP/c24/junk" "$TMP/c24/sleep" "$TMP/c24/none" "$TMP/c24/note"
+  ln -s "$TOOL" "$TMP/c24/real/agent-guard"
+  printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' > "$TMP/c24/exit1/agent-guard"
+  printf '#!/bin/sh\ncat >/dev/null\necho not-json\n' > "$TMP/c24/junk/agent-guard"
+  # Kill the sleeper itself so a child cannot hold the capture pipe open.
+  printf '#!/bin/sh\nexec sleep 60\n' > "$TMP/c24/sleep/agent-guard"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/c24/note/argv"\ncat > "%s/c24/note/stdin"\n' "$TMP" "$TMP" > "$TMP/c24/note/agent-done-notify"
+  chmod +x "$TMP"/c24/*/agent-guard "$TMP/c24/note/agent-done-notify" 2>/dev/null || true
+  C24OUT="$TMP/c24/out.txt"
+  C24_ROOT="$TMP/c24" C24_GUARD="$GUARD_HOOK" C24_NOTE="$NOTE_HOOK" \
+    "$BUNRUN" - <<'TS' > "$C24OUT" 2>&1 || { cat "$C24OUT" >&2; fail 'C24: omp hook behaviour'; }
+import { existsSync, readFileSync } from "node:fs";
+const R = process.env.C24_ROOT!;
+const BASE = "/usr/bin:/bin";
+const writes: string[] = [];
+const realWrite = process.stdout.write.bind(process.stdout);
+(process.stdout as any).write = (chunk: any, ...rest: any[]) => { writes.push(String(chunk)); return true; };
+const log = (m: string) => realWrite(m + "\n");
+function assert(c: unknown, m: string) { if (!c) throw new Error(m); }
+async function load(path: string) {
+  const handlers: Record<string, Function> = {};
+  const mod = await import(path);
+  assert(typeof mod.default === "function", path + ": default export must be a factory");
+  mod.default({ on: (n: string, h: Function) => { handlers[n] = h; } });
+  return handlers;
+}
+const guard = await load(process.env.C24_GUARD!);
+assert(typeof guard.tool_call === "function" && typeof guard.tool_result === "function", "guard must register tool_call + tool_result");
+const call = (cmd: unknown, tool = "bash") => guard.tool_call({ type: "tool_call", toolName: tool, toolCallId: "t", input: { command: cmd } }, { cwd: "/tmp" });
+const result = (toolName: string, input: any) =>
+  guard.tool_result({ type: "tool_result", toolName, toolCallId: "t", input, content: [{ type: "text", text: "ok" }], isError: false }, { cwd: "/tmp" });
+
+// real agent-guard
+process.env.PATH = `${R}/real:${BASE}`;
+let r: any = await call("git push --force");
+assert(r && r.block === true && /agent-guard/.test(r.reason) && !/agent-guard: agent-guard/.test(r.reason), "force push must block with the guard reason: " + JSON.stringify(r));
+assert((await call("echo ok")) === undefined, "benign bash must pass");
+assert((await call("git push --force", "read")) === undefined, "non-bash tools never shell out to the pre guard");
+assert((await call(12345 as any)) === undefined, "non-string command must pass");
+assert((await guard.tool_call(null, null)) === undefined, "malformed event must not throw");
+r = await result("write", { path: "/tmp/a.js", content: "eval(userInput)" });
+assert(r && Array.isArray(r.content) && r.content.length === 2 && r.content[0].text === "ok" && /Security guidance/.test(r.content[1].text), "write with eval must gain guidance: " + JSON.stringify(r));
+r = await result("edit", { path: "/tmp/a.js", old_string: "x", new_string: "x = eval(userInput)" });
+assert(r && /Security guidance/.test(JSON.stringify(r.content)), "edit new_string must be scanned");
+assert((await result("write", { path: "/tmp/a.js", content: "const x = 1" })) === undefined, "benign write must be untouched");
+assert((await result("bash", { command: "echo eval(userInput)" })) === undefined, "bash results are never post-scanned");
+assert((await result("write", null)) === undefined && (await guard.tool_result(undefined, undefined)) === undefined, "malformed result events must not throw");
+
+// fail-open: guard exits 1 / prints junk / absent
+for (const mode of ["exit1", "junk", "none"]) {
+  process.env.PATH = `${R}/${mode}:${BASE}`;
+  assert((await call("git push --force")) === undefined, `guard ${mode}: must fail open`);
+  assert((await result("write", { path: "/tmp/a.js", content: "eval(userInput)" })) === undefined, `guard ${mode}: post must leave the result alone`);
+}
+// a hung guard is cut at <= ~8 s (omp's own tool_call budget is 30 s and FAILS CLOSED)
+process.env.PATH = `${R}/sleep:${BASE}`;
+const t0 = Date.now();
+assert((await call("git push --force")) === undefined, "hung guard: must fail open");
+const dt = Date.now() - t0;
+assert(dt >= 7000 && dt < 12000, `hung guard must be killed near 8 s, took ${dt} ms`);
+
+// notify hook
+const note = await load(process.env.C24_NOTE!);
+assert(typeof note.session_stop === "function", "notify must register session_stop");
+process.env.PATH = `${R}/note:${BASE}`;
+await note.session_stop({ type: "session_stop", session_id: "s-1", last_assistant_message: { role: "assistant", content: [{ type: "text", text: "listo" }, { type: "toolCall" }, { type: "text", text: "todo" }] } }, { cwd: "/tmp/proj" });
+assert(readFileSync(`${R}/note/argv`, "utf8").trim() === "--agent omp", "notify must call agent-done-notify --agent omp");
+const sent = JSON.parse(readFileSync(`${R}/note/stdin`, "utf8"));
+assert(sent.hook_event_name === "Stop" && sent.cwd === "/tmp/proj" && sent.session_id === "s-1" && sent.last_assistant_message === "listo\ntodo", "stop payload shape: " + JSON.stringify(sent));
+if (typeof note.tool_approval_requested === "function") {
+  await note.tool_approval_requested({ type: "tool_approval_requested", sessionId: "s-2", toolCallId: "t", toolName: "bash", reason: "rm -r build", approvalMode: "ask" }, { cwd: "/tmp/proj" });
+  const perm = JSON.parse(readFileSync(`${R}/note/stdin`, "utf8"));
+  assert(perm.hook_event_name === "PermissionRequest" && perm.message === "bash: rm -r build" && perm.session_id === "s-2", "permission payload shape: " + JSON.stringify(perm));
+}
+process.env.PATH = `${R}/none:${BASE}`;
+assert((await note.session_stop({ type: "session_stop" }, { cwd: "/x" })) === undefined, "agent-done-notify absent: no throw");
+assert((await note.session_stop(null, null)) === undefined, "malformed stop event must not throw");
+
+assert(writes.length === 0, "hooks must be stdout-silent, wrote: " + JSON.stringify(writes));
+log("ok");
+TS
+  grep -qx ok "$C24OUT" || { cat "$C24OUT" >&2; fail 'C24: omp hook script did not finish ok'; }
+  ok "C24: omp hooks run under bun — block/allow, post guidance, fail-open (exit1/junk/absent/hung<=8s), notify payload, stdout-silent"
+fi
+
 printf 'agent-guard contract: PASS (%d)\n' "$PASS"

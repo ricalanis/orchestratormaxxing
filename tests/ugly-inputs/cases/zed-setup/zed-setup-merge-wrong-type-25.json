@@ -1,0 +1,29 @@
+{
+ "argv": [],
+ "dirs": [
+  "home/.config/zed"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/zed/settings.json": "{\"a\": \"unterminated /* \n}"
+ },
+ "id": "zed-setup-merge-wrong-type-25",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "a comment opener inside an unterminated string",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/zed-setup"
+}

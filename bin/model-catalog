@@ -25,9 +25,12 @@ Verbs
   limits    print `context output` for one model, for oll-sync to consume
   check     gate: cache exists, parses, and covers every live catalog id
 
-Exit codes: 0 ok · 1 error · 2 cache missing/stale · 3 incomplete coverage
+Exit codes: 0 ok · 1 error · 2 cache missing/stale · 3 incomplete coverage ·
+            4 refresh refused: it would erase facts the current cache holds
 """
 import argparse
+from html import unescape
+import datetime
 import json
 import os
 import re
@@ -39,15 +42,70 @@ import urllib.request
 
 AUTH_JSON = os.path.expanduser("~/.local/share/opencode/auth.json")
 MODELS_URL = "https://ollama.com/v1/models"
-LIBRARY_URL = "https://ollama.com/library/{name}"
+# The TAGS page, not the model page: on 2026-09-25 ollama.com stopped printing
+# the usage class on the model page (its cloud row now reads "- · 1M context
+# window") while the tags page kept it ("<digest> • High Usage • 1M context
+# window • Text input"). Every refresh after that resolved 0/17 (lq-63bec7ca).
+LIBRARY_URL = "https://ollama.com/library/{name}/tags"
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-DEFAULT_CACHE = os.path.join(REPO, "knowledge", "model-catalog.json")
+DEFAULT_CACHE = (os.path.join(REPO, "knowledge", "model-catalog.json")
+                 if os.path.isdir(os.path.join(REPO, "knowledge")) else
+                 os.path.expanduser("~/.config/orchestratormaxxing/model-catalog.json"))
 
 # Ordered cheapest → most expensive. The ORDER is the point: it is what makes a
 # policy ceiling ("the volume default must not exceed Medium") expressible as a
 # comparison instead of a code review.
 USAGE_ORDER = ("Low Usage", "Medium Usage", "High Usage", "Extra High Usage")
+
+# ONE format literal for the stamp, shared by the writer and every reader, so a
+# writer change cannot silently make every existing cache "unparseable".
+STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+# How long a cached catalog may be trusted (lq-3bab3818). Refreshing needs the
+# network, so nothing offline can renew it — which is exactly why the gate that
+# reads this WARNS and never errors: reddening the verifier over work the loop
+# cannot do would halt the loop instead of informing it. 30d matches the
+# `reference` TTL the memory protocol already uses for externally-sourced facts.
+# This is the SINGLE source of truth; bin/harness-verify reads it from here.
+CATALOG_STALE_DAYS = 30
+
+# How far in the future a stamp may sit before it is implausible rather than
+# merely skewed. Clock skew between the refreshing host and the reading host is
+# real and sub-day; a stamp DAYS ahead is corruption, a hand edit, or a restored
+# backup with a synthesized date -- and must not be readable as "fresh".
+FUTURE_STAMP_TOLERANCE_SECONDS = 86400
+
+
+def cache_age_days(cache):
+    """Whole days since `fetched_at`; None when the stamp is absent/unparseable.
+
+    None means "age unknown", NEVER "fresh". A cache that cannot be dated is
+    exactly as untrustworthy as one dated and found old, and the caller must be
+    able to tell those two apart from "the probe could not run" (signal vs.
+    artifact: "it failed" and "I could not measure it" are different readings).
+
+    A stamp more than FUTURE_STAMP_TOLERANCE_SECONDS in the future is undatable
+    for the same reason: it is parseable, so it would otherwise yield a negative
+    age and read as fresh forever.
+    """
+    stamp = (cache or {}).get("fetched_at")
+    if not isinstance(stamp, str):
+        return None
+    try:
+        fetched = datetime.datetime.strptime(stamp, STAMP_FORMAT).replace(
+            tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+    delta = datetime.datetime.now(datetime.timezone.utc) - fetched
+    # A FUTURE stamp is parseable but undatable, and the naive form of this
+    # arithmetic returns a NEGATIVE age that sails under every `age > limit`
+    # test -- i.e. a corrupted stamp reads as GREEN, which is the exact flaw
+    # class this gate exists to close, merely narrowed. Raised by a cross-family
+    # critic (kimi-k3) of the 2026-09-12 round; it was a real hole.
+    if delta.total_seconds() < -FUTURE_STAMP_TOLERANCE_SECONDS:
+        return None
+    return max(delta.days, 0)   # absorb sub-day skew without reporting it
 
 # Output caps are NOT published on the library rows. We record None rather than
 # invent one; callers apply their own documented default. Recording a guess here
@@ -60,6 +118,13 @@ _ROW_RE = re.compile(
     r'.*?<p class="flex text-neutral-500">(?P<facts>[^<]+)</p>',
     re.S,
 )
+# The tags-page row: the mobile <a> block carries the tag name in its href and
+# the facts after a 12-hex digest, separated by "•" instead of "·".
+_TAG_ROW_RE = re.compile(
+    r'<a href="/library/(?P<name>[^"]+)" class="md:hidden[^"]*"[^>]*>(?P<body>.*?)</a>',
+    re.S,
+)
+_TAG_FACTS_RE = re.compile(r"\b[0-9a-f]{12}\s*•\s*(?P<facts>.+)$")
 _CTX_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KM])\s+context window", re.I)
 _SIZE_RE = re.compile(r"^[0-9.]+(?:GB|MB|TB)$", re.I)
 
@@ -85,33 +150,68 @@ def parse_context(text):
     return int(value * (1_000_000 if unit == "M" else 1_000))
 
 
+def _row_facts(facts, sep):
+    """One published fact line -> the row dict both page shapes share.
+
+    A cloud row leads with its usage class ('Extra High Usage'); a local row
+    leads with a SIZE ('6.6GB'). Discriminating on that first field is
+    load-bearing — a 6.6GB laptop build must never be read as the policy for a
+    397B cloud worker.
+    """
+    parts = [p.strip() for p in facts.split(sep)]
+    head = parts[0] if parts else ""
+    is_size = bool(_SIZE_RE.match(head))
+    modalities = []
+    for p in parts[1:]:
+        if "context window" in p or re.search(r"\bago\b", p):
+            continue
+        p = re.sub(r"\s+input$", "", p)       # tags page: 'Text, Image input'
+        modalities = [x.strip() for x in p.split(",") if x.strip()]
+        break
+    return {
+        "usage_label": None if is_size else (head if head in USAGE_ORDER else None),
+        "size": head if is_size else None,
+        "context": parse_context(facts),
+        "modalities": modalities,
+        "raw": facts.strip(),
+    }
+
+
 def parse_rows(html):
     """Map every tag row on a library page to its published facts.
 
-    A cloud row reads 'Extra High Usage · 1M context window · Text · 1 week ago';
-    a local row reads '6.6GB · 256K context window · ...'. Discriminating on that
-    first field is load-bearing — a 6.6GB laptop build must never be read as the
-    policy for a 397B cloud worker.
+    Reads both shapes the provider has served: the model page
+    ('Extra High Usage · 1M context window · Text · 1 week ago') and the tags
+    page ('<digest> • Extra High Usage • 1M context window • Text input • ...').
     """
     rows = {}
     for m in _ROW_RE.finditer(html or ""):
-        parts = [p.strip() for p in m.group("facts").split("·")]
-        head = parts[0] if parts else ""
-        is_size = bool(_SIZE_RE.match(head))
-        modalities = []
-        for p in parts[1:]:
-            if "context window" in p or re.search(r"\bago\b", p):
-                continue
-            modalities = [x.strip() for x in p.split(",") if x.strip()]
-            break
-        rows[m.group("name").strip()] = {
-            "usage_label": None if is_size else (head if head in USAGE_ORDER else None),
-            "size": head if is_size else None,
-            "context": parse_context(m.group("facts")),
-            "modalities": modalities,
-            "raw": m.group("facts").strip(),
-        }
+        rows[m.group("name").strip()] = _row_facts(m.group("facts"), "·")
+    for m in _TAG_ROW_RE.finditer(html or ""):
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m.group("body"))).strip()
+        f = _TAG_FACTS_RE.search(text)
+        if f:
+            rows[m.group("name").strip()] = _row_facts(f.group("facts"), "•")
     return rows
+
+
+_BLURB_RE = re.compile(r'<meta name="description" content="([^"]*)"', re.I)
+
+
+def parse_blurb(html, limit=200):
+    """The provider's own one-line description of a model, or None. Never invented.
+
+    Read from the same /tags page the usage facts come from, so highlighting a
+    model's strengths costs no extra request and no LLM: it is the vendor's
+    sentence, trimmed at a word boundary.
+    """
+    m = _BLURB_RE.search(html or "")
+    if not m:
+        return None
+    text = " ".join(unescape(m.group(1)).split())
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return text or None
 
 
 def row_name_for(model_id):
@@ -137,56 +237,6 @@ def facts_from_page(model_id, rows):
         "output": OUTPUT_UNKNOWN,
         "modalities": row["modalities"],
         "vision": any(m.lower() in ("image", "video") for m in row["modalities"]),
-    }
-
-
-def cached_models(cache):
-    """Return prior per-model facts, or an empty mapping for a bad cache shape."""
-    if not isinstance(cache, dict):
-        return {}
-    models = cache.get("models", {})
-    return models if isinstance(models, dict) else {}
-
-
-def merge_facts(prior, row, observed_at=None):
-    """Merge a freshly parsed row with a previously observed model's facts.
-
-    A catalogue page can temporarily omit the usage tier while still publishing
-    context/modalities. Rather than drop the model (all-or-nothing) and let a
-    refresh clobber a good cache with the loss, carry the previously observed
-    usage — marked `usage_label_source="carried"` and keeping the original
-    `usage_label_observed` timestamp. Fresh fields (context/modalities) always
-    replace prior values; a later published usage removes the carry provenance.
-    Never invents a value: with no prior evidence and no published usage, the
-    result is None (UNKNOWN).
-    """
-    # Context is part of the fresh observation. Carrying only a stale usage
-    # label must not turn an otherwise empty row into a useful model record.
-    if row.get("context") is None:
-        return None
-    usage = row.get("usage_label")
-    if usage is None:
-        if not isinstance(prior, dict) or prior.get("usage_label") is None:
-            return None
-        merged = dict(prior)
-        merged["usage_label_source"] = "carried"
-        merged["usage_rank"] = usage_rank(merged["usage_label"])
-        merged.setdefault("output", OUTPUT_UNKNOWN)
-        # keep the original observation time; a repeated carry must not advance it
-        merged.setdefault("usage_label_observed", observed_at)
-        merged["context"] = row.get("context")
-        merged["modalities"] = row.get("modalities", [])
-        merged["vision"] = any(m.lower() in ("image", "video") for m in merged["modalities"])
-        return merged
-    return {
-        "usage_label": usage,
-        "usage_rank": usage_rank(usage),
-        "context": row.get("context"),
-        "output": OUTPUT_UNKNOWN,
-        "modalities": row.get("modalities", []),
-        "vision": any(m.lower() in ("image", "video") for m in row.get("modalities", [])),
-        "usage_label_source": "published",
-        "usage_label_observed": observed_at,
     }
 
 
@@ -226,64 +276,57 @@ def live_model_ids(key):
 
 # --------------------------------------------------------------------- verbs
 def cmd_refresh(args):
-    # A missing cache is the normal first-refresh case. Read any prior evidence
-    # quietly. Existing but unreadable/corrupt evidence fails closed: treating
-    # it as absent could let a degraded refresh overwrite the only good cache.
-    try:
-        with open(args.cache) as f:
-            prior_cache = json.load(f)
-    except FileNotFoundError:
-        prior_cache = {}
-    except (OSError, ValueError) as ex:
-        sys.stderr.write(f"ERROR: cannot read existing catalog cache {args.cache}: {ex}\n")
-        return 1
-    if (not isinstance(prior_cache, dict)
-            or not isinstance(prior_cache.get("models", {}), dict)):
-        sys.stderr.write(f"ERROR: existing catalog cache {args.cache} has an invalid shape\n")
-        return 1
     key = load_key()
     ids = live_model_ids(key)
-    pages, models, unknown = {}, {}, []
-    prior_models = cached_models(prior_cache)
-    observed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    pages, blurbs, models, unknown = {}, {}, {}, []
     for mid in ids:
         slug = library_slug(mid)
         if slug not in pages:
             try:
-                pages[slug] = parse_rows(fetch(LIBRARY_URL.format(name=slug)))
+                html = fetch(LIBRARY_URL.format(name=slug))
+                pages[slug] = parse_rows(html)
+                blurbs[slug] = parse_blurb(html)
             except urllib.error.URLError as ex:
                 sys.stderr.write(f"  ! {slug}: fetch failed ({ex.reason})\n")
                 pages[slug] = {}
-        row = pages[slug].get(row_name_for(mid))
         facts = facts_from_page(mid, pages[slug])
-        if facts is None and row is not None:
-            # page still publishes context/modalities but omits usage: carry the
-            # previously observed usage rather than drop the model (never invent)
-            facts = merge_facts(prior_models.get(mid), row, observed_at=observed_at)
         if facts is None:
             unknown.append(mid)
             sys.stderr.write(f"  ? {mid}: no published row — recorded UNKNOWN\n")
         else:
+            if blurbs.get(slug):
+                facts["blurb"] = blurbs[slug]
             models[mid] = facts
-    # A live model with prior facts must not disappear because its current page
-    # failed or became unparseable. Refuse the entire refresh so one successful
-    # page cannot mask partial evidence loss elsewhere.
-    unresolved_prior = sorted(mid for mid in ids
-                              if mid in prior_models and mid not in models)
-    if unresolved_prior:
-        sys.stderr.write("ERROR: refresh lost prior facts for live model(s): "
-                         + ", ".join(unresolved_prior)
-                         + " — refusing to overwrite the cache\n")
-        return 1
-    # A refresh that resolves zero useful facts while the cache holds useful
-    # facts is a degraded probe even when those cached ids are no longer in the
-    # live list. Refuse to clobber it pending an explicit clean refresh.
-    if not models and prior_models:
-        sys.stderr.write("ERROR: refresh resolved no useful facts but the cache "
-                         "holds useful facts — refusing to overwrite it\n")
-        return 1
+    # `first_seen` = the first refresh that observed the id, carried forward and
+    # never rewritten. It is the only deterministic "newer family" signal the
+    # provider gives (no release date is published), and an id the previous cache
+    # already knew WITHOUT a stamp stays unstamped rather than read as new today.
+    prior_cache = _load_cache_raw(args.cache)
+    prior_models = (prior_cache or {}).get("models", {})
+    prior_live = set((prior_cache or {}).get("live_ids") or [])
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    for mid, facts in models.items():
+        seen = (prior_models.get(mid) or {}).get("first_seen")
+        if seen:
+            facts["first_seen"] = seen
+        elif prior_cache is not None and mid not in prior_live and mid not in prior_models:
+            facts["first_seen"] = today
+    # Never trade a known fact for an UNKNOWN (lq-63bec7ca). When the provider's
+    # page changes shape, every id reads UNKNOWN; replacing the cache then would
+    # erase every usage_label the ROLE_USAGE_CEILING gate reads — and the stale-
+    # cache warning tells the operator to run exactly this. A model that left
+    # the live catalog is not a loss; a live model the cache knew and this run
+    # could not read is. --allow-loss is the explicit, visible override.
+    previous = _previous_models(args.cache)
+    lost = sorted(m for m in unknown if m in previous)
+    if lost and not args.allow_loss:
+        sys.stderr.write(
+            f"REFUSED: {len(lost)} live model(s) the current cache knows would be "
+            "recorded UNKNOWN: " + ", ".join(lost) + f"\n  {args.cache} left untouched. "
+            "If the provider really stopped publishing them, re-run with --allow-loss.\n")
+        return 4
     payload = {
-        "fetched_at": observed_at,
+        "fetched_at": time.strftime(STAMP_FORMAT, time.gmtime()),
         "source": "ollama.com/library (published rows)",
         "live_ids": ids,
         "unknown": unknown,
@@ -300,6 +343,25 @@ def cmd_refresh(args):
         print("UNKNOWN (recorded as such, never guessed): " + ", ".join(unknown))
         return 3
     return 0
+
+
+def _load_cache_raw(path):
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _previous_models(path):
+    """Model ids the existing cache holds facts for; empty when it is absent or
+    unreadable (nothing to lose — a first refresh must never be refused)."""
+    try:
+        models = json.load(open(path)).get("models")
+    except Exception:
+        return set()
+    return set(models) if isinstance(models, dict) else set()
 
 
 def load_cache(path):
@@ -357,6 +419,15 @@ def cmd_check(args):
     if missing:
         sys.stderr.write("catalog does not cover: " + ", ".join(missing) + "\n")
         return 3
+    age = cache_age_days(cache)
+    if age is None:
+        sys.stderr.write("catalog fetched_at absent or unparseable — age unknown, "
+                         "so the cache cannot be trusted; run `model-catalog refresh`\n")
+        return 2
+    if age > CATALOG_STALE_DAYS:
+        sys.stderr.write(f"catalog cache is {age}d old (> {CATALOG_STALE_DAYS}d) — "
+                         "run `model-catalog refresh`\n")
+        return 2
     print(f"catalog ok: {len(cache['models'])} models, fetched {cache.get('fetched_at','?')}")
     return 0
 
@@ -364,13 +435,18 @@ def cmd_check(args):
 def main():
     # --cache is accepted on BOTH sides of the verb: callers write it either way
     # and an arg-order technicality must not be the reason a gate cannot run.
+    # The default lives ONLY on the top-level parser: a sub-parser default
+    # overwrites what the top level already parsed, which silently sent
+    # `--cache X refresh` to the tracked catalog (tests/model-catalog C12).
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--cache", default=DEFAULT_CACHE)
+    common.add_argument("--cache", default=argparse.SUPPRESS)
     p = argparse.ArgumentParser(
-        description="Published facts about the Ollama Cloud model pool",
-        parents=[common])
+        description="Published facts about the Ollama Cloud model pool")
+    p.add_argument("--cache", default=DEFAULT_CACHE)
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("refresh", parents=[common])
+    s = sub.add_parser("refresh", parents=[common])
+    s.add_argument("--allow-loss", action="store_true",
+                   help="write even if live models the cache knew become UNKNOWN")
     s = sub.add_parser("show", parents=[common])
     s.add_argument("--model")
     s.add_argument("--json", action="store_true")

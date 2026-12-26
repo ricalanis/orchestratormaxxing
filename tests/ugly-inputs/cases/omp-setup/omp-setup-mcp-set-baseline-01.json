@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "mcp-set",
+  "ugly",
+  "{\"command\": \"x\"}"
+ ],
+ "dirs": [
+  "home/.omp/agent"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "auth.json": "{\"ollama-cloud\": {\"type\": \"api\", \"key\": \"not-a-real-key-ugly-fixture\"}}\n",
+  "home/.omp/agent/mcp.json": "{\"mcpServers\": {\"other\": {\"command\": \"x\"}}}\n",
+  "home/.omp/agent/models.yml": "# managed-by: orchestratormaxxing omp-setup\n{\"providers\": {\"ollama-cloud\": {\"apiKey\": \"!x key\"}}}\n",
+  "omp-roles.txt": "{\"value\": {\"volume\": \"ollama-cloud/x\", \"default\": \"ollama-cloud/y\"}}\n"
+ },
+ "id": "omp-setup-mcp-set-baseline-01",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "control",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/omp-setup"
+}

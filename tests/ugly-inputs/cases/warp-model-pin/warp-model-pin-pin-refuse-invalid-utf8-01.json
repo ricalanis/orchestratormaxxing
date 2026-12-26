@@ -1,0 +1,30 @@
+{
+ "argv": [],
+ "dirs": [
+  "warp"
+ ],
+ "expect": {
+  "exit": [
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stderr_has": [
+   "refusing, settings.toml unreadable"
+  ],
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/orchestratormaxxing/warp-model.conf": "# pin\nfrom-conf-id\n",
+  "warp/settings.toml": "base64:W3Rlcm1pbmFsXQpvc2M1Ml9jbGlwYm9hcmRfYWNjZXNzID0gIndyaXRlX29ubHkiCgpbYWdlbnRzLmV4ZWN1dGlvbl9wcm9maWxlc10KClthZ2VudHMuZXhlY3V0aW9uX3Byb2ZpbGVzLmRlZmF1bHRdCmFwcGx5X2NvZGVfZGlmZnMgPSAiYWdlbnRfZGVjaWRlcyIKYmFzZV9tb2RlbCA9ICJhdXRvLWdlbml1cyIKbmFtZSA9ICJEZWZhdWx0IgoKW3ByaXZhY3ldCmN1c3RvbV9zZWNyZXRfcmVnZXhfbGlzdCA9IFsKICB7IG5hbWUgPSAiSVB2NCIsIHBhdHRlcm4gPSAnYVxiJyB9LAogIHsKICAgIG5hbWUgPSAiSVB2NiIsCiAgICBwYXR0ZXJuID0gJ2JcYicsCiAgfSwKXQoKW2FjY291bnRdCmlzX3NldHRpbmdzX3N5bmNfZW5hYmxlZCA9IHRydWUKIyBjYWbpIP/+Cg=="
+ },
+ "id": "warp-model-pin-pin-refuse-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/warp-model-pin"
+}

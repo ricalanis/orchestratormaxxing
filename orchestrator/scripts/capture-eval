@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Offline or bounded-client capture evaluation. Writes only below --out."""
+import argparse
+from datetime import date
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import statistics
+import time
+import sys
+sys.dont_write_bytecode = True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cases', type=Path)
+    parser.add_argument('--models', default='deepseek-v4.1-flash:1017')
+    parser.add_argument('--decide', default='clef')
+    parser.add_argument('--offline', action='store_true')
+    parser.add_argument('--limit', type=int, default=10000)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    spec = importlib.util.spec_from_file_location('capture', Path(__file__).resolve().parents[1] /
+                                                 'dashboard/outline/capture.py')
+    capture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(capture)
+    cases = [json.loads(line) for line in args.cases.read_text().splitlines() if line.strip()][:args.limit]
+    if not cases:
+        parser.error('No cases')
+    args.out.mkdir(parents=True, exist_ok=True)
+    print('model context_accuracy project_correct project_wrong project_unknown invented_dates median_ms p90_ms')
+    for index, model in enumerate(args.models.split(',')):
+        saved_minimum = os.environ.get('HERMES_CAPTURE_MIN_PROB')
+        rows, latency = [], []
+        thresholds = {p: [0, 0, 0, 0] for p in (.5, .6, .7, .8, .9)}
+        context = correct = wrong = unknown = invented = 0
+        for case in cases:
+            expected = case['expect']
+            body = capture.request_model({k:v for k,v in case.items() if k!='expect'},
+                                         server_today=date.fromisoformat(case['today']))
+            start = time.monotonic()
+            answer = capture.propose(body, offline=args.offline, model=model, decide=args.decide, include_decision=True)
+            latency.append((time.monotonic()-start)*1000)
+            values = {k:v['value'] for k,v in answer['proposal'].items()}
+            context += values['context'] == expected['context']
+            unknown += values['project_id'] is None
+            correct += values['project_id'] is not None and values['project_id'] == expected['project_id']
+            wrong += values['project_id'] is not None and values['project_id'] != expected['project_id']
+            invented += values['due_date'] is not None and expected['due_date'] is None
+            for threshold, counts in thresholds.items():
+                os.environ['HERMES_CAPTURE_MIN_PROB'] = str(threshold)
+                # Reuse a recorded decision below; never repeat model calls per threshold.
+                projected = dict(values)
+                if answer.get('decision'):
+                    proposal = capture.apply_decision(answer['decision'], body, capture.rules(body))
+                    projected.update({k: v['value'] for k, v in proposal.items()})
+                counts[0] += projected['project_id'] is not None and projected['project_id'] == expected['project_id']
+                counts[1] += projected['project_id'] is not None and projected['project_id'] != expected['project_id']
+                counts[2] += projected['project_id'] is None
+                counts[3] += projected['context'] == expected['context']
+            if saved_minimum is None:
+                os.environ.pop('HERMES_CAPTURE_MIN_PROB', None)
+            else:
+                os.environ['HERMES_CAPTURE_MIN_PROB'] = saved_minimum
+            choice = (answer.get('decision') or {}).get('answers', {})
+            rows.append({'case': len(rows), 'context': values['context'], 'project_id': values['project_id'],
+                         'topic_id': values['topic_id'], 'due_date': values['due_date'], 'decision': choice})
+        n = len(rows)
+        print(f'{model} {context/n:.3f} {correct/n:.3f} {wrong/n:.3f} {unknown/n:.3f} '
+              f'{invented} {statistics.median(latency):.2f} {sorted(latency)[math.ceil(.9*n)-1]:.2f}')
+        print('threshold project_correct project_wrong project_unknown context_accuracy')
+        for threshold, counts in thresholds.items():
+            print(str(threshold) + ' ' + ' '.join(f'{count/n:.3f}' for count in counts))
+        (args.out/f'model-{index}.jsonl').write_text(''.join(json.dumps(r,ensure_ascii=False)+'\n' for r in rows))
+
+
+if __name__ == '__main__':
+    main()

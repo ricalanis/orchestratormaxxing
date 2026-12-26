@@ -1,0 +1,53 @@
+{
+  "layers": {
+    "adapters_body": {
+      "_why": "Initial measured value plus 15 percent, rounded up; estimate (chars/4), not tokenizer output. Symlink aliases and command/agent bodies are not counted.",
+      "est_tokens": 0
+    },
+    "adapters_indexed": {
+      "_why": "Initial measured value plus 15 percent, rounded up; estimate (chars/4), not tokenizer output. Symlink aliases and command/agent bodies are not counted.",
+      "est_tokens": 1590
+    },
+    "doctrine": {
+      "_why": "Initial measured value plus 15 percent, rounded up; estimate (chars/4), not tokenizer output. Symlink aliases and command/agent bodies are not counted.",
+      "est_tokens": 26555
+    },
+    "knowledge": {
+      "_why": "Initial measured value plus 15 percent, rounded up; estimate (chars/4), not tokenizer output. Symlink aliases and command/agent bodies are not counted.",
+      "est_tokens": 190
+    },
+    "skills_body": {
+      "_why": "Initial measured value plus 15 percent, rounded up; estimate (chars/4), not tokenizer output. Symlink aliases and command/agent bodies are not counted.",
+      "est_tokens": 10687
+    },
+    "skills_index": {
+      "_why": "Initial measured value plus 15 percent, rounded up; estimate (chars/4), not tokenizer output. Symlink aliases and command/agent bodies are not counted.",
+      "est_tokens": 1045
+    },
+    "tools": {
+      "_why": "Initial measured value plus 15 percent, rounded up; estimate (chars/4), not tokenizer output. Symlink aliases and command/agent bodies are not counted.",
+      "est_tokens": 1559
+    }
+  },
+  "total": {
+    "_why": "Initial measured value plus 15 percent, rounded up; estimate (chars/4), not tokenizer output. Symlink aliases and command/agent bodies are not counted.",
+    "est_tokens": 41624
+  },
+  "unit": "estimate (chars/4)",
+  "surfaces": {
+    "descriptions": {
+      "_why": "Regrowth guard, in bytes: the value measured on 2026-12-24 after the bloat audit plus a small margin, and below the value before it. Not an evidence-backed threshold. Raise it only with a paired tool-use-eval run that shows why the extra text is needed. bytes: 18,385 measured (19,419 before), +5 percent. max_bytes: no shipped skill, command or agent description over 450 bytes (largest was 726).",
+      "bytes": 19300,
+      "max_bytes": 450
+    },
+    "mcp_orchestrator": {
+      "_why": "Regrowth guard, in bytes: the value measured on 2026-12-24 after the bloat audit plus a small margin, and below the value before it. Not an evidence-backed threshold. Raise it only with a paired tool-use-eval run that shows why the extra text is needed. description_bytes: 47,188 measured (49,875 before), +2 percent. max_tool_description_bytes: the largest tool description is 694 bytes (was 1,039).",
+      "description_bytes": 48200,
+      "max_tool_description_bytes": 700
+    },
+    "session_start": {
+      "_why": "The queue listing a session-start hook prints. 3,000 bytes is loop-queue's own `list --brief` bound; the unbounded `list` printed 19,940 bytes on 2026-12-24. A tree whose loop-queue has no bounded view fails this cap.",
+      "listing_bytes": 3000
+    }
+  }
+}

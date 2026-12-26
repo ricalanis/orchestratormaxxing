@@ -1,3 +1,5 @@
+> **Historical design.** This workflow has been retired. See [Code as memory](../README.md#code-as-memory) for the current setup. Do not run the old setup instructions.
+
 # MEMORY.md governance upgrade — spec (2026-06-06)
 
 Upgrades this project's shared Claude/Codex memory from **append-only** (which the research showed

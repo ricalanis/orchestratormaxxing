@@ -17,7 +17,7 @@ Each record (a single ACCEPTED orchestration whose deterministic gate came back 
   ts         ISO8601
   task_class first-pass-code | review | research-digest | refactor | tests | …
   shape      single | fanout-N | agent-team
-  workers    ["glm-5.3", "kimi-k3", …]
+  workers    ["glm-5.4", "kimi-k3.1-pro", …]
   survivors  mutation survivors left by the contract (0 = tight) — the K10 signal
   delivered  bool (task_ledger.passed / accepted)
   cost_usd   optional provider $ for the trajectory
@@ -35,7 +35,7 @@ a log of attempts. It biases proposals; it is never itself the verifier (the gat
 round). A win whose KPI later regresses should be demoted with `demote`.
 
 Commands:
-  win-log add --class first-pass-code --shape fanout-2 --workers glm-5.3,kimi-k3 \
+  win-log add --class first-pass-code --shape fanout-2 --workers glm-5.4,kimi-k3.1-pro \
               --survivors 0 --delivered --cost 0.10 --contract "parser handles empty input" \
               --specificity-complete --supported-case empty --supported-case populated
   win-log match --class first-pass-code [--contract "..."] [--json]
@@ -43,7 +43,7 @@ Commands:
   win-log list [--class <c>] [--json]
   win-log demote <id> [--note <text>]              # a win whose KPI later regressed
 """
-import argparse, hashlib, json, os, sys, tempfile
+import argparse, fcntl, hashlib, json, os, sys, tempfile, time
 from datetime import datetime, timezone
 
 
@@ -80,29 +80,85 @@ def item_id(task_class, shape, workers):
 def load(path):
     items = []
     if os.path.isfile(path):
-        with open(path) as fh:
+        # errors="replace": bytes that are not text decode to U+FFFD instead of
+        # raising, so one damaged field cannot take every verb down.
+        with open(path, errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    items.append(json.loads(line))
+                    row = json.loads(line)
+                except RecursionError:
+                    # A valid record beyond this interpreter's limit must survive a rewrite.
+                    raise SystemExit(f"win-log: JSON nesting too deep in {path}") from None
                 except ValueError:
-                    pass
+                    continue  # a corrupt line is skipped
+                if not isinstance(row, dict):
+                    continue  # valid JSON that is not a record: same policy
+                items.append(row)
     return items
 
 
-def save(path, items):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".win-log.", suffix=".tmp")
+def encode_row(it):
+    """One store line. A lone surrogate is legal in JSON as a \\udXXX escape but
+    cannot be written as UTF-8, so it goes back to that escape. Everything else
+    stays literal, so a row is byte-identical across rewrites."""
+    line = json.dumps(it, ensure_ascii=False)
     try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        line = "".join("\\u%04x" % ord(ch) if "\ud800" <= ch <= "\udfff" else ch for ch in line)
+    return line
+
+
+def save(path, items):
+    tmp = None
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".win-log.", suffix=".tmp")
         with os.fdopen(fd, "w") as fh:
             for it in items:
-                fh.write(json.dumps(it, ensure_ascii=False) + "\n")
+                fh.write(encode_row(it) + "\n")
         os.replace(tmp, path)
+    except OSError as ex:
+        # a corpus path that is a directory, or a knowledge/ that cannot be written
+        print(f"win-log: cannot write {path}: {ex.strerror or ex}; nothing was recorded", file=sys.stderr)
+        sys.exit(1)
     finally:
-        if os.path.exists(tmp):
+        if tmp and os.path.exists(tmp):
             os.remove(tmp)
+
+
+# Verbs that read the corpus, change it and write the whole file back. Without
+# one writer at a time, two of them that both read before either wrote left the
+# file holding only the second one's row while both reported success.
+MUTATING_CMDS = {"add", "demote"}
+
+
+def acquire_lock(path):
+    """Bounded exclusive flock on the sidecar <corpus>.lock, taken BEFORE the
+    read (same shape as bin/loop-queue). Returns the open file; closing it, or
+    exiting, releases the lock. Exits 1 cleanly on deadline."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fh = open(path + ".lock", "a+")
+    except OSError as ex:
+        # the same refusal save() gives: a knowledge/ that is a regular file or cannot be written
+        print(f"win-log: cannot write {path}: {ex.strerror or ex}; nothing was recorded", file=sys.stderr)
+        sys.exit(1)
+    deadline = time.monotonic() + float(os.environ.get("WIN_LOG_LOCK_TIMEOUT", "10"))
+    while True:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except OSError:
+            if time.monotonic() >= deadline:
+                fh.close()
+                print("win-log: corpus lock busy (another writer holds it) — "
+                      "gave up after the bounded wait; nothing was written", file=sys.stderr)
+                sys.exit(1)
+            time.sleep(0.05)
 
 
 def now_iso():
@@ -224,7 +280,7 @@ def _annotate_contract_group(group):
 STALE_TTL_DAYS = 30  # reuses the memory protocol's `reference` decay clock
 # Must remain a SUPERSET of harness-verify's RETIRED_MODELS (no import edge —
 # both tools stay standalone; the sync is asserted by tests/weakest-sufficient).
-RETIRED_WORKERS = {"qwen3-coder:480b", "qwen3-coder-next", "qwen3-vl:235b"}
+RETIRED_WORKERS = {"qwen3-coder:480b", "qwen3-coder-next", "qwen3-vl:235b"}  # priors-ignore (deliberate retired set)
 
 
 def _liveness_demotion(it):
@@ -338,8 +394,7 @@ def cmd_suggest(args, path, items):
     """Check the orchestrator task ledger for accepted tasks with clean mut scores
     that haven't been recorded as wins yet. Prints a reminder for each unrecorded win.
 
-    This is the acceptance-path hook: run from session-log check or /wrap-up to
-    remind the orchestrator to record wins before they're lost. Read-only."""
+    Run manually to find verified wins after acceptance. Read-only."""
     import json as _json
     ledger_db = os.environ.get("HERMES_KANBAN_DB") or os.path.expanduser("~/.hermes/kanban.db")
     if not os.path.isfile(ledger_db):
@@ -442,8 +497,14 @@ def main():
 
     args = ap.parse_args()
     path = wins_path()
-    items = load(path)
-    sys.exit(args.fn(args, path, items))
+    lock = acquire_lock(path) if args.cmd in MUTATING_CMDS else None  # match/list/suggest stay lock-free
+    try:
+        items = load(path)
+        rc = args.fn(args, path, items)
+    finally:
+        if lock:
+            lock.close()
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

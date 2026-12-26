@@ -27,40 +27,59 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install tmux
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.3.14"
+      - name: Install the YAML parser for the model configuration tests
+        run: python3 -m pip install PyYAML==6.0.3
+      - name: Install tmux and the round timeout utility
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             sudo apt-get install -y tmux
           else
-            brew install tmux
+            brew install tmux coreutils
+            # harness-agent-run also accepts Homebrew's prefixed gtimeout.
+            echo "$(brew --prefix coreutils)/bin" >> "$GITHUB_PATH"
           fi
       - name: Configure git
         run: |
           git config --global user.email "verify@example.com"
           git config --global user.name "verify"
       - name: Run harness-verify
+        timeout-minutes: 20
+        env:
+          # Measure headroom against this CI step's deadline. The local
+          # loop-tick watcher supplies its own budget when it runs the verifier.
+          HARNESS_VERIFY_TIMEOUT_SECONDS: "1200"
         run: |
           # capture the exit code without letting the shell's -e kill the step:
           # 1 = errors (fail below) · 2 = inconclusive (report, don't fail)
           rc=0
-          bin/harness-verify --json > hv.json || rc=$?
+          UGLY_JSON="$RUNNER_TEMP/ugly.json" bin/harness-verify --json > hv.json || rc=$?
           echo "rc=$rc" >> "$GITHUB_ENV"
           echo "rc=$rc"
       - name: Print summary
         run: |
           python3 - <<'EOF'
-          import json
+          import json, os, pathlib
           with open("hv.json") as f:
               data = json.load(f)
           print("errors:", data.get("errors", 0))
           print("warnings:", data.get("warnings", 0))
           print("inconclusive:", data.get("inconclusive", 0))
           print("skipped:", data.get("skipped", 0))
+          for issue in data.get("issues", []):
+              if issue["severity"] == "error":
+                  print(issue["where"], issue["message"])
+          report = pathlib.Path(os.environ["RUNNER_TEMP"]) / "ugly.json"
+          if report.is_file():
+              for case in json.loads(report.read_bytes())["failures"]:
+                  print(case["id"], case["detail"])
           EOF
       - name: Upload hv.json
         uses: actions/upload-artifact@v4
         with:
-          name: hv-json
+          name: hv-json-${{ matrix.os }}
           path: hv.json
       - name: Fail on errors only
         if: env.rc == '1'

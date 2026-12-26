@@ -17,7 +17,7 @@ import tempfile
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
-TARGET_LABELS = {"Claude", "Codex", "OpenCode", "Hermes", "Warp"}
+TARGET_LABELS = {"Claude", "Codex", "OpenCode", "Omp", "Hermes", "Warp"}
 DEFAULT_TARGET_LABELS = TARGET_LABELS - {"Warp"}  # Warp requires explicit per-skill selection.
 DOCTRINE_BEGIN = "<!-- orchestratormaxxing:anti-slop-design:begin -->"
 DOCTRINE_END = "<!-- orchestratormaxxing:anti-slop-design:end -->"
@@ -314,6 +314,12 @@ def main() -> int:
         ("Codex", codex_home / "skills"),
         ("OpenCode", home / ".config/opencode/skills"),
     ]
+    # omp (oh-my-pi) is live once its agent dir exists (omp creates it on first
+    # run; install.sh creates it when the binary is present). A PATH probe would
+    # make every hermetic HOME look omp-live on a machine that has omp installed.
+    omp_live = (home / ".omp/agent").is_dir()
+    if omp_live:
+        targets.append(("Omp", home / ".omp/agent/skills"))
     hermes_live = (home / ".hermes/kanban.db").is_file()
     if hermes_live and not args.no_hermes:
         targets.append(("Hermes", home / ".hermes/skills"))
@@ -370,6 +376,8 @@ def main() -> int:
         codex_home / "AGENTS.md",
         home / ".config/opencode/AGENTS.md",
     ]
+    if omp_live:
+        doctrine_targets.append(home / ".omp/agent/AGENTS.md")
     if hermes_live and not args.no_hermes:
         doctrine_targets.append(home / ".hermes/AGENTS.md")
     if warp_live:

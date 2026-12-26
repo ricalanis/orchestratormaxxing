@@ -1,0 +1,33 @@
+{
+ "argv": [
+  "--check"
+ ],
+ "dirs": [
+  "warp"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/orchestratormaxxing/warp-model.conf": "# pin\nfrom-conf-id\n",
+  "warp/settings.toml": "expand:[\"[\", [\"a.\", 19999], \"a]\\nbase_model = \\\"x\\\"\\n\"]",
+  "warp/user_preferences.json": "{\"prefs\": {\"AvailableLLMs\": \"{\\\"agent_mode\\\": {\\\"default_id\\\": \\\"auto-genius\\\", \\\"choices\\\": [{\\\"id\\\": \\\"auto\\\"}, {\\\"id\\\": \\\"auto-genius\\\"}, {\\\"id\\\": \\\"glm-5.2-fireworks\\\"}]}}\"}}"
+ },
+ "id": "warp-model-pin-check-deep-nesting-01",
+ "kinds": [
+  "deep-nesting"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/warp-model-pin"
+}

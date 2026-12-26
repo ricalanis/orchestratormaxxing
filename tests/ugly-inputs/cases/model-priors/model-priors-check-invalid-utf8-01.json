@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "check",
+  "--root",
+  "{SANDBOX}",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  ".claude/agents/a.md": "---\nmodel: glm-5.2\n---\nUses kimi-k2.6, gpt-5.5 and Opus 4.8 for review.\n",
+  "home/.codex/models_cache.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"models\": [{\"slug\": \"gpt-6.2-sol\", \"visibility\": \"list\", \"priority\": 1}, {\"slug\": \"gpt-6-luna\", \"visibility\": \"list\", \"priority\": 3}, {\"slug\": \"hidden\", \"visibility\": \"hide\"}]}",
+  "knowledge/model-catalog.json": "base64:eyJmZXRjaGVkX2F0IjogIjIwMjYtMTItMjNUMDA6MDA6MDBaIiwgInNvdXJjZSI6ICJzeW50aGV0aWMiLCAibGl2ZV9pZHMiOiBbImdsbS01LjQiLCAiZ2xtLTUuMyIsICJraW1pLWszIiwgImRlZXBzZWVrLXY0LjEtZmxhc2giXSwgIm1vZGVscyI6IHsiZ2xtLTUuNCI6IHsiZGVzY3JpcHRpb24iOiAicmF6b25hbWllbsCvdG8iLCAiY29udGV4dCI6IDIwMDAwMH19LCAidW5rbm93biI6IFtdfQ==",
+  "knowledge/model-priors.json": "{\"anthropic\": {\"latest\": {\"opus\": \"5.6\", \"sonnet\": \"5.6\"}, \"verified_at\": \"2026-12-24\"}}"
+ },
+ "id": "model-priors-check-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "the ugliness is in knowledge/model-catalog.json",
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/model-priors"
+}

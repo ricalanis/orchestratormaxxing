@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "--cases",
+  "{SANDBOX}/cases.json",
+  "--out",
+  "{SANDBOX}/out",
+  "--n",
+  "1",
+  "--json",
+  "--repo",
+  "{REPO}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "cases.json": "base64:W3siaWQiOiAiYzEiLCAic291cmNlIjogInN5bnRoZXRpYyIsICJraW5kIjogImNhc2UiLCAicHJvbXB0IjogImxpc3RhIGxhIGNvbGEiLCAiZXhwZWN0IjogeyJ0b29sIjogImxvb3AtcXVldWUiLCAicmVxdWlyZWRfYXJncyI6IFsibGlzdCJdLCAiZm9yYmlkZGVuX2FyZ3MiOiBbImFkgGQiXX19LCB7ImlkIjogImMyIiwgInNvdXJjZSI6ICJzeW50aGV0aWMiLCAia2luZCI6ICJjb250cm9sIiwgInByb21wdCI6ICJhdWRpdGEgbGEgbWVtb3JpYSIsICJleHBlY3QiOiB7InRvb2wiOiAibWVtLWF1ZGl0IiwgInJlcXVpcmVkX2FyZ3MiOiBbXSwgImZvcmJpZGRlbl9hcmdzIjogW119fV0=",
+  "model-output.txt": "{\"tool\": \"loop-queue\", \"args\": {\"list\": true}}\n"
+ },
+ "id": "tool-use-eval-run-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "the ugliness is in the case file",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/tool-use-eval"
+}

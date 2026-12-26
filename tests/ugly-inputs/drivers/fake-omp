@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Stand-in for the `omp` binary: `config get` prints the bytes of
+$HOME/../omp-roles.txt, `config set` accepts anything, the rest is a no-op."""
+import os
+import sys
+
+args = sys.argv[1:]
+if args[:2] == ["config", "get"]:
+    try:
+        with open(os.path.join(os.path.dirname(os.environ.get("HOME", ".")), "omp-roles.txt"), "rb") as fh:
+            sys.stdout.buffer.write(fh.read())
+    except OSError:
+        sys.exit(1)
+elif args[:1] == ["--version"]:
+    print("omp 0.0.0-ugly")

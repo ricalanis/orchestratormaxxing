@@ -1,0 +1,34 @@
+{
+ "argv": [
+  "--check"
+ ],
+ "dirs": [
+  "warp"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/orchestratormaxxing/warp-model.conf": "# pin\nfrom-conf-id\n",
+  "warp/settings.toml": "[agents.execution_profiles.default]\nbase_model =\nname = \"Default\"\n",
+  "warp/user_preferences.json": "{\"prefs\": {\"AvailableLLMs\": \"{\\\"agent_mode\\\": {\\\"default_id\\\": \\\"auto-genius\\\", \\\"choices\\\": [{\\\"id\\\": \\\"auto\\\"}, {\\\"id\\\": \\\"auto-genius\\\"}, {\\\"id\\\": \\\"glm-5.2-fireworks\\\"}]}}\"}}"
+ },
+ "id": "warp-model-pin-check-wrong-type-09",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "profile line 'base_model ='",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/warp-model-pin"
+}

@@ -390,6 +390,42 @@ def _m29_task_plan_requests(conn) -> None:
 # Ordered [(name, apply_fn)]. `apply_fn(conn)` receives the runner's OWN open
 # connection inside the transaction — it must NOT commit, close, or open its
 # own connection, or the all-or-nothing guarantee is lost.
+def _m36_sprint_editor(conn) -> None:
+    from .m36_sprint_editor import m36_sprint_editor
+    m36_sprint_editor(conn)
+
+def _m37_task_integration(conn) -> None:
+    from .m37_task_integration import m37_task_integration
+    m37_task_integration(conn)
+
+def _m38_current_focus(conn) -> None:
+    from .m38_current_focus import m38_current_focus
+    m38_current_focus(conn)
+
+def _m40_starred_tasks(conn) -> None:
+    from .m40_starred_tasks import m40_starred_tasks
+    m40_starred_tasks(conn)
+
+
+def _m39_focus_time(conn) -> None:
+    from .m39_focus_time import m39_focus_time
+    m39_focus_time(conn)
+
+def _m41_task_status_proposals(conn):
+    from .m41_task_status_proposals import m41_task_status_proposals
+    m41_task_status_proposals(conn)
+
+
+def _m42_review_backfill_once(conn) -> None:
+    """m42 — one-shot Phase-3 done→review backfill (retired from
+    canvas.ensure_schema, where it re-armed on every ensure from every
+    process). Recorded here so it runs exactly once; born-done and
+    born-blocked cards are excluded. Lazy import for the same reason
+    as m01-m41."""
+    from .m42_review_backfill_once import m42_review_backfill_once
+    m42_review_backfill_once(conn)
+
+
 MIGRATIONS: list = [
     ("m01_brief_runs", _m01_brief_runs),
     ("m02_spine", _m02_spine),
@@ -425,6 +461,13 @@ MIGRATIONS: list = [
     ("m32_commercial_proposal_quality", _m32_commercial_proposal_quality),
     ("m33_task_run_envelopes", _m33_task_run_envelopes),
     ("m34_task_workspace_mode", _m34_task_workspace_mode),
+    ("m36_sprint_editor", _m36_sprint_editor),
+    ("m37_task_integration", _m37_task_integration),
+    ("m38_current_focus", _m38_current_focus),
+    ("m39_focus_time", _m39_focus_time),
+    ("m40_starred_tasks", _m40_starred_tasks),
+    ("m41_task_status_proposals", _m41_task_status_proposals),
+    ("m42_review_backfill_once", _m42_review_backfill_once),
 ]
 
 # orchestrator/bin/backup-kanban — resolved absolutely: a systemd --user unit's
@@ -646,6 +689,8 @@ def run_versioned() -> dict:
                     "INSERT INTO orch_migrations (name, applied_at) VALUES (?,?)",
                     (name, int(time.time())))
                 applied.append(name)
+            from ..outline.proposals import ensure_trigger
+            ensure_trigger(conn)
             conn.execute("COMMIT")
         except BaseException:
             # All-or-nothing: SQLite rolls DDL back too, so a half-applied

@@ -56,9 +56,8 @@ def test_read_only_resolution_precedence_and_actionable_refusal(tmp_path, monkey
     [
         ("fable", "claude", "TASK_PLAN_C_SH", "claude-c.sh", ["/fableplan", "Task ID: t1"]),
         ("opus1m", "claude", "TASK_PLAN_C_SH", "claude-c.sh", ["--model", "opus[1m]", "--permission-mode", "plan"]),
-        ("sol", "codex", "TASK_PLAN_G_SH", "codex-g.sh", ["$orchestratormaxxing:solplan", "Task ID: t1"]),
-        ("oplan", "opencode", "TASK_PLAN_O_SH", "opencode-o.sh", ["--agent", "kimiplan", "--", "--prompt", "Task ID: t1"]),
-        ("kimiplan", "opencode", "TASK_PLAN_O_SH", "opencode-o.sh", ["--agent", "kimiplan", "--", "--prompt", "Task ID: t1"]),
+        ("astra", "codex", "TASK_PLAN_G_SH", "codex-g.sh", ["$orchestratormaxxing:astraplan", "Task ID: t1"]),
+        ("sol", "codex", "TASK_PLAN_G_SH", "codex-g.sh", ["$orchestratormaxxing:astraplan", "Task ID: t1"]),
     ],
 )
 def test_launch_argv_keeps_planner_contract_literal(
@@ -83,32 +82,9 @@ def test_launch_argv_keeps_planner_contract_literal(
         assert token in flattened
     assert "--detach" in calls[0] and "planning" in calls[0] and "t1" in calls[0]
 
-    if planner in {"oplan", "kimiplan"}:
-        agent = "kimiplan"  # oplan is a compatibility alias to the canonical kimiplan agent
-        argv = calls[0]
-        start = argv.index("--agent")
-        assert argv[start : start + 5] == ["--agent", agent, "--", "--prompt", "Task ID: t1"]
 
-
-def test_kimiplan_assets_are_bounded_and_read_only():
-    agent = (ROOT / "opencode" / "agents" / "kimiplan.md").read_text()
-    command = (ROOT / "opencode" / "commands" / "kimiplan.md").read_text()
-
-    for token in (
-        "model: ollama-cloud/kimi-k3",
-        "temperature: 0.1",
-        "steps: 20",
-        "edit: deny",
-        "bash: deny",
-        "SUMMARY",
-        "STEPS",
-        "CONTRACT",
-        "EXECUTION SHAPE",
-        "RISKS / ASSUMPTIONS",
-        "OUT OF SCOPE",
-        "1,200 words",
-    ):
-        assert token in agent
-    assert "agent: kimiplan" in command
-    assert "subtask: true" in command
-    assert "$ARGUMENTS" in command
+@pytest.mark.parametrize("planner", ["oplan", "kimiplan", "unknown"])
+def test_rejects_unavailable_planner_before_launch(planner, tmp_path, monkeypatch):
+    monkeypatch.setattr(task_plan.subprocess, "run", lambda *a, **kw: pytest.fail("launched"))
+    with pytest.raises(task_plan.TaskPlanError, match="unsupported planner"):
+        task_plan._launch({}, tmp_path, planner, "Task ID: t1")

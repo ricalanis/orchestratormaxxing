@@ -1,0 +1,27 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/zed/settings.json": "{\n  \"edit_predictions\": {\n    \"provider\": \"ollama\"\n  },\n  \"agent\": {\n    \"default_model\": {\n      \"provider\": \"ollama\",\n      \"model\": \"kimi-k3\",\n      \"enable_thinking\": true\n    },\n    \"favorite_models\": [\n      {\n        \"provider\": \"ollama\",\n        \"model\": \"glm-5.2\"\n      }\n    ],\n    \"dock\": \"right\"\n  },\n  \"theme\": {\n    \"mode\": \"system\",\n    \"light\": \"One Light\",\n    \"dark\": \"One Dark\"\n  },\n  \"ui_font_size\": 16\n}",
+  "home/.config/zed/settings.json.tmp": "{\n  \"edit_predictions\": {\n    \"provider\": \"ollama\""
+ },
+ "id": "zed-setup-merge-half-written-02",
+ "kinds": [
+  "half-written"
+ ],
+ "note": "a temp file from an earlier killed run is still there",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/zed-setup"
+}

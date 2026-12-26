@@ -299,7 +299,7 @@ class HorizonCounts(_HorizonCase):
             "proyectos_vivos": 1,        # active; archived-active / planned / delivered are not
             "delegando": 2,              # hermes + claude, open and unarchived
             "entregables": 3,            # entregar + facturar + cobrar, one each
-            "hoy_pendientes": 2,         # two open cards on today's human plan
+            "hoy_pendientes": 3,         # three open cards on this week's human plan
             "cobro": 0,                  # the seeded world carries no payment dates
         })
 
@@ -358,7 +358,7 @@ class HorizonCounts(_HorizonCase):
         c.close()
         self.assertEqual(self.counts(), {
             "clientes_activos": 2, "oportunidades_trabadas": 2, "proyectos_vivos": 1,
-            "delegando": 2, "entregables": 3, "hoy_pendientes": 2, "cobro": 0,
+            "delegando": 2, "entregables": 3, "hoy_pendientes": 3, "cobro": 0,
         })
 
     def test_the_six_partition_a_won_orphan_is_entregable_not_trabada(self):
@@ -454,15 +454,15 @@ class HorizonCounts(_HorizonCase):
                          {"entregar": 0, "facturar": 1, "cobrar": 1})
 
     # --- Q6 hoy -----------------------------------------------------------
-    def test_hoy_counts_the_open_cards_on_todays_human_plan(self):
-        self.assertEqual(_pulse.horizon(TODAY)["hoy_pendientes"]["count"], 2)
+    def test_hoy_counts_the_open_cards_on_this_weeks_human_plan(self):
+        self.assertEqual(_pulse.horizon(TODAY)["hoy_pendientes"]["count"], 3)
 
     def test_finishing_a_card_drops_hoy(self):
         c = self._conn()
         c.execute("UPDATE tasks SET status = 'done' WHERE id = ?", ("t_hz_hoy_a",))
         c.commit()
         c.close()
-        self.assertEqual(self.counts()["hoy_pendientes"], 1)
+        self.assertEqual(self.counts()["hoy_pendientes"], 2)
 
     def test_hoy_uses_the_day_plans_own_actor_and_project_predicate(self):
         """The segment sits directly above the plan pane; if it counted a
@@ -472,7 +472,7 @@ class HorizonCounts(_HorizonCase):
         open_do = [t for t in plan["do"]
                    if t["status"] not in ("done", "rejected", "cancelled")]
         self.assertEqual(_pulse.horizon(TODAY)["hoy_pendientes"]["count"], len(open_do))
-        self.assertEqual({t["id"] for t in open_do}, {"t_hz_hoy_a", "t_hz_hoy_b"})
+        self.assertEqual({t["id"] for t in open_do}, {"t_hz_hoy_a", "t_hz_hoy_b", "t_hz_hoy_tomorrow"})
 
 
 # ---------------------------------------------------------------- targets

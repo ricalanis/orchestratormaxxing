@@ -1,0 +1,29 @@
+{
+ "argv": [
+  "brief"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "memory/MEMORY.md": "# Shared project memory\n\nOne line per active fact. Read the linked file only when relevant.\n\n- [alpha-fact](alpha-fact.md) \u2014 Alpha description\n- [beta-fact](beta-fact.md) \u2014 Beta description\n- [alpha-fact](alpha-fact.md) \u2014 \u210c\ud835\udd22\ud835\udd2f\ud835\udd2a\ud835\udd22\ud835\udd30 \ud835\udfd9\ud835\udfda\ud835\udfdb \ufb01n \u01c4\n",
+  "memory/alpha-fact.md": "---\nname: alpha-fact\ndescription: \"\u210c\ud835\udd22\ud835\udd2f\ud835\udd2a\ud835\udd22\ud835\udd30 \ud835\udfd9\ud835\udfda\ud835\udfdb \ufb01n \u01c4\"\nmetadata:\n  node_type: memory\n  type: project\n  origin: shared-memory\n  created: 2026-12-20\n  last_verified: 2026-12-20\n  valid_from: 2026-12-20\n  valid_to: \n  status: active\n  superseded_by: \n  resolution_rule:\n  sensitivity: normal\n  source: \"synthetic\"\n---\nBody of alpha-fact.\n",
+  "memory/beta-fact.md": "---\nname: beta-fact\ndescription: \"Beta description\"\nmetadata:\n  node_type: memory\n  type: reference\n  origin: shared-memory\n  created: 2026-12-20\n  last_verified: 2026-12-20\n  valid_from: 2026-12-20\n  valid_to: \n  status: active\n  superseded_by: \n  resolution_rule:\n  sensitivity: normal\n  source: \"synthetic\"\n---\nBody of beta-fact.\n"
+ },
+ "id": "memoryctl-brief-spanish-unicode-01",
+ "kinds": [
+  "spanish-unicode"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/memoryctl"
+}

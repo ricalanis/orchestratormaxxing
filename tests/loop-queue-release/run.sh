@@ -38,6 +38,11 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# Hermetic state (lq-8b1b0c0b): loop-tick keeps its watch stamp, flock and
+# observations under $HARNESS_RESULTS_DIR when set, else <git-root>/.results. A
+# fixture tick that inherits a caller's value shares the OUTER watch's lock and
+# single-flight-skips (runs=0) — 4 phantom reds on 2026-09-10.
+unset HARNESS_RESULTS_DIR
 
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  ok  %s  %s\n' "$1" "$2"; }

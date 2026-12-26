@@ -1,0 +1,37 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-post-tasks-bulk-accept-body-01",
+ "kinds": [
+  "amount-formats",
+  "bom",
+  "crlf",
+  "duplicate-keys",
+  "empty",
+  "invalid-utf8",
+  "nan-infinity",
+  "nul",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode",
+  "truncated",
+  "whitespace",
+  "wrong-type"
+ ],
+ "note": "a plausible body; byte-level ugliness; bodies that are valid JSON but not an object; then every field set to each sampled ugly value",
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"{\\\"task_ids\\\": [\\\"t_a\\\", \\\"t_b\\\"]}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \" \\n\\t \", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"\\ufeff{\\\"task_ids\\\": [\\\"t_a\\\", \\\"t_b\\\"]}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\r\\n  \\\"task_ids\\\": [\\r\\n    \\\"t_a\\\",\\r\\n    \\\"t_b\\\"\\r\\n  ]\\r\\n}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"ta\\u0000sk_ids\\\": [\\\"t_a\\\", \\\"t_b\\\"]}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"base64:eyJ0YXNrX2lkcyI6IFsi+IiAgIB0X2EiLCAidF9iIl19\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"null\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"[]\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"3\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"\\\"x\\\"\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"true\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": [\\\"t_a\\\", \\\"t_b\\\"], \\\"task_ids\\\": null}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": {}}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": true}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": -9223372036854775809}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": 1e+308}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": -1}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": Infinity}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": -Infinity}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": NaN}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"2026-12-24 12:00:00.000000000\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"2022-07-01T12:00:00-05:00\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"0000-00-00\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"-1.500,00\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"1.500\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"1,50,000.00\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"\\\\u200f\\\\u0645\\\\u0631\\\\u062d\\\\u0628\\\\u0627\\\\u200f cotizaci\\\\u00f3n \\\\u200e\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"Se\\\\u00f1or Pe\\\\u00f1a pidi\\\\u00f3 m\\\\u00e1s caf\\\\u00e9 \\\\u2615 en \\\\u00d1u\\\\u00f1oa: \\\\u00bfcu\\\\u00e1nto? \\\\u00a1ya!\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"\\\\u00c1\\\\u00c9\\\\u00cd\\\\u00d3\\\\u00da\\\\u00dc\\\\u00d1 \\\\u00e1\\\\u00e9\\\\u00ed\\\\u00f3\\\\u00fa\\\\u00fc\\\\u00f1 \\\\u00aa \\\\u00ba \\\\u20ac \\\\u00a2\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"expand:[\\\"{\\\\\\\"task_ids\\\\\\\": \\\\\\\"\\\", [\\\"a\\\", 5000], \\\"\\\\\\\"}\\\"]\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"../../../../etc/passwd\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n{\"body\": \"{\\\"task_ids\\\": \\\"/dev/zero\\\"}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/tasks/bulk-accept\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

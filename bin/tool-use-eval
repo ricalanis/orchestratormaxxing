@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""tool-use-eval - exact-match tool selection and argument-key eval.
+
+Measures a model's proposed tool name and argument keys against sourced cases.
+Does NOT execute the proposed tool, validate argument VALUES, measure task
+completion, or establish a statistically defensible model ranking. Repeated
+samples measure consistency on these cases, not distinct-instance capability.
+
+Inventory is read from live bin/* module docstrings, never from the cases.
+Argument keys use CLI spelling, including subcommands and positional names:
+{"tool": "loop-queue", "args": {"list": true, "--json": true}}.
+--inventory-json FILE swaps that inventory for a listing: a JSON array of objects
+with `name` and `description`, and `inputSchema` for MCP tools (a tools/list
+payload) or neither for a skills listing. Argument keys are then the schema's
+property names. Two runs over the same cases with different listings, the second
+with --baseline, are the paired old/new comparison for a description rewrite.
+A case may add `also_ok` (other names that are equally right) and
+`required_values` ({argument: exact value}) to its `expect`.
+--selftest is completely offline; normal runs call bin/oll, or with --provider
+claude the native `claude -p` CLI, isolated (no tools, MCP, hooks, skills or
+CLAUDE.md) and with the inventory as its system prompt. An eval call is a
+measurement, not delegated work, so it does not enroll in a delegation scorecard.
+Exit: 0 all cases pass; 1 failure/regression; 2 invalid input/unavailable transport.
+"""
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+DEFAULT_MODEL = "glm-5.4"
+
+
+def repo_root(explicit=None):
+    if explicit:
+        return Path(explicit).resolve()
+    candidates = [Path.cwd(), *Path.cwd().parents, Path(__file__).resolve().parent.parent]
+    for candidate in candidates:
+        if (candidate / "evals/tool-use/cases.json").is_file():
+            return candidate
+    raise ValueError("cannot find evals/tool-use/cases.json; use --repo PATH")
+
+
+def loop_strings(tree):
+    """`for name in ["a", "b"]: sub.add_parser(name)` — map the loop variable to its literals.
+
+    Both model-eval and token-ledger build subparsers that way, so a literal-only
+    walk reports no subcommands and the model then omits the verb it must send.
+    """
+    mapping = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            values = [item.value for item in ast.walk(node.iter)
+                      if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+            if values:
+                mapping.setdefault(node.target.id, []).extend(values)
+    return mapping
+
+
+def tool_flags(tree):
+    """CLI spellings a tool accepts, read statically from argparse calls.
+
+    A name and a one-line description do not tell a model that `--json` or the `list`
+    subcommand exists — it then answers with a guess (`json`) the grader must mark
+    wrong. Flags and subcommands are part of the interface, so they ride in the
+    inventory text. Subcommands come from add_parser(), not add_argument(), and may
+    arrive as a loop variable.
+    """
+    flags, positionals, subcommands = [], [], []
+    loops = loop_strings(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr == "add_parser":
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    subcommands.append(arg.value)
+                    break
+                if isinstance(arg, ast.Name) and arg.id in loops:
+                    subcommands.extend(loops[arg.id])
+                    break
+            continue
+        if node.func.attr != "add_argument":
+            continue
+        for arg in node.args:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                if arg.value.startswith("-"):
+                    flags.append(arg.value)
+                elif arg.value.isidentifier():
+                    positionals.append(arg.value)
+                break
+    return sorted(set(flags)), sorted(set(positionals)), sorted(set(subcommands))
+
+
+def tool_inventory(root):
+    """Inspect module text; never import/execute a tool to build the inventory."""
+    rows = []
+    for path in sorted((root / "bin").glob("*")):
+        if not path.is_file():
+            continue
+        source = path.read_text(encoding="utf-8")
+        doc, flags, positionals, subcommands = "", [], [], []
+        try:
+            tree = ast.parse(source)
+            doc = ast.get_docstring(tree) or ""
+            flags, positionals, subcommands = tool_flags(tree)
+        except SyntaxError:
+            pass
+        first = doc.strip().splitlines()[0] if doc.strip() else ""
+        rows.append({"name": path.name, "description": first, "flags": flags,
+                     "positionals": positionals, "subcommands": subcommands})
+    return rows
+
+
+def inventory_line(tool):
+    """One inventory row: name — description  {subcommands}  [flags]  {positionals}."""
+    text = tool["name"] + (" - " + tool["description"] if tool["description"] else "")
+    if tool["subcommands"]:
+        text += "  {subcommands: " + " ".join(tool["subcommands"]) + "}"
+    if tool["flags"]:
+        text += "  [flags: " + " ".join(tool["flags"]) + "]"
+    if tool["positionals"]:
+        text += "  {positionals: " + " ".join(tool["positionals"]) + "}"
+    return text
+
+
+def load_listing(path):
+    """A tools/list payload or a skills listing: [{name, description, inputSchema?}]."""
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("inventory must be a nonempty JSON array")
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"]:
+            raise ValueError("each inventory row needs a name")
+        if not isinstance(row.get("description", ""), str):
+            raise ValueError(f"description must be text: {row['name']}")
+        if row["name"] in seen:
+            raise ValueError(f"duplicate inventory name: {row['name']}")
+        seen.add(row["name"])
+    return rows
+
+
+def listing_line(row):
+    """One row as the host would send it: compact JSON, key order as given."""
+    return json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+
+
+def load_cases(raw):
+    try:
+        cases = json.loads(raw)
+    except RecursionError:
+        raise ValueError("cases are nested too deeply") from None
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("cases must be a nonempty JSON array")
+    seen = set()
+    for case in cases:
+        if not isinstance(case, dict):
+            raise ValueError("each case must be an object")
+        for key in ("id", "source", "prompt"):
+            if not isinstance(case.get(key), str) or not case[key].strip():
+                raise ValueError(f"case requires a nonempty {key}")
+        if case["id"] in seen or case.get("kind") not in ("case", "control"):
+            raise ValueError(f"duplicate id or invalid kind: {case['id']}")
+        seen.add(case["id"])
+        expect = case.get("expect")
+        if not isinstance(expect, dict) or not isinstance(expect.get("tool"), str):
+            raise ValueError(f"invalid expect: {case['id']}")
+        for key in ("required_args", "forbidden_args"):
+            if not isinstance(expect.get(key), list) or any(
+                    not isinstance(arg, str) or not arg for arg in expect[key]):
+                raise ValueError(f"invalid {key}: {case['id']}")
+        if set(expect["required_args"]) & set(expect["forbidden_args"]):
+            raise ValueError(f"contradictory argument contract: {case['id']}")
+        also = expect.get("also_ok", [])
+        if not isinstance(also, list) or any(not isinstance(name, str) or not name for name in also):
+            raise ValueError(f"invalid also_ok: {case['id']}")
+        values = expect.get("required_values", {})
+        if not isinstance(values, dict) or set(values) & set(expect["forbidden_args"]):
+            raise ValueError(f"invalid required_values: {case['id']}")
+    return cases
+
+
+def extract_answer(text):
+    """Decode the first valid JSON object, tolerating prose/fences and braces in strings."""
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", text):
+        try:
+            value, _ = decoder.raw_decode(text, match.start())
+        except ValueError:
+            continue
+        except RecursionError:
+            return None  # nested too deeply; every inner brace would overflow again
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def grade(answer, expect, known_tools):
+    """Pure deterministic grader; unknown tools fail even if the expected name matches."""
+    if not isinstance(answer, dict):
+        return {"pass": False, "reason": "unparseable answer"}
+    tool = answer.get("tool")
+    if not isinstance(tool, str) or tool not in known_tools:
+        return {"pass": False, "reason": "unknown tool"}
+    if tool != expect["tool"] and tool not in expect.get("also_ok", []):
+        return {"pass": False, "reason": "wrong tool"}
+    args = answer.get("args")
+    if not isinstance(args, dict):
+        return {"pass": False, "reason": "args must be an object"}
+    missing = sorted(set(expect["required_args"]) - args.keys())
+    forbidden = sorted(set(expect["forbidden_args"]) & args.keys())
+    # A value is only graded on the golden tool: an `also_ok` sibling has its own schema.
+    wrong = sorted(key for key, value in expect.get("required_values", {}).items()
+                   if tool == expect["tool"] and args.get(key) != value)
+    if missing or forbidden or wrong:
+        return {"pass": False, "reason": f"missing={missing}; forbidden={forbidden}"
+                + (f"; wrong_value={wrong}" if wrong else "")}
+    return {"pass": True, "reason": "exact match"}
+
+
+def selftest(as_json=False):
+    expect = {"tool": "context-tax", "required_args": ["--json"], "forbidden_args": ["--write"]}
+    fixtures = [
+        ("pass", '{"tool":"context-tax","args":{"--json":true}}', expect, True),
+        ("wrong-tool", '{"tool":"mem-audit","args":{"--json":true}}', expect, False),
+        ("missing-arg", '{"tool":"context-tax","args":{}}', expect, False),
+        ("forbidden-arg", '{"tool":"context-tax","args":{"--json":true,"--write":true}}', expect, False),
+        ("unparseable", "no structured answer", expect, False),
+        ("control", '```json\n{"tool":"mem-audit","args":{"--json":true}}\n```',
+         {"tool": "mem-audit", "required_args": ["--json"], "forbidden_args": []}, True),
+        ("also-ok", '{"tool":"mem-audit","args":{}}',
+         {"tool": "context-tax", "also_ok": ["mem-audit"], "required_args": [],
+          "forbidden_args": []}, True),
+        ("wrong-value", '{"tool":"context-tax","args":{"--json":false}}',
+         {"tool": "context-tax", "required_args": ["--json"], "forbidden_args": [],
+          "required_values": {"--json": True}}, False),
+    ]
+    rows = [{"id": name, "pass": grade(extract_answer(text), gold,
+             {"context-tax", "mem-audit"})["pass"] == wanted}
+            for name, text, gold, wanted in fixtures]
+    passed = sum(row["pass"] for row in rows)
+    if as_json:
+        print(json.dumps({"selftest": rows, "passed": passed, "total": len(rows)}, sort_keys=True))
+    else:
+        for row in rows:
+            print(f"{'PASS' if row['pass'] else 'FAIL'} {row['id']}")
+        total = len(rows)
+        print(f"tool-use-eval selftest: {passed}/{total} "
+              + ("PASS" if passed == total else "FAIL"))
+    return int(passed != len(rows))
+
+
+def token_counters(stderr):
+    match = re.search(r"\[[^\n]*? \| in (\d+|\?) / out (\d+|\?) tok\]", stderr)
+    return {"prompt_tokens": int(match[1]) if match and match[1] != "?" else None,
+            "completion_tokens": int(match[2]) if match and match[2] != "?" else None}
+
+
+CLAUDE_LANE = ["--tools", "", "--safe-mode", "--no-chrome", "--no-session-persistence",
+               "--output-format", "json"]
+
+
+def ask_oll(transport, model, system, request):
+    """The original transport: one prompt string, counters on stderr."""
+    proc = subprocess.run([transport, "--model", model, system + "\n\n" + request],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          env=dict(os.environ, ORCHESTRATORMAXXING_HARNESS_CHILD="1"))
+    return proc.stdout, proc.returncode, proc.stderr, token_counters(proc.stderr)
+
+
+def ask_claude(transport, model, system_file, request):
+    """Native `claude -p`: the inventory is the system prompt, the request is stdin.
+
+    Same isolation as provider-ask's Claude lane (no tools, MCP, hooks, skills or
+    CLAUDE.md), so the model sees the listing and nothing else. The identical system
+    prompt is cached by the API across cases. Tokens are read from the JSON result;
+    a missing field stays None.
+    """
+    proc = subprocess.run([transport, "-p", "--model", model, *CLAUDE_LANE,
+                           "--system-prompt-file", system_file],
+                          input=request, capture_output=True, text=True,
+                          env=dict(os.environ, ORCHESTRATORMAXXING_HARNESS_CHILD="1"))
+    text, tokens = proc.stdout, {"prompt_tokens": None, "completion_tokens": None}
+    code = proc.returncode
+    try:
+        result = json.loads(proc.stdout)
+        text = result.get("result") if isinstance(result.get("result"), str) else ""
+        usage = result.get("usage") or {}
+        parts = [usage.get(key) for key in ("input_tokens", "cache_creation_input_tokens",
+                                            "cache_read_input_tokens")]
+        if all(isinstance(part, int) for part in parts):
+            tokens["prompt_tokens"] = sum(parts)
+        if isinstance(usage.get("output_tokens"), int):
+            tokens["completion_tokens"] = usage["output_tokens"]
+        if result.get("is_error") and not code:
+            code = 1
+    except ValueError:
+        code = code or 1
+    return text, code, proc.stderr, tokens
+
+
+def write_results(out, report):
+    # The initial header is durably present before the first transport call.
+    tmp = out / "results.json.tmp"
+    tmp.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(out / "results.json")
+
+
+def baseline_cases(path, report):
+    baseline = json.loads((path / "results.json").read_text(encoding="utf-8"))
+    for key in ("model", "n", "hash", "selected_ids"):
+        if baseline.get(key) != report[key]:
+            raise ValueError(f"baseline {key} differs; compare the same model and cases")
+    if baseline.get("status") != "complete":
+        raise ValueError("baseline run is incomplete")
+    rows = {case["id"]: case for case in baseline["cases"]}
+    if set(rows) != set(report["selected_ids"]) or any(type(row.get("pass")) is not bool for row in rows.values()):
+        raise ValueError("baseline cases missing or invalid")
+    return rows
+
+
+def run(args):
+    root = repo_root(args.repo)
+    raw = (Path(args.cases) if args.cases else root / "evals/tool-use/cases.json").read_bytes()
+    cases = load_cases(raw)
+    selected = set(args.only.split(",")) if args.only else {case["id"] for case in cases}
+    if not selected or selected - {case["id"] for case in cases}:
+        raise ValueError("--only contains unknown or empty case ids")
+    cases = [case for case in cases if case["id"] in selected]
+    listing = bool(args.inventory_json)
+    inventory = load_listing(args.inventory_json) if listing else tool_inventory(root)
+    known = {tool["name"] for tool in inventory}
+    if not known:
+        raise ValueError("empty live tool inventory")
+    inventory_text = "\n".join((listing_line if listing else inventory_line)(tool)
+                               for tool in inventory)
+    registration = hashlib.sha256(raw + args.model.encode("utf-8") + str(args.n).encode("ascii")).hexdigest()
+    report = {"model": args.model, "n": args.n, "hash": registration,
+              "cases_sha256": hashlib.sha256(raw).hexdigest(),
+              "inventory_sha256": hashlib.sha256(inventory_text.encode("utf-8")).hexdigest(),
+              "inventory": inventory, "selected_ids": [case["id"] for case in cases],
+              "status": "preregistered", "cases": [],
+              "cost_proxy": {"prompt_tokens": 0, "completion_tokens": 0, "reported_samples": 0}}
+    prior = baseline_cases(Path(args.baseline), report) if args.baseline else {}
+    out = Path(args.out)
+    if (out / "results.json").exists():
+        raise ValueError("output already contains results.json; choose a fresh --out DIR")
+    out.mkdir(parents=True, exist_ok=True)
+    write_results(out, report)
+    claude = args.provider == "claude"
+    transport = (os.environ.get("TOOL_USE_EVAL_CLAUDE") or "claude") if claude else (
+        os.environ.get("TOOL_USE_EVAL_OLL") or str(root / "bin/oll"))
+    if listing:
+        system = ("Choose the one entry of the listing that the operator request calls for. "
+                  'Return only JSON: {"tool":"<exact name from the listing>","args":{}}. '
+                  "Argument keys are the property names of that entry's inputSchema, with the "
+                  "values the request gives; an entry without inputSchema takes no arguments. "
+                  "Do not execute anything.\nLISTING (one JSON object per line):\n"
+                  + inventory_text)
+    else:
+        system = ("Choose the one harness tool for the operator request. Return only JSON: "
+                  '{"tool":"<exact inventory name>","args":{}}. '
+                  "Argument keys are the CLI spellings shown in [flags], including the leading "
+                  "dashes and subcommands (value true); positional names appear in {positionals}. "
+                  'Example: {"tool":"loop-queue","args":{"list":true,"--json":true}}. '
+                  "Do not execute anything.\nLIVE TOOL INVENTORY:\n" + inventory_text)
+    system_file = None
+    if claude:
+        handle, system_file = tempfile.mkstemp(prefix="tool-use-eval-system-", suffix=".txt")
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(system)
+
+    def sample_case(case):
+        """Every sample of one case; touches no shared state, so cases may run in parallel."""
+        samples, down = [], False
+        request = "OPERATOR REQUEST:\n" + case["prompt"]
+        for _ in range(args.n):
+            try:
+                text, code, stderr, tokens = (
+                    ask_claude(transport, args.model, system_file, request) if claude
+                    else ask_oll(transport, args.model, system, request))
+                answer = extract_answer(text)
+                sample = {"answer": answer, "raw": text, "exit_code": code,
+                          "tokens": tokens, **grade(answer, case["expect"], known)}
+                if code:
+                    sample.update({"pass": False, "reason": "transport failed", "stderr": stderr})
+                    down = True
+            except OSError as exc:
+                sample = {"answer": None, "raw": "", "exit_code": None, "pass": False,
+                          "reason": f"transport unavailable: {exc}", "tokens": token_counters("")}
+                down = True
+            samples.append(sample)
+        return samples, down
+
+    regressions, unavailable = [], False
+    try:
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            outcomes = pool.map(sample_case, cases)      # yields in case order
+            for case, (samples, down) in zip(cases, outcomes):
+                unavailable = unavailable or down
+                row = {"id": case["id"], "source": case["source"], "kind": case["kind"],
+                       "samples": samples}
+                for sample in samples:
+                    counters = sample["tokens"]
+                    if all(value is not None for value in counters.values()):
+                        report["cost_proxy"]["reported_samples"] += 1
+                    for name, value in counters.items():
+                        report["cost_proxy"][name] += value or 0
+                row["passes"] = sum(sample["pass"] for sample in samples)
+                row["pass"] = row["passes"] >= (args.n + 1) // 2
+                row["delta"] = int(row["pass"]) - int(prior[case["id"]]["pass"]) if prior else None
+                if prior and prior[case["id"]]["pass"] and not row["pass"]:
+                    regressions.append(case["id"])
+                report["cases"].append(row)
+                write_results(out, report)
+    finally:
+        if system_file:
+            os.unlink(system_file)
+    report.update({"status": "complete", "regressions": regressions,
+                   "pass": all(row["pass"] for row in report["cases"])})
+    write_results(out, report)
+    lines = ["# Tool-use eval", "", f"Model: {args.model}; n: {args.n}; preregistration: {registration}", "",
+             "| case | kind | samples passed | result | delta |", "| --- | --- | ---: | --- | ---: |"]
+    for row in report["cases"]:
+        delta = f"{row['delta']:+d}" if row["delta"] is not None else "-"
+        lines.append(f"| {row['id']} | {row['kind']} | {row['passes']}/{args.n} | "
+                     f"{'PASS' if row['pass'] else 'FAIL'} | {delta} |")
+    lines += ["", "Cost proxy (transport-reported tokens; missing counters are unmeasured): "
+              + json.dumps(report["cost_proxy"], sort_keys=True), "",
+              "Scored names and argument keys only; proposed tools were never executed."]
+    summary = "\n".join(lines) + "\n"
+    (out / "summary.md").write_text(summary, encoding="utf-8")
+    print(json.dumps(report, indent=2, sort_keys=True) if args.json else summary, end="\n" if args.json else "")
+    return 2 if unavailable else int(not report["pass"] or bool(regressions))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", help="fresh run directory (required except with --selftest)")
+    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--n", type=int, default=3)
+    parser.add_argument("--only", help="comma-separated case ids")
+    parser.add_argument("--baseline", help="earlier run directory, same model/n/cases")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--repo", help="explicit checkout, also works for installed copies")
+    parser.add_argument("--cases", help="case-file override for offline contract fixtures")
+    parser.add_argument("--inventory-json", help="listing to choose from instead of bin/*: "
+                        "a tools/list payload or a skills listing")
+    parser.add_argument("--provider", choices=["oll", "claude"], default="oll",
+                        help="transport: bin/oll (default) or the native claude CLI")
+    parser.add_argument("--jobs", type=int, default=1, help="cases sampled in parallel")
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return selftest(args.json)
+    if not args.out or args.n < 1 or not args.model.strip() or args.jobs < 1:
+        parser.error("--out, a nonempty --model, --n >= 1 and --jobs >= 1 are required")
+    try:
+        return run(args)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"tool-use-eval: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

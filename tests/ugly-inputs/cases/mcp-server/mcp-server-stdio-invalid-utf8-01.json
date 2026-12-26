@@ -1,0 +1,25 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 10,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "origin": "synthetic",
+ "stdin": "base64:eyJqc29ucnBjIjogIjIuMCIsICJpZCI6IDEsICJtZXRob2QiOiAiaW5pdGlhbGl6ZSIsICJwYXJhbXMiOiB7fX0KeyJqc29ucnBjIjogIjIuMCIsICJpZCI6IDIsICJtZXRob2QiOiAidG9vbHMvY2FsbCIsICJwYXJhbXMiOiB7Im5hbWUiOiAibGlzdF907aCAYXNrcyIsICJhcmd1bWVudHMiOiB7ImxpbWl0IjogMn19fQp7Impzb25ycGMiOiAiMi4wIiwgImlkIjogOTksICJtZXRob2QiOiAidG9vbHMvY2FsbCIsICJwYXJhbXMiOiB7Im5hbWUiOiAibGlzdF90YXNrcyIsICJhcmd1bWVudHMiOiB7ImxpbWl0IjogMX19fQo=",
+ "surface": "orchestrator/mcp_server.py"
+}

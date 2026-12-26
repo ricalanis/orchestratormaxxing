@@ -1,0 +1,16 @@
+{
+  "product": "omp",
+  "package": "@oh-my-pi/pi-coding-agent",
+  "upstream": "https://github.com/can1357/oh-my-pi",
+  "license": "MIT",
+  "version": "18.18.0",
+  "commit": "b5a6b2f7e5b6606b6562e678ead83f21738f34a0",
+  "build_api": "https://build.stencil.so/api/products/omp/versions/{version}/{target}",
+  "pinned": "2026-11-07",
+  "sha256": {
+    "linux-x86_64": "ec271e0d7df4c0f57acb6a7a28f8585d46bd050bcef8494f6d33db8a6c0dfbba",
+    "linux-arm64": "b394bfbf7c0e0ba82e01913defb5fadf14a6ea5a71ee05348070ab5e40187144",
+    "macos-arm64": "0adae2a341a1e6840b00c96ce0b1c9d2e0257b1ea6782e4302e17b717a6ffb0a",
+    "macos-x86_64": "ee7dc4c9697b4dca7c4cc9219c26f771cec3d6848f1ed63592ad5463021bf9f0"
+  }
+}

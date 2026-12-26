@@ -1,0 +1,26 @@
+/* Existing Hermes dark/blue palette; monospace makes editable task lines distinct. */
+:root {
+  color-scheme: dark;
+  --color-paper: #09090b;
+  --color-panel: #111114;
+  --color-hover: #1b1b20;
+  --color-ink: #e4e4e7;
+  --color-muted: #a1a1aa;
+  --color-rule: #303037;
+  --color-accent: #60a5fa;
+  --color-accent-ink: #09090b;
+  --color-error: #fca5a5;
+  --color-error-paper: #28171b;
+  --color-success: #7ac7ae;
+  --color-selection: #17263c;
+  --font-body: system-ui, -apple-system, sans-serif; /* unslop-ignore: preserve Hermes navigation typography */
+  --font-editor: "SFMono-Regular", "Liberation Mono", Menlo, monospace;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 48px;
+  --space-3xl: 64px;
+  --radius-control: 5px;
+}

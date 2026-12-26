@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "--cases",
+  "{SANDBOX}/cases.json",
+  "--out",
+  "{SANDBOX}/out",
+  "--n",
+  "1",
+  "--json",
+  "--repo",
+  "{REPO}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "cases.json": "[\r\n {\r\n  \"id\": \"c1\",\r\n  \"source\": \"synthetic\",\r\n  \"kind\": \"case\",\r\n  \"prompt\": \"lista la cola\",\r\n  \"expect\": {\r\n   \"tool\": \"loop-queue\",\r\n   \"required_args\": [\r\n    \"list\"\r\n   ],\r\n   \"forbidden_args\": [\r\n    \"add\"\r\n   ]\r\n  }\r\n },\r\n {\r\n  \"id\": \"c2\",\r\n  \"source\": \"synthetic\",\r\n  \"kind\": \"control\",\r\n  \"prompt\": \"audita la memoria\",\r\n  \"expect\": {\r\n   \"tool\": \"mem-audit\",\r\n   \"required_args\": [],\r\n   \"forbidden_args\": []\r\n  }\r\n }\r\n]",
+  "model-output.txt": "{\"tool\": \"loop-queue\", \"args\": {\"list\": true}}\n"
+ },
+ "id": "tool-use-eval-run-crlf-01",
+ "kinds": [
+  "crlf"
+ ],
+ "note": "the ugliness is in the case file",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/tool-use-eval"
+}

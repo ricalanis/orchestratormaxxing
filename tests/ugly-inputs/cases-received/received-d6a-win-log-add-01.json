@@ -1,0 +1,36 @@
+{
+ "argv": [
+  "add",
+  "--class",
+  "class-alpha",
+  "--shape",
+  "single",
+  "--workers",
+  "worker-a",
+  "--delivered"
+ ],
+ "expect": {
+  "adds_records": 1,
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/orchestration-wins.jsonl": ""
+ },
+ "id": "received-d6a-win-log-add-01",
+ "note": "the handed-over input as one invocation: the add lands and reads back",
+ "origin": "dataflow-sweep",
+ "received": {
+  "finding": "D6a",
+  "fix": "78b9445 on t3/cleanup-3-6-dataflow-sweep-architecture",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/dataflow-sweep-to-ugly-inputs-6.md"
+ },
+ "stdin": "",
+ "surface": "bin/win-log"
+}

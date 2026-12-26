@@ -39,6 +39,11 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 harness_need_bounded_run
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# Hermetic state (lq-8b1b0c0b): loop-tick keeps its watch stamp, flock and
+# observations under $HARNESS_RESULTS_DIR when set, else <git-root>/.results. A
+# fixture tick that inherits a caller's value shares the OUTER watch's lock and
+# single-flight-skips (runs=0) — 4 phantom reds on 2026-09-10.
+unset HARNESS_RESULTS_DIR
 
 MARKER="ORCHESTRATORMAXXING_HARNESS_CHILD"
 

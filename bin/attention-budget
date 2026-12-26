@@ -1,0 +1,893 @@
+#!/usr/bin/env python3
+"""attention-budget: decide when an agent event may interrupt the operator.
+
+The fleet's notifier pushes a message on every agent event. This tool holds the
+policy that decides, for one event, whether to send it now, hold it for a
+digest at a named time, or drop it as a duplicate.
+
+The policy is a pure function:
+
+    decide(event, now, schedule, load, pending=()) -> decision
+
+It reads no clock, no file and no network. The caller passes the time, the
+schedule, the load reading and a snapshot of what is already held or was
+recently sent. Everything personal (the blocks, the windows, the thresholds)
+comes from a policy file the operator owns. This file contains no schedule.
+
+Rules, in order:
+
+  1. An event id that is already pending or was recently sent is a duplicate.
+  2. An `idle` event that follows a `done` from the same session inside
+     `echo_seconds` repeats that `done`: duplicate. Any other `idle` event is
+     treated as `needs_input`.
+  3. `needs_input` is sent at once, unless the protected block it lands in is
+     configured to hold it. It is never dropped by rule 2 and never held past
+     the end of the protected span.
+  4. `done` inside a protected span is held until the span ends, unless the
+     operator started that turn inside `engaged_minutes`.
+  5. `done` in open time is sent at once, unless load is high and
+     `load_hold_minutes` is set, and then only if the hold ends before the next
+     protected span begins.
+  6. Anything the function cannot interpret is sent. A policy error must never
+     cost a notification.
+
+A "protected span" is a maximal run of adjoining protected blocks. A digest is
+released when the span ends, so it never lands inside a protected block.
+
+Policy file (JSON), every key optional except `blocks`:
+
+    {"version": 1,
+     "timezone": "",              IANA name; empty means the machine's local time
+     "blocks": [{"name": "focus", "days": ["mon", "tue"], "start": "HH:MM",
+                 "end": "HH:MM", "protected": true, "needs_input": "send"}],
+     "engaged_minutes": 0,        0 disables the engaged override
+     "max_hold_minutes": 720,     upper bound on any hold
+     "load_hold_minutes": 0,      0 disables load gating
+     "echo_seconds": 0,           0 disables the idle-echo rule
+     "dedupe_seconds": 300,       how long a sent id is remembered
+     "load": {"store": "", "high_keys_per_minute": 0, "window_minutes": 5},
+     "spool": ""}                 directory for held events; empty means default
+
+A block whose `end` is not after its `start` runs past midnight. `days` names
+the day a block starts on. A block with `"protected": false` is a label for
+measurement only.
+
+Verbs:
+
+    check   --policy F              validate a policy file (exit 2 if invalid)
+    decide  --policy F              one decision; event JSON on stdin
+    submit  --policy F              decide, and spool a held event (hook path)
+    flush   --policy F              claim the digest that is due, if any
+    status  --policy F [--gate]     held and overdue counts (exit 1 if overdue)
+    measure --policy F --events E   counts by day, hour, kind and block
+    replay  --policy F --events E   run a recorded stream through the policy
+
+`measure` and `replay` read a JSONL stream with one event per line:
+`{"ts": <epoch seconds>, "kind": "done" | "needs_input" | "idle"}`, plus the
+optional keys `id`, `session`, `engaged_s` and `wait_s`. They print aggregates.
+
+Exit codes: 0 ok, 1 a gate is red, 2 the policy or the input is invalid.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import math
+import os
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+DAY = 86400
+WEEK = 7 * DAY
+DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+KINDS = ("done", "needs_input", "idle")
+DEFAULTS = {
+    "engaged_minutes": 0,
+    "max_hold_minutes": 720,
+    "load_hold_minutes": 0,
+    "echo_seconds": 0,
+    "dedupe_seconds": 300,
+}
+DIGEST_MAX_LINES = 12
+DIGEST_MAX_BYTES = 1200
+OVERDUE_GRACE_SECONDS = 900
+
+
+class PolicyError(ValueError):
+    """The policy file cannot be used as written."""
+
+
+# ── schedule arithmetic (pure) ──────────────────────────────────────────────
+
+def _clock_minutes(value: object, field: str) -> int:
+    if not isinstance(value, str) or value.count(":") != 1:
+        raise PolicyError(f"{field} must be HH:MM")
+    hours, minutes = value.split(":")
+    if not (hours.isdigit() and minutes.isdigit()):
+        raise PolicyError(f"{field} must be HH:MM")
+    total = int(hours) * 60 + int(minutes)
+    if int(minutes) > 59 or total > 24 * 60:
+        raise PolicyError(f"{field} is not a time of day")
+    return total
+
+
+def _day_index(value: object) -> int:
+    if isinstance(value, bool):
+        raise PolicyError("a day must be a name or 0 to 6")
+    if isinstance(value, int) and 0 <= value <= 6:
+        return value
+    if isinstance(value, str) and value.strip().lower()[:3] in DAY_NAMES:
+        return DAY_NAMES.index(value.strip().lower()[:3])
+    raise PolicyError(f"unknown day: {value!r}")
+
+
+def parse_schedule(raw: object) -> dict:
+    """Validate a policy mapping and return its normalized form.
+
+    Each block becomes one or two half-open intervals of week seconds
+    `[start, end)`, counted from Monday midnight.
+    """
+    if not isinstance(raw, dict):
+        raise PolicyError("the policy must be a JSON object")
+    blocks = raw.get("blocks")
+    if not isinstance(blocks, list):
+        raise PolicyError("`blocks` must be a list")
+    intervals = []
+    for order, block in enumerate(blocks):
+        if not isinstance(block, dict):
+            raise PolicyError("each block must be an object")
+        name = block.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise PolicyError("each block needs a name")
+        days = block.get("days")
+        if not isinstance(days, list) or not days:
+            raise PolicyError(f"block {name!r} needs a list of days")
+        start = _clock_minutes(block.get("start"), f"block {name!r} start")
+        end = _clock_minutes(block.get("end"), f"block {name!r} end")
+        length = (end - start) % (24 * 60) or 24 * 60
+        protected = block.get("protected", True)
+        if not isinstance(protected, bool):
+            raise PolicyError(f"block {name!r}: `protected` must be true or false")
+        needs_input = block.get("needs_input", "send")
+        if needs_input not in ("send", "hold"):
+            raise PolicyError(f"block {name!r}: `needs_input` must be send or hold")
+        for day in sorted({_day_index(d) for d in days}):
+            first = day * DAY + start * 60
+            last = first + length * 60
+            pieces = [(first, last)] if last <= WEEK else [(first, WEEK), (0, last - WEEK)]
+            for lo, hi in pieces:
+                intervals.append({
+                    "start": lo, "end": hi, "name": name.strip(), "order": order,
+                    "protected": protected, "needs_input": needs_input,
+                })
+    out = {"intervals": sorted(intervals, key=lambda i: (i["start"], i["order"]))}
+    for key, default in DEFAULTS.items():
+        value = raw.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise PolicyError(f"`{key}` must be a number that is not negative")
+        out[key] = value
+    if out["max_hold_minutes"] <= 0:
+        raise PolicyError("`max_hold_minutes` must be above zero")
+    return out
+
+
+def week_second(now: datetime) -> float:
+    return (now.weekday() * DAY + now.hour * 3600 + now.minute * 60
+            + now.second + now.microsecond / 1e6)
+
+
+def blocks_at(schedule: dict, second: float, protected_only: bool = False) -> list[dict]:
+    """Blocks covering one week second, in the order the policy lists them."""
+    hits = [i for i in schedule["intervals"]
+            if i["start"] <= second < i["end"] and (i["protected"] or not protected_only)]
+    return sorted(hits, key=lambda i: i["order"])
+
+
+def span_end_offset(schedule: dict, second: float) -> float | None:
+    """Seconds until protection ends, following adjoining protected blocks.
+
+    0.0 when `second` is in open time. None when protection never ends.
+    """
+    position, total = second, 0.0
+    for _ in range(2 * len(schedule["intervals"]) + 4):
+        ends = [i["end"] for i in blocks_at(schedule, position, protected_only=True)]
+        if not ends:
+            return total
+        total += max(ends) - position
+        position = float(max(ends) % WEEK)
+        if total >= WEEK:
+            return None
+    return None
+
+
+def next_protected_offset(schedule: dict, second: float) -> float | None:
+    """Seconds until the next protected block begins. None when there is none."""
+    starts = [(i["start"] - second) % WEEK for i in schedule["intervals"] if i["protected"]]
+    return min(starts) if starts else None
+
+
+# ── the policy (pure) ───────────────────────────────────────────────────────
+
+def _decision(action: str, reason: str, release_at: datetime | None = None) -> dict:
+    return {"action": action, "release_at": release_at, "reason": reason}
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _decide(event: dict, now: datetime, schedule: dict, load: object, pending: tuple) -> dict:
+    kind = event.get("kind")
+    event_id = event.get("id")
+    session = event.get("session")
+    stamp = _number(event.get("ts"))
+
+    if event_id is not None:
+        for item in pending:
+            if isinstance(item, dict) and item.get("id") == event_id:
+                return _decision("drop", "duplicate-id")
+
+    if kind == "idle":
+        echo = schedule["echo_seconds"]
+        if echo > 0 and session is not None and stamp is not None:
+            for item in pending:
+                if not isinstance(item, dict) or item.get("kind") != "done":
+                    continue
+                earlier = _number(item.get("ts"))
+                if item.get("session") == session and earlier is not None \
+                        and 0 <= stamp - earlier <= echo:
+                    return _decision("drop", "echo-of-done")
+        kind = "needs_input"
+
+    if kind not in ("done", "needs_input"):
+        return _decision("send", "unknown-kind")
+
+    second = week_second(now)
+    cap = schedule["max_hold_minutes"] * 60.0
+    remaining = span_end_offset(schedule, second)
+    covering = blocks_at(schedule, second, protected_only=True)
+
+    if covering:
+        name = covering[0]["name"]
+        hold_for = cap if remaining is None else min(remaining, cap)
+        if kind == "needs_input":
+            if covering[0]["needs_input"] == "hold":
+                return _decision("hold", f"protected:{name}", now + timedelta(seconds=hold_for))
+            return _decision("send", "needs-input")
+        window = schedule["engaged_minutes"] * 60.0
+        engaged = _number(event.get("engaged_s"))
+        if window > 0 and engaged is not None and 0 <= engaged <= window:
+            return _decision("send", "operator-engaged")
+        return _decision("hold", f"protected:{name}", now + timedelta(seconds=hold_for))
+
+    if kind == "needs_input":
+        return _decision("send", "needs-input")
+
+    load_hold = schedule["load_hold_minutes"] * 60.0
+    level = load.get("level") if isinstance(load, dict) else None
+    if load_hold > 0 and level == "high":
+        hold_for = min(load_hold, cap)
+        upcoming = next_protected_offset(schedule, second)
+        if upcoming is None or hold_for < upcoming:
+            return _decision("hold", "load-high", now + timedelta(seconds=hold_for))
+        return _decision("send", "load-high-block-near")
+    return _decision("send", "open")
+
+
+def decide(event, now, schedule, load=None, pending=()):
+    """Decide what to do with one event. Pure: no clock, file or network.
+
+    event     {"id", "kind", "session", "ts", "engaged_s"}; `kind` is one of
+              done, needs_input, idle; `ts` is epoch seconds; `engaged_s` is
+              how long ago the operator typed the prompt that began this turn
+    now       a datetime in the operator's local time
+    schedule  the mapping `parse_schedule` returns
+    load      {"level": "high" | "normal" | "unknown"} or None
+    pending   events already held or recently sent, each {"id", "kind",
+              "session", "ts"}
+
+    Returns {"action": "send" | "hold" | "drop", "release_at": datetime or
+    None, "reason": str}. Any input it cannot interpret yields "send".
+    """
+    try:
+        if not isinstance(event, dict) or not isinstance(schedule, dict):
+            return _decision("send", "fail-open:malformed-input")
+        return _decide(event, now, schedule, load, tuple(pending or ()))
+    except Exception as exc:  # a policy fault must never cost a notification
+        return _decision("send", f"fail-open:{type(exc).__name__}")
+
+
+def due(held, now_ts: float) -> tuple[list[dict], list[dict]]:
+    """Split held items into those whose release time has come and the rest.
+
+    Ready items are ordered with needs-input first, then by event time.
+    """
+    ready = [h for h in held if h["release_ts"] <= now_ts]
+    rest = [h for h in held if h["release_ts"] > now_ts]
+    ready.sort(key=lambda h: (h.get("kind") == "done", h.get("ts", 0.0)))
+    return ready, rest
+
+
+def level_from_rows(rows, threshold: float) -> dict:
+    """Reduce per-minute activity rows to a load level."""
+    counts = [_number(r.get("keys")) for r in rows if isinstance(r, dict)]
+    counts = [c for c in counts if c is not None]
+    if not counts or threshold <= 0:
+        return {"level": "unknown", "minutes": len(counts)}
+    mean = sum(counts) / len(counts)
+    return {"level": "high" if mean >= threshold else "normal", "minutes": len(counts)}
+
+
+def simulate(events, schedule, to_local, load_at=None, tick: float = 0.0) -> dict:
+    """Run a stream of events through the policy with an ideal releaser.
+
+    `to_local(ts)` turns epoch seconds into the operator's local datetime.
+    `tick` above zero models a timer that only fires every `tick` seconds.
+    Returns deliveries, drops and the per-event outcome. Pure given its inputs.
+    """
+    horizon = max(schedule["dedupe_seconds"], schedule["echo_seconds"])
+    held: list[dict] = []
+    recent: list[dict] = []
+    deliveries: list[dict] = []
+    drops: list[dict] = []
+    outcomes: list[dict] = []
+
+    def fire(until: float | None) -> None:
+        nonlocal held
+        fired: set[float] = set()        # each release time fires once per call
+        while held:
+            release = min(h["release_ts"] for h in held)
+            at = release if tick <= 0 else -(-release // tick) * tick
+            if (until is not None and at > until) or at in fired:
+                return
+            fired.add(at)
+            ready, held = due(held, at)
+            deliveries.append({"at": at, "type": "digest", "ids": [h["id"] for h in ready],
+                               "kinds": [h["kind"] for h in ready]})
+            for item in ready:
+                recent.append(dict(item, seen_ts=at))
+
+    ordered = sorted(enumerate(events), key=lambda pair: (pair[1]["ts"], pair[0]))
+    for index, raw in ordered:
+        event = dict(raw)
+        event.setdefault("id", f"e{index}")
+        stamp = float(event["ts"])
+        fire(stamp)
+        recent[:] = [r for r in recent
+                     if stamp - max(r.get("ts", 0.0), r.get("seen_ts", 0.0)) <= horizon]
+        load = load_at(stamp) if load_at else None
+        now = to_local(stamp)
+        verdict = decide(event, now, schedule, load, tuple(held) + tuple(recent))
+        outcome = {"id": event["id"], "kind": event["kind"], "ts": stamp,
+                   "action": verdict["action"], "reason": verdict["reason"]}
+        item = {"id": event["id"], "kind": event["kind"],
+                "session": event.get("session"), "ts": stamp}
+        if verdict["action"] == "send":
+            deliveries.append({"at": stamp, "type": "immediate", "ids": [event["id"]],
+                               "kinds": [event["kind"]]})
+            recent.append(dict(item, seen_ts=stamp))
+        elif verdict["action"] == "hold":
+            release = stamp + (verdict["release_at"] - now).total_seconds()
+            held.append(dict(item, release_ts=release))
+            outcome["release_ts"] = release
+        else:
+            drops.append({"id": event["id"], "kind": event["kind"], "reason": verdict["reason"]})
+        outcomes.append(outcome)
+    fire(None)
+    deliveries.sort(key=lambda d: d["at"])
+    return {"deliveries": deliveries, "drops": drops, "outcomes": outcomes}
+
+
+# ── everything below touches the clock or the disk ──────────────────────────
+
+def _now_ts() -> float:
+    """Wall clock, or the value of ATTENTION_BUDGET_NOW (epoch seconds), which
+    exists so a contract can drive the spool through time."""
+    override = os.environ.get("ATTENTION_BUDGET_NOW", "").strip()
+    if override:
+        try:
+            return float(override)
+        except ValueError:
+            pass
+    return time.time()
+
+
+def load_policy(path: str) -> tuple[dict, dict]:
+    """Read and validate a policy file. Returns (raw mapping, schedule)."""
+    try:
+        raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise PolicyError(f"cannot read the policy file: {exc.strerror or exc}") from exc
+    except ValueError as exc:
+        raise PolicyError(f"the policy file is not JSON: {exc}") from exc
+    return raw, parse_schedule(raw)
+
+
+def local_clock(raw: dict):
+    """A function from epoch seconds to the operator's local naive datetime."""
+    name = raw.get("timezone") if isinstance(raw, dict) else ""
+    if isinstance(name, str) and name.strip():
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(name.strip())
+        except Exception as exc:
+            raise PolicyError(f"unknown timezone {name!r}") from exc
+        return lambda ts: datetime.fromtimestamp(ts, zone).replace(tzinfo=None)
+    return datetime.fromtimestamp
+
+
+def _spool_dir(raw: dict) -> Path:
+    override = os.environ.get("ATTENTION_BUDGET_SPOOL", "").strip()
+    configured = raw.get("spool") if isinstance(raw.get("spool"), str) else ""
+    chosen = override or configured.strip()
+    if chosen:
+        return Path(chosen).expanduser()
+    return Path.home() / ".config" / "orchestratormaxxing" / "attention-spool"
+
+
+@contextlib.contextmanager
+def _locked(spool: Path):
+    """Exclusive lock for one read-modify-write of the spool state."""
+    import fcntl
+    spool.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        spool.chmod(0o700)
+    handle = open(spool / "lock", "a+")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
+
+
+def _read_state(spool: Path) -> dict:
+    try:
+        state = json.loads((spool / "state.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"held": [], "recent": []}
+    except (OSError, ValueError) as exc:
+        raise PolicyError(f"the spool state is unreadable: {exc}") from exc
+    if not isinstance(state, dict):
+        raise PolicyError("the spool state is not an object")
+    held = [h for h in state.get("held", []) if isinstance(h, dict)
+            and _number(h.get("release_ts")) is not None]
+    recent = [r for r in state.get("recent", []) if isinstance(r, dict)]
+    return {"held": held, "recent": recent}
+
+
+def _write_state(spool: Path, state: dict) -> None:
+    target = spool / "state.json"
+    scratch = spool / f"state.json.{os.getpid()}.tmp"
+    with open(scratch, "w", encoding="utf-8") as handle:
+        json.dump(state, handle, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(scratch, 0o600)
+    os.replace(scratch, target)
+
+
+def _ledger(spool: Path, row: dict) -> None:
+    """Append one decision row: time, kind and outcome. Never any text."""
+    with contextlib.suppress(OSError):
+        with open(spool / "ledger.jsonl", "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+        os.chmod(spool / "ledger.jsonl", 0o600)
+
+
+def render_digest(items: list[dict]) -> str:
+    """One message for a batch of released events, needs-input first."""
+    if not items:
+        return ""
+    asks = [i for i in items if i.get("kind") != "done"]
+    done = [i for i in items if i.get("kind") == "done"]
+    lines = [f"📬 Resumen: {len(items)} avisos retenidos"]
+    grouped: dict[str, list[dict]] = {}
+    for item in done:
+        grouped.setdefault(str(item.get("session") or item.get("id")), []).append(item)
+    body = [str(i.get("line") or "⚠️ necesita input") for i in asks]
+    for members in grouped.values():
+        text = str(members[-1].get("line") or "✅ terminó")
+        body.append(text if len(members) == 1 else f"{text} (×{len(members)})")
+    shown = body[:DIGEST_MAX_LINES]
+    if len(body) > len(shown):
+        shown.append(f"… y {len(body) - len(shown)} más")
+    text = "\n".join(lines + shown)
+    return text.encode("utf-8")[:DIGEST_MAX_BYTES].decode("utf-8", errors="ignore")
+
+
+def _claim_due(state: dict, now_ts: float, spool: Path) -> str:
+    """Move every due item out of `held`, record it, and return the digest."""
+    ready, rest = due(state["held"], now_ts)
+    if not ready:
+        return ""
+    state["held"] = rest
+    batch = hashlib.sha256(
+        ("|".join(str(i.get("id")) for i in ready) + f"|{now_ts}").encode()).hexdigest()[:12]
+    for item in ready:
+        state["recent"].append({"id": item.get("id"), "kind": item.get("kind"),
+                                "session": item.get("session"), "ts": item.get("ts"),
+                                "seen_ts": now_ts})
+        _ledger(spool, {"at": now_ts, "event_ts": item.get("ts"), "kind": item.get("kind"),
+                        "action": "digest", "batch": batch})
+    return render_digest(ready)
+
+
+def _trim_recent(state: dict, now_ts: float, schedule: dict) -> None:
+    horizon = max(schedule["dedupe_seconds"], schedule["echo_seconds"])
+    state["recent"] = [
+        r for r in state["recent"]
+        if now_ts - max(_number(r.get("ts")) or 0.0, _number(r.get("seen_ts")) or 0.0) <= horizon
+    ]
+
+
+def read_load(raw: dict, now_ts: float) -> dict:
+    """Current load level from the configured per-minute store, else unknown."""
+    conf = raw.get("load") if isinstance(raw.get("load"), dict) else {}
+    store = conf.get("store") if isinstance(conf.get("store"), str) else ""
+    threshold = _number(conf.get("high_keys_per_minute")) or 0.0
+    window = (_number(conf.get("window_minutes")) or 5.0) * 60.0
+    if not store.strip() or threshold <= 0:
+        return {"level": "unknown", "minutes": 0}
+    day = datetime.fromtimestamp(now_ts)
+    path = (Path(store).expanduser() / "keys" / day.strftime("%Y-%m")
+            / f"keys-{day.strftime('%Y-%m-%d')}.jsonl")
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - 32768))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return {"level": "unknown", "minutes": 0}
+    rows = []
+    for line in tail.splitlines():
+        try:
+            row = json.loads(line)
+            stamp = row.get("ts")
+            when = (datetime.fromisoformat(stamp).timestamp() if isinstance(stamp, str)
+                    else float(stamp))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(row, dict) or not (0 <= now_ts - when <= window):
+            continue
+        keys = row.get("keys")
+        total = sum(v for v in keys.values() if _number(v) is not None) \
+            if isinstance(keys, dict) else keys
+        rows.append({"keys": total})
+    return level_from_rows(rows, threshold)
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat(timespec="seconds") if value else None
+
+
+def _read_events(path: str) -> list[dict]:
+    events = []
+    try:
+        handle = sys.stdin if path == "-" else open(path, encoding="utf-8")
+    except OSError as exc:
+        raise PolicyError(f"cannot read the event stream: {exc.strerror or exc}") from exc
+    with handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError as exc:
+                raise PolicyError(f"event line {number} is not JSON") from exc
+            if not isinstance(row, dict) or _number(row.get("ts")) is None \
+                    or row.get("kind") not in KINDS:
+                raise PolicyError(f"event line {number} needs a numeric ts and a known kind")
+            events.append(row)
+    return events
+
+
+def _percentile(values: list[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, math.ceil(fraction * len(ordered) - 1e-9))
+    return ordered[min(len(ordered), rank) - 1]
+
+
+def _block_label(schedule: dict, to_local, stamp: float) -> tuple[str, bool]:
+    hits = blocks_at(schedule, week_second(to_local(stamp)))
+    if not hits:
+        return "open", False
+    return hits[0]["name"], any(h["protected"] for h in hits)
+
+
+# ── verbs ───────────────────────────────────────────────────────────────────
+
+def cmd_check(args) -> int:
+    raw, schedule = load_policy(args.policy)
+    local_clock(raw)
+    names = sorted({i["name"] for i in schedule["intervals"]})
+    print(json.dumps({"ok": True, "blocks": names,
+                      "protected": sorted({i["name"] for i in schedule["intervals"]
+                                           if i["protected"]})}))
+    return 0
+
+
+def cmd_decide(args) -> int:
+    raw, schedule = load_policy(args.policy)
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError as exc:
+        raise PolicyError(f"stdin is not JSON: {exc}") from exc
+    event = payload.get("event") if isinstance(payload, dict) else None
+    if not isinstance(event, dict):
+        raise PolicyError("stdin needs an `event` object")
+    stamp = _number(payload.get("now_ts"))
+    stamp = _now_ts() if stamp is None else stamp
+    now = local_clock(raw)(stamp)
+    verdict = decide(event, now, schedule, payload.get("load"),
+                     tuple(payload.get("pending") or ()))
+    print(json.dumps({"action": verdict["action"], "reason": verdict["reason"],
+                      "release_at": _iso(verdict["release_at"])}))
+    return 0
+
+
+def cmd_submit(args) -> int:
+    """Hook path. Prints one JSON object and always leaves the caller able to
+    send: any failure here is reported as `send` by the caller's own fallback."""
+    raw, schedule = load_policy(args.policy)
+    to_local = local_clock(raw)
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError as exc:
+        raise PolicyError(f"stdin is not JSON: {exc}") from exc
+    event = payload.get("event") if isinstance(payload, dict) else None
+    if not isinstance(event, dict) or event.get("kind") not in KINDS:
+        raise PolicyError("stdin needs an `event` with a known kind")
+    now_ts = _now_ts()
+    event = dict(event)
+    event.setdefault("ts", now_ts)
+    line = str(payload.get("line") or "")[:240]
+    spool = _spool_dir(raw)
+    with _locked(spool):
+        state = _read_state(spool)
+        digest = _claim_due(state, now_ts, spool)
+        _trim_recent(state, now_ts, schedule)
+        now = to_local(now_ts)
+        verdict = decide(event, now, schedule, read_load(raw, now_ts),
+                         tuple(state["held"]) + tuple(state["recent"]))
+        item = {"id": event.get("id"), "kind": event.get("kind"),
+                "session": event.get("session"), "ts": event.get("ts")}
+        release_ts = None
+        if verdict["action"] == "hold":
+            release_ts = now_ts + (verdict["release_at"] - now).total_seconds()
+            state["held"].append(dict(item, release_ts=release_ts, line=line,
+                                      reason=verdict["reason"]))
+        elif verdict["action"] == "send":
+            state["recent"].append(dict(item, seen_ts=now_ts))
+        _write_state(spool, state)
+        _ledger(spool, {"at": now_ts, "event_ts": event.get("ts"), "kind": event.get("kind"),
+                        "action": verdict["action"], "reason": verdict["reason"],
+                        "release_ts": release_ts})
+    print(json.dumps({"action": verdict["action"], "reason": verdict["reason"],
+                      "release_at": _iso(verdict["release_at"]), "digest": digest},
+                     ensure_ascii=False))
+    return 0
+
+
+def cmd_flush(args) -> int:
+    raw, schedule = load_policy(args.policy)
+    spool = _spool_dir(raw)
+    if not (spool / "state.json").exists():
+        print(json.dumps({"digest": ""}))
+        return 0
+    now_ts = _now_ts()
+    with _locked(spool):
+        state = _read_state(spool)
+        digest = _claim_due(state, now_ts, spool)
+        _trim_recent(state, now_ts, schedule)
+        if digest:
+            _write_state(spool, state)
+    print(json.dumps({"digest": digest}, ensure_ascii=False))
+    return 0
+
+
+def cmd_status(args) -> int:
+    raw, _schedule = load_policy(args.policy)
+    spool = _spool_dir(raw)
+    now_ts = _now_ts()
+    held = _read_state(spool)["held"] if (spool / "state.json").exists() else []
+    overdue = [h for h in held if h["release_ts"] + OVERDUE_GRACE_SECONDS < now_ts]
+    report = {
+        "held": len(held),
+        "held_needs_input": sum(1 for h in held if h.get("kind") != "done"),
+        "overdue": len(overdue),
+        "next_release": (datetime.fromtimestamp(min(h["release_ts"] for h in held))
+                         .isoformat(timespec="seconds") if held else None),
+    }
+    if args.json:
+        print(json.dumps(report))
+    else:
+        print(f"held {report['held']} (needs input {report['held_needs_input']}), "
+              f"overdue {report['overdue']}, next release {report['next_release'] or '-'}")
+    return 1 if (args.gate and overdue) else 0
+
+
+def cmd_measure(args) -> int:
+    raw, schedule = load_policy(args.policy)
+    to_local = local_clock(raw)
+    events = _read_events(args.events)
+    by_day: dict[str, dict] = {}
+    by_hour = {str(h): {"done": 0, "needs_input": 0} for h in range(24)}
+    by_block: dict[str, dict] = {}
+    for event in events:
+        kind = "done" if event["kind"] == "done" else "needs_input"
+        local = to_local(float(event["ts"]))
+        day = by_day.setdefault(local.strftime("%Y-%m-%d"),
+                                {"done": 0, "needs_input": 0, "by_hour": {}})
+        day[kind] += 1
+        hour = day["by_hour"].setdefault(str(local.hour), {"done": 0, "needs_input": 0})
+        hour[kind] += 1
+        by_hour[str(local.hour)][kind] += 1
+        label, protected = _block_label(schedule, to_local, float(event["ts"]))
+        cell = by_block.setdefault(label, {"done": 0, "needs_input": 0, "protected": protected})
+        cell[kind] += 1
+    total = len(events)
+    for cell in by_block.values():
+        cell["share"] = round((cell["done"] + cell["needs_input"]) / total, 4) if total else None
+    per_day = sorted(d["done"] + d["needs_input"] for d in by_day.values())
+    waits = [float(e["wait_s"]) for e in events
+             if e["kind"] != "done" and _number(e.get("wait_s")) is not None]
+    asks = [e for e in events if e["kind"] != "done"]
+    print(json.dumps({
+        "events": total,
+        "done": sum(1 for e in events if e["kind"] == "done"),
+        "needs_input": len(asks),
+        "active_days": len(by_day),
+        "per_active_day": {"median": _percentile([float(v) for v in per_day], 0.5),
+                           "max": per_day[-1] if per_day else None},
+        "days_with_5_or_more": sum(1 for v in per_day if v >= 5),
+        "inside_protected": sum(c["done"] + c["needs_input"]
+                                for c in by_block.values() if c["protected"]),
+        "by_block": by_block,
+        "by_hour": by_hour,
+        "by_day": dict(sorted(by_day.items())),
+        "needs_input_wait_seconds": {
+            "measured": len(waits),
+            "unknown": len(asks) - len(waits),
+            "p50": _percentile(waits, 0.5),
+            "p90": _percentile(waits, 0.9),
+            "max": max(waits) if waits else None,
+            "over_30_minutes": sum(1 for w in waits if w >= 1800),
+        },
+    }, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_replay(args) -> int:
+    raw, schedule = load_policy(args.policy)
+    to_local = local_clock(raw)
+    events = _read_events(args.events)
+    for index, event in enumerate(events):
+        event.setdefault("id", f"e{index}")
+    load_at = None
+    if args.load:
+        conf = raw.get("load") if isinstance(raw.get("load"), dict) else {}
+        threshold = _number(conf.get("high_keys_per_minute")) or 0.0
+        window = int(_number(conf.get("window_minutes")) or 5)
+        minutes: dict[int, float] = {}
+        with open(args.load, encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                    minutes[int(float(row["ts"]) // 60)] = float(row.get("keys") or 0)
+                except (ValueError, KeyError, TypeError):
+                    continue
+
+        def load_at(stamp: float) -> dict:
+            base = int(stamp // 60)
+            rows = [{"keys": minutes[m]} for m in range(base - window + 1, base + 1)
+                    if m in minutes]
+            return level_from_rows(rows, threshold)
+
+    result = simulate(events, schedule, to_local, load_at, tick=args.tick)
+    by_id = {e["id"]: e for e in events}
+
+    def inside(stamp: float) -> bool:
+        return _block_label(schedule, to_local, stamp)[1]
+
+    delivered: dict[str, list[float]] = {}
+    for delivery in result["deliveries"]:
+        for event_id in delivery["ids"]:
+            delivered.setdefault(event_id, []).append(delivery["at"])
+    dropped = {d["id"] for d in result["drops"]}
+    ask_delays = [delivered[e["id"]][0] - float(e["ts"]) for e in events
+                  if e["kind"] != "done" and e["id"] in delivered]
+    holds = [o for o in result["outcomes"] if o["action"] == "hold"]
+    digests = [d for d in result["deliveries"] if d["type"] == "digest"]
+    reasons: dict[str, int] = {}
+    for outcome in result["outcomes"]:
+        key = f"{outcome['action']}:{outcome['reason']}"
+        reasons[key] = reasons.get(key, 0) + 1
+    days = args.days or max(1, len({to_local(float(e["ts"])).date() for e in events}))
+    engaged_held = sum(
+        1 for o in holds
+        if _number(by_id[o["id"]].get("engaged_s")) is not None
+        and by_id[o["id"]]["engaged_s"] <= 600)
+    print(json.dumps({
+        "events": len(events),
+        "days": days,
+        "before": {
+            "pushes": len(events),
+            "inside_protected": sum(1 for e in events if inside(float(e["ts"]))),
+            "per_day": round(len(events) / days, 2),
+        },
+        "after": {
+            "pushes": len(result["deliveries"]),
+            "immediate": len(result["deliveries"]) - len(digests),
+            "digests": len(digests),
+            "digests_per_day": round(len(digests) / days, 2),
+            "inside_protected": sum(1 for d in result["deliveries"] if inside(d["at"])),
+            "per_day": round(len(result["deliveries"]) / days, 2),
+        },
+        "held": len(holds),
+        "held_within_10_minutes_of_operator_prompt": engaged_held,
+        "max_hold_seconds": max((o["release_ts"] - o["ts"] for o in holds), default=0),
+        "dropped": len(result["drops"]),
+        "needs_input_dropped": sum(1 for d in result["drops"] if d["kind"] == "needs_input"),
+        "needs_input_added_delay_seconds": {
+            "n": len(ask_delays),
+            "p50": _percentile(ask_delays, 0.5),
+            "p95": _percentile(ask_delays, 0.95),
+            "max": max(ask_delays) if ask_delays else None,
+        },
+        "outcomes": dict(sorted(reasons.items())),
+        "exactly_once": all(len(delivered.get(e["id"], [])) == (0 if e["id"] in dropped else 1)
+                            for e in events),
+        "releaser_tick_seconds": args.tick,
+    }, indent=2, sort_keys=True))
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="attention-budget",
+        description="Decide when an agent event may interrupt the operator.")
+    sub = parser.add_subparsers(dest="verb", required=True)
+
+    def verb(name: str, handler, summary: str):
+        child = sub.add_parser(name, help=summary)
+        child.add_argument("--policy", required=True, help="policy file (JSON)")
+        child.set_defaults(handler=handler)
+        return child
+
+    verb("check", cmd_check, "validate a policy file")
+    verb("decide", cmd_decide, "one decision; event JSON on stdin")
+    verb("submit", cmd_submit, "decide and spool a held event (hook path)")
+    verb("flush", cmd_flush, "claim the digest that is due, if any")
+    status = verb("status", cmd_status, "held and overdue counts")
+    status.add_argument("--json", action="store_true")
+    status.add_argument("--gate", action="store_true", help="exit 1 when an item is overdue")
+    measure = verb("measure", cmd_measure, "counts by day, hour, kind and block")
+    measure.add_argument("--events", required=True, help="JSONL event stream, or - for stdin")
+    replay = verb("replay", cmd_replay, "run a recorded stream through the policy")
+    replay.add_argument("--events", required=True, help="JSONL event stream, or - for stdin")
+    replay.add_argument("--load", help="JSONL of per-minute rows {ts, keys}")
+    replay.add_argument("--days", type=int, default=0, help="days the stream covers")
+    replay.add_argument("--tick", type=float, default=0.0,
+                        help="seconds between releaser runs; 0 models an ideal releaser")
+
+    args = parser.parse_args(argv)
+    try:
+        return args.handler(args)
+    except PolicyError as exc:
+        print(f"attention-budget: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

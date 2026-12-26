@@ -27,7 +27,7 @@ BASE_URL = "https://ollama.com/v1"
 # no small/nano models). `oll-sync` keeps the live OpenCode catalog current; any id there
 # also works as a Warp model identifier.
 POLICY = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "oll"))
-RECOMMENDED = list(POLICY["NORMAL_WORKER_MODELS"])
+RECOMMENDED = list(POLICY["OLLAMA_WORKER_MODELS"])
 
 
 def load_key():

@@ -1,0 +1,24 @@
+[
+  {
+    "label": "wt: task worktree",
+    "command": "task-workspace resolve --mode worktree --project \"$ZED_WORKTREE_ROOT\" --branch \"task/$ZED_CUSTOM_BRANCH\"",
+    "env": { "ZED_CUSTOM_BRANCH": "smoke" },
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "wt: list",
+    "command": "wt -C \"$ZED_WORKTREE_ROOT\" list",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "wt: check",
+    "command": "task-workspace check",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": true,
+    "reveal": "always"
+  }
+]

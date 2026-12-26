@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-values-06",
+ "kinds": [
+  "amount-formats",
+  "nan-infinity",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode",
+  "wrong-type"
+ ],
+ "note": "search: every argument set to each sampled ugly value, one request per value",
+ "origin": "synthetic",
+ "stdin": "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": 11, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": {\"x\": 1}, \"limit\": {\"x\": 1}}}}\n{\"jsonrpc\": \"2.0\", \"id\": 12, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": true, \"limit\": true}}}\n{\"jsonrpc\": \"2.0\", \"id\": 13, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": 0, \"limit\": 0}}}\n{\"jsonrpc\": \"2.0\", \"id\": 14, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": 1000000000000000000000000000000, \"limit\": 1000000000000000000000000000000}}}\n{\"jsonrpc\": \"2.0\", \"id\": 15, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": -1, \"limit\": -1}}}\n{\"jsonrpc\": \"2.0\", \"id\": 16, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": 1e+308, \"limit\": 1e+308}}}\n{\"jsonrpc\": \"2.0\", \"id\": 17, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": Infinity, \"limit\": Infinity}}}\n{\"jsonrpc\": \"2.0\", \"id\": 18, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": -Infinity, \"limit\": -Infinity}}}\n{\"jsonrpc\": \"2.0\", \"id\": 19, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": NaN, \"limit\": NaN}}}\n{\"jsonrpc\": \"2.0\", \"id\": 20, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"2022-07-01T12:00:00-05:00\", \"limit\": \"2022-07-01T12:00:00-05:00\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 21, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"2026-12-24T12:00:00Z\\n\", \"limit\": \"2026-12-24T12:00:00Z\\n\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 22, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"2026-12-24T12:00:00-12:00\", \"limit\": \"2026-12-24T12:00:00-12:00\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 23, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"1\\u2019500.00\", \"limit\": \"1\\u2019500.00\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 24, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"1.5e3\", \"limit\": \"1.5e3\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 25, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"1.500\", \"limit\": \"1.500\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 26, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"Jose\\u0301 Nun\\u0303ez\", \"limit\": \"Jose\\u0301 Nun\\u0303ez\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 27, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"Se\\u00f1or Pe\\u00f1a pidi\\u00f3 m\\u00e1s caf\\u00e9 \\u2615 en \\u00d1u\\u00f1oa: \\u00bfcu\\u00e1nto? \\u00a1ya!\", \"limit\": \"Se\\u00f1or Pe\\u00f1a pidi\\u00f3 m\\u00e1s caf\\u00e9 \\u2615 en \\u00d1u\\u00f1oa: \\u00bfcu\\u00e1nto? \\u00a1ya!\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 28, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"\\u00f1and\\u00fa \\ud83c\\udf89\\ud83d\\udc69\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66 \\ud83c\\uddf2\\ud83c\\uddfd \\u00bfs\\u00ed? \\u2014 \\u00abg\\u00fcero\\u00bb\", \"limit\": \"\\u00f1and\\u00fa \\ud83c\\udf89\\ud83d\\udc69\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66 \\ud83c\\uddf2\\ud83c\\uddfd \\u00bfs\\u00ed? \\u2014 \\u00abg\\u00fcero\\u00bb\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 29, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"con\\u0000name\", \"limit\": \"con\\u0000name\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 30, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"....//....//etc/passwd\", \"limit\": \"....//....//etc/passwd\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 31, \"method\": \"tools/call\", \"params\": {\"name\": \"search\", \"arguments\": {\"q\": \"../../../../etc/passwd\", \"limit\": \"../../../../etc/passwd\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 99, \"method\": \"tools/call\", \"params\": {\"name\": \"list_tasks\", \"arguments\": {\"limit\": 1}}}\n",
+ "surface": "orchestrator/mcp_server.py"
+}

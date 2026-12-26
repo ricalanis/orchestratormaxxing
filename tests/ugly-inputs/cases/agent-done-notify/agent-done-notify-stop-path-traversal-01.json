@@ -1,0 +1,23 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "fleet.env": "ORCHESTRATORMAXXING_NOTIFY_TARGET=\"telegram:0:0\"\n"
+ },
+ "id": "agent-done-notify-stop-path-traversal-01",
+ "kinds": [
+  "path-traversal"
+ ],
+ "origin": "synthetic",
+ "stdin": "{\"hook_event_name\": \"Stop\", \"cwd\": \"/srv/proyecto\", \"session_id\": \"s-1\", \"transcript_path\": \"../../../../etc/passwd\"}",
+ "surface": "bin/agent-done-notify"
+}

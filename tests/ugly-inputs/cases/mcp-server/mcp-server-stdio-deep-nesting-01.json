@@ -1,0 +1,25 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 10,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-deep-nesting-01",
+ "kinds": [
+  "deep-nesting"
+ ],
+ "origin": "synthetic",
+ "stdin": "expand:[\"{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 1, \\\"method\\\": \\\"initialize\\\", \\\"params\\\": {}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 5, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"list_tasks\\\", \\\"arguments\\\": \", [\"[\", 100000], [\"]\", 100000], \"}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 99, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"list_tasks\\\", \\\"arguments\\\": {\\\"limit\\\": 1}}}\\n\"]",
+ "surface": "orchestrator/mcp_server.py"
+}

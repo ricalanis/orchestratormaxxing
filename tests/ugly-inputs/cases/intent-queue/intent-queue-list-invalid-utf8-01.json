@@ -1,0 +1,30 @@
+{
+ "argv": [
+  "list",
+  "--status",
+  "all",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/intent-queue.jsonl": "base64:eyJpZCI6ICJpcS03M2Q5Yzc0YiIsICJ0cyI6ICIyMDI2LTEyLTI0VDEyOjAwOjAwWiIsICJraW5kIjogInVuc2NvcmVkLWxlYWRzIiwgInNvdXJjZSI6ICJoZXJtZXMtd2F0Y2giLCAibG9hZF9iZWFyaW5nIjogZmFsc2UsICJ1cmdlbmN5IjogMiwgImludGVudCI6ICJzY29yZSB0aGUgMyB1bnNjb3JlZCBsZWFkcyIsICJzdGF0dXMiOiAib3BlbiIsICJyb3VuZCI6IG51bGx9CnsiaWQiOiAiaXEtMTEyMjMzNDQiLCAidHMiOiAiMjAyNi0xMi0yNFQxMjowMDowMFoiLCAia2luZCI6ICJzdGFsZS1kZWFsIiwgInNvdXJjZSI6ICJoZXJtZXMtd2F0Y2giLCAibG9hZF9iZWFyaW5nIjogdHJ1ZSwgInVyZ2VuY3kiOiAzLCAiaW50ZW50IjogImZvbGxvdyB1cCBvbiB0aGUgc3RhbGUgZGVhgGwiLCAic3RhdHVzIjogImNsYWltZWQiLCAicm91bmQiOiBudWxsfQp7ImlkIjogImlxLTU1NjY3Nzg4IiwgInRzIjogIjIwMjYtMTEtMDFUMDk6MDA6MDBaIiwgImtpbmQiOiAibWFudWFsIiwgInNvdXJjZSI6ICJtYW51YWwiLCAibG9hZF9iZWFyaW5nIjogZmFsc2UsICJ1cmdlbmN5IjogMCwgImludGVudCI6ICJ0aWR5IHRoZSBmdW5uZWwgc25hcHNob3QiLCAic3RhdHVzIjogImRpc21pc3NlZCIsICJyb3VuZCI6ICIyMDI2LTExLTAyIn0K"
+ },
+ "id": "intent-queue-list-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/intent-queue"
+}

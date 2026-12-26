@@ -37,6 +37,7 @@ import os
 import re
 import secrets
 import sqlite3
+import socket
 import subprocess
 import sys
 import time
@@ -59,6 +60,7 @@ KANBAN_DB = Path(os.environ["HERMES_KANBAN_DB"]) if os.environ.get("HERMES_KANBA
 # the stdlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dashboard.db import dashboard_url as _dashboard_url  # noqa: E402
+from dashboard.outline import bridge as _proposal_bridge, proposals as _task_proposals
 
 # ONE address for the whole system — see `dashboard/db.py::dashboard_url`. The
 # module constant is what human-facing links carry; `tool_get_dashboard_url`
@@ -113,8 +115,11 @@ try:
     # the MCP server came up without the fireflies / nurture / events /
     # task-flag / comments / consulting-time schema or the P3 indexes. Both
     # processes now call the same runner, so they cannot drift again.
-    from dashboard.migrations import runner as _runner
-    _runner.run()  # idempotent: legacy ensures + versioned orch_migrations
+    # NOTE: runner.run() deliberately does NOT run at import any more. The
+    # dashboard's /api/mcp/manifest endpoint imports this module inside the
+    # live dashboard process just to read TOOLS; running the schema chain at
+    # import made that pure read mutate the DB (2026-12-16: one manifest call
+    # flipped 10 done cards to review). main() runs it before serving.
     _LOOP_OK = True
 except Exception as _e:  # pragma: no cover - the read/CRUD tools still work without it
     _LOOP_OK = False
@@ -138,6 +143,8 @@ PRIV_TOKEN_FILE = Path.home() / ".config" / "orchestratormaxxing" / "mcp-privile
 # Load-bearing tools an external agent must NEVER reach on the default scope
 # (PRD §8). Everything not listed here is default (orient/pull/report/declare).
 PRIVILEGED_TOOLS = {
+    "apply_task_proposal",
+    "dismiss_task_proposal",
     # Personal health/behavioral state. Default scope is "what any external
     # fleet agent gets" — so leaving these out would let any fleet agent read
     # the operator's cognitive-load state and WRITE stress scores and free-text
@@ -226,6 +233,16 @@ PRIVILEGED_TOOLS = {
     "update_project",       # plan structure (Tier 2)
     "create_cycle",         # plan structure (weekly twin of legacy create_sprint)
     "export_roadmap",       # writes roadmap.json (derived export, still a file write)
+    # Data-flow sweep 2026-12 — six tools whose own description says PRIVILEGED
+    # but which were never added here, so the default scope served them. The
+    # description is documentation; this set is the only thing dispatch reads.
+    # tests/dataflow-invariants I05 fails when the two disagree again.
+    "delete_deal",          # destructive — hard-delete a CRM deal
+    "delete_project",       # destructive — hard-delete a project
+    "refresh_ollama_usage",  # outbound provider call with the stored key
+    "refresh_claude_usage",  # reads local transcripts, rewrites the usage cache
+    "get_ollama_completion",  # spends provider quota on the caller's prompt
+    "set_session_meta",     # per-session automation flags (auto_compact/auto_abort)
 }
 
 
@@ -278,6 +295,11 @@ def _tool_scope(name: str) -> str:
 
 
 def _scope_allows(name: str) -> bool:
+    member = _task_proposals.REMOTE_MEMBER.get()
+    if member is not None:
+        return name in {"comment_task", "propose_task_status", "list_task_proposals"} or (
+            name == "list_tasks" and member == _task_proposals.TASKS_ONLY_MEMBER
+        )
     return ACTIVE_SCOPE == "privileged" or _tool_scope(name) == "default"
 
 # --- Tool definitions ---
@@ -285,7 +307,9 @@ def _scope_allows(name: str) -> bool:
 TOOLS = [
     {
         "name": "list_tasks",
-        "description": "List kanban tasks. Filter by assignee, status, project, or free-text q (title/body substring).",
+        "description": "List kanban task summaries by assignee, status, project, or text. "
+                       "Agent credentials default to non-archived tasks and search by title or ID. "
+                       "Continue with next_offset using the same filters.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -298,9 +322,13 @@ TOOLS = [
                     "description": "Filter by status (backlog, ready, in_progress, blocked, review, done)"
                 },
                 "project_id": {"type": "string", "description": "Filter by project id/slug."},
-                "q": {"type": "string", "description": "Substring match on title/body."}
+                "q": {"type": "string", "description": "Substring match on title/ID for agents or title/body for operators."},
+                "include_archived": {"type": "boolean", "description": "Include archived tasks (default for operators)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
             }
-        }
+        },
+        "annotations": {"readOnlyHint": True},
     },
     {
         "name": "get_task",
@@ -315,13 +343,24 @@ TOOLS = [
     },
     {
         "name": "create_task",
-        "description": "Create a new kanban task. Returns the task ID.",
+        "description": "Create a new kanban task; returns the task ID. Set record_only=true for work "
+                       "you execute yourself in this session; omit it for work you delegate to a "
+                       "worker.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "title": {"type": "string", "description": "Task title"},
                 "body": {"type": "string", "description": "Optional task body."},
                 "acceptance_criteria": {"type": "string", "description": "Observable acceptance criteria."},
+                "record_only": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "True = episodic record of work THIS session performs itself: the "
+                                   "card is born closed (stored status done) and the dispatcher "
+                                   "never claims it. Use for cron briefings and any "
+                                   "create-then-execute-yourself pattern. False (default) = normal "
+                                   "dispatchable card for a worker."
+                },
                 "assignee": {
                     "type": "string",
                     "description": "Who should do this: ricardo (human), default (Hermes), claude-code, opencode",
@@ -511,7 +550,10 @@ TOOLS = [
     },
     {
         "name": "report_result",
-        "description": "PUSH UP: report you FINISHED a task. Set passed=true only if you met the acceptance contract. Routes by the auto-accept-vs-escalate rule: a high-trust agent on an auto task auto-accepts; everything else escalates to the operator's review Inbox. Never claim passed unless you actually met the contract.",
+        "description": "PUSH UP: report you FINISHED a task. Set passed=true only if you actually "
+                       "met the acceptance contract. Routes by the auto-accept-vs-escalate rule: a "
+                       "high-trust agent on an auto task auto-accepts; everything else escalates to "
+                       "the operator's review Inbox.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -565,7 +607,8 @@ TOOLS = [
     },
     {
         "name": "list_epics",
-        "description": "RETIRED: epics were folded into projects (m03). Returns {error: epics_folded}. Use list_projects / get_project instead; tasks.epic_id is frozen audit.",
+        "description": "RETIRED, do not call (returns {error: epics_folded}). Use list_projects / "
+                       "get_project.",
         "inputSchema": {
             "type": "object",
             "properties": {"project_id": {"type": "string", "description": "Optional project id to scope to."}},
@@ -599,7 +642,9 @@ TOOLS = [
     # --- PRD Phase 4: privileged orchestration (operator scope only) ---
     {
         "name": "dispatch_to_agent",
-        "description": "RETIRED: it wrote tasks.assignee and spawned nothing. Returns {error: retired}. Dispatch is human-initiated from the dashboard; agents pull work with claim_task/claim_next and report via report_progress/report_result.",
+        "description": "RETIRED, do not call (returns {error: retired}). Dispatch is human-initiated "
+                       "from the dashboard; agents pull work with claim_task/claim_next and report "
+                       "via report_progress/report_result.",
         "inputSchema": {
             "type": "object",
             "properties": {"task_id": {"type": "string"}, "agent": {"type": "string"}},
@@ -608,7 +653,8 @@ TOOLS = [
     },
     {
         "name": "set_pool",
-        "description": "PRIVILEGED: put a task into (pool=true) or pull it from (false) the OPEN pool. Operator scope only.",
+        "description": "PRIVILEGED: put a task into (pool=true) or pull it from (false) the OPEN "
+                       "pool.",
         "inputSchema": {
             "type": "object",
             "properties": {"task_id": {"type": "string"}, "pool": {"type": "boolean", "default": True}},
@@ -617,7 +663,8 @@ TOOLS = [
     },
     {
         "name": "set_autonomy",
-        "description": "PRIVILEGED: set a task's autonomy: 'auto' (auto-accept eligible) | 'dispatch' (always review). Operator scope only.",
+        "description": "PRIVILEGED: set a task's autonomy: 'auto' (auto-accept eligible) | "
+                       "'dispatch' (always review).",
         "inputSchema": {
             "type": "object",
             "properties": {"task_id": {"type": "string"}, "autonomy": {"type": "string", "enum": ["auto", "dispatch"]}},
@@ -635,7 +682,8 @@ TOOLS = [
     },
     {
         "name": "change_trust_grade",
-        "description": "PRIVILEGED: override an agent's trust grade (new|low|medium|high). The trust dial is operator-only — an agent can never raise its own. Operator scope only.",
+        "description": "PRIVILEGED: override an agent's trust grade (new|low|medium|high). The trust "
+                       "dial is operator-only — an agent can never raise its own.",
         "inputSchema": {
             "type": "object",
             "properties": {"agent": {"type": "string"}, "grade": {"type": "string", "enum": ["new", "low", "medium", "high"]}},
@@ -644,7 +692,7 @@ TOOLS = [
     },
     {
         "name": "start_sprint",
-        "description": "PRIVILEGED: activate a sprint/cycle. Operator scope only.",
+        "description": "PRIVILEGED: activate a sprint/cycle.",
         "inputSchema": {
             "type": "object",
             "properties": {"sprint_id": {"type": "string"}},
@@ -653,7 +701,9 @@ TOOLS = [
     },
     {
         "name": "assign_task_sprint",
-        "description": "PRIVILEGED: commit a task to a cycle (writes the append-only commit-ledger; omit sprint_id to pull it — the ledger row is stamped 'dropped', never deleted). Operator scope only.",
+        "description": "PRIVILEGED: commit a task to a cycle (writes the append-only commit-ledger; "
+                       "omit sprint_id to pull it — the ledger row is stamped 'dropped', never "
+                       "deleted).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -665,7 +715,10 @@ TOOLS = [
     },
     {
         "name": "close_sprint",
-        "description": "PRIVILEGED: close a sprint/cycle — stamps each committed task's outcome (delivered | carried | dropped) in the commit-ledger; unfinished tasks move to the next sprint or the icebox (carry-overs re-compete at standup, they never auto-roll). Operator scope only.",
+        "description": "PRIVILEGED: close a sprint/cycle — stamps each committed task's outcome "
+                       "(delivered | carried | dropped) in the commit-ledger; unfinished tasks move "
+                       "to the next sprint or the icebox (carry-overs re-compete at standup, they "
+                       "never auto-roll).",
         "inputSchema": {
             "type": "object",
             "properties": {"sprint_id": {"type": "string"}, "next_sprint_id": {"type": "string"}},
@@ -674,12 +727,16 @@ TOOLS = [
     },
     {
         "name": "finish_sprint",
-        "description": "PRIVILEGED: the 🏁 Finish-Sprint roll-forward on the ACTIVE cycle — archives accepted (done+reviewed) and rejected work, carries the unfinished pile (pending + done-unreviewed + review) into the next cycle, closes the active one, activates next, and guarantees a +2 planning slot. Distinct from the auto roll_cycle sweeper (which empties to the icebox). No args — acts on the active sprint. Operator scope only.",
+        "description": "PRIVILEGED: the Finish-Sprint roll-forward on the ACTIVE cycle — archives "
+                       "accepted (done+reviewed) and rejected work, carries the unfinished pile "
+                       "(pending, done-unreviewed, review) into the next cycle, closes the active "
+                       "one, activates the next and guarantees a +2 planning slot. Distinct from the "
+                       "auto roll_cycle sweeper (which empties to the icebox). No args.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "create_project",
-        "description": "PRIVILEGED: create a project. Operator scope only.",
+        "description": "PRIVILEGED: create a project.",
         "inputSchema": {
             "type": "object",
             "properties": {"name": {"type": "string"}, "slug": {"type": "string"}, "description": {"type": "string"}},
@@ -688,7 +745,8 @@ TOOLS = [
     },
     {
         "name": "create_epic",
-        "description": "RETIRED: epics were folded into projects (m03). Returns {error: epics_folded}. Create a project (create_project) or a task under one instead.",
+        "description": "RETIRED, do not call (returns {error: epics_folded}). Use create_project, or "
+                       "create a task under a project.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -702,7 +760,8 @@ TOOLS = [
     },
     {
         "name": "assign_task_epic",
-        "description": "RETIRED: epics were folded into projects (m03). Returns {error: epics_folded}. Re-home a task with update_task/assign_task_project; tasks.epic_id is frozen audit.",
+        "description": "RETIRED, do not call (returns {error: epics_folded}). Re-home a task with "
+                       "update_task or assign_task_project.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -714,7 +773,10 @@ TOOLS = [
     },
     {
         "name": "edit_roadmap",
-        "description": "RETIRED: initiatives were folded into projects (m03). Returns {error: initiatives_folded}. The roadmap fields (tier, quarter, health, confidence, why, success_check) live on the PROJECT now — use update_project; list_initiatives/get_initiative stay readable as archive.",
+        "description": "RETIRED, do not call (returns {error: initiatives_folded}). The roadmap "
+                       "fields (tier, quarter, health, confidence, why, success_check) live on the "
+                       "project: use update_project. list_initiatives/get_initiative stay readable "
+                       "as archive.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -738,7 +800,9 @@ TOOLS = [
     # --- Parallel orchestration (role / spec / ledger — default scope) ---
     {
         "name": "get_spec_slice",
-        "description": "ORIENT: pull ONLY your role's slice of a feature's shared spec (the `## @all` shared section + your `## @<role>` section). Call this at the start of a task instead of asking for the whole spec — keeps your context lean and aligned with the operator's source of truth.",
+        "description": "ORIENT: pull only your role's slice of a feature's shared spec (the `## "
+                       "@all` section plus your `## @<role>` section). Call it at the start of a "
+                       "task instead of reading the whole spec.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -780,7 +844,8 @@ TOOLS = [
     },
     {
         "name": "delete_task",
-        "description": "PRIVILEGED: hard-delete a mistake/duplicate/test task. REFUSES accepted work (done+reviewed is history); the event spine keeps a task_deleted tombstone. Operator scope only.",
+        "description": "PRIVILEGED: hard-delete a mistake/duplicate/test task. REFUSES accepted work "
+                       "(done+reviewed is history); the event spine keeps a task_deleted tombstone.",
         "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}},
                         "required": ["task_id"]},
     },
@@ -794,13 +859,15 @@ TOOLS = [
     },
     {
         "name": "delete_deal",
-        "description": "PRIVILEGED: hard-delete a mistake/duplicate/test deal. REFUSES won deals (closed revenue is history) and deals with sub-deals; cleans sidecar rows. Operator scope only.",
+        "description": "PRIVILEGED: hard-delete a mistake/duplicate/test deal. REFUSES won deals "
+                       "(closed revenue is history) and deals with sub-deals; cleans sidecar rows.",
         "inputSchema": {"type": "object", "properties": {"deal_id": {"type": "string"}},
                         "required": ["deal_id"]},
     },
     {
         "name": "delete_project",
-        "description": "PRIVILEGED: hard-delete an EMPTY project. REFUSES if it still owns tasks (re-home them first) and refuses proj_inbox. Operator scope only.",
+        "description": "PRIVILEGED: hard-delete an EMPTY project. REFUSES if it still owns tasks "
+                       "(re-home them first) and refuses proj_inbox.",
         "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string"}},
                         "required": ["project_id"]},
     },
@@ -826,7 +893,8 @@ TOOLS = [
     },
     {
         "name": "rebuild_graph",
-        "description": "PRIVILEGED: re-ingest the join-index from all six stores (after schema changes / bulk imports). Operator scope only.",
+        "description": "PRIVILEGED: re-ingest the join-index from all six stores (after schema "
+                       "changes / bulk imports).",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -836,13 +904,15 @@ TOOLS = [
     },
     {
         "name": "archive_project",
-        "description": "PRIVILEGED: retire a project (stamps archived_at; open-task count surfaced, not blocked). Operator scope only.",
+        "description": "PRIVILEGED: retire a project (stamps archived_at; open-task count surfaced, "
+                       "not blocked).",
         "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string"}},
                         "required": ["project_id"]},
     },
     {
         "name": "register_agent",
-        "description": "PRIVILEGED: onboard a fleet agent into the registry (idempotent on name; trust stays EARNED — registration grants no grade). Operator scope only.",
+        "description": "PRIVILEGED: onboard a fleet agent into the registry (idempotent on name; "
+                       "trust stays EARNED — registration grants no grade).",
         "inputSchema": {
             "type": "object",
             "properties": {"name": {"type": "string"}, "kind": {"type": "string"},
@@ -877,7 +947,9 @@ TOOLS = [
     },
     {
         "name": "add_deal_event",
-        "description": "PRIVILEGED: log a free-form commercial interaction on a deal (kind: call|meeting|email|note|…, plus a note). The deal history between stage changes. Operator/Hermes scope only.",
+        "description": "PRIVILEGED: log a free-form commercial interaction on a deal (kind: "
+                       "call|meeting|email|note|…, plus a note). The deal history between stage "
+                       "changes.",
         "inputSchema": {
             "type": "object",
             "properties": {"deal_id": {"type": "string"}, "kind": {"type": "string"},
@@ -887,7 +959,7 @@ TOOLS = [
     },
     {
         "name": "update_epic",
-        "description": "RETIRED: epics were folded into projects (m03). Returns {error: epics_folded}. Edit the project (update_project) instead.",
+        "description": "RETIRED, do not call (returns {error: epics_folded}). Use update_project.",
         "inputSchema": {
             "type": "object",
             "properties": {"epic_id": {"type": "string"}, "title": {"type": "string"},
@@ -898,7 +970,10 @@ TOOLS = [
     },
     {
         "name": "update_task",
-        "description": "PRIVILEGED: edit the card itself — title, body, priority, due_date, project_id (status still moves via update_task_status). Setting project_id re-homes the task (triage) — FK-validated. Changes land as an audited task_updated event. Operator scope only.",
+        "description": "PRIVILEGED: edit the card itself — title, body, priority, due_date, "
+                       "project_id (status still moves via update_task_status). Setting project_id "
+                       "re-homes the task (triage) — FK-validated. Changes land as an audited "
+                       "task_updated event.",
         "inputSchema": {
             "type": "object",
             "properties": {"task_id": {"type": "string"}, "title": {"type": "string"},
@@ -926,7 +1001,9 @@ TOOLS = [
     },
     {
         "name": "bulk_accept",
-        "description": "PRIVILEGED: accept MANY finished tasks in one sanctioned call — each routes through accept_task, so every accept stamps done+reviewed AND the human-gate verification row (the raw-SQL bulk path that bypassed the ratchet is exactly what this replaces). Operator/Hermes scope only.",
+        "description": "PRIVILEGED: accept MANY finished tasks in one call — each routes through "
+                       "accept_task, so every accept stamps done+reviewed and the human-gate "
+                       "verification row. Use this, never raw SQL.",
         "inputSchema": {
             "type": "object",
             "properties": {"task_ids": {"type": "array", "items": {"type": "string"}}},
@@ -935,7 +1012,8 @@ TOOLS = [
     },
     {
         "name": "reconcile_sprint_ledger",
-        "description": "PRIVILEGED: repair sprint ledger drift — insert missing task_sprints rows for forward orphans. Idempotent. Operator scope only.",
+        "description": "PRIVILEGED: repair sprint ledger drift — insert missing task_sprints rows "
+                       "for forward orphans. Idempotent.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -944,7 +1022,9 @@ TOOLS = [
     # --- Verb-audit Tier 1: the critical read/create gaps ---
     {
         "name": "create_initiative",
-        "description": "RETIRED: initiatives were folded into projects (m03). Returns {error: initiatives_folded}. Originate a quarterly bet with create_project, then update_project(quarter=YYYY-Q[1-4], tier=commit|bet|explore).",
+        "description": "RETIRED, do not call (returns {error: initiatives_folded}). Use "
+                       "create_project, then update_project(quarter=YYYY-Q[1-4], "
+                       "tier=commit|bet|explore).",
         "inputSchema": {
             "type": "object",
             "properties": {"title": {"type": "string"}, "project_id": {"type": "string"},
@@ -1006,7 +1086,7 @@ TOOLS = [
     },
     {
         "name": "create_account",
-        "description": "PRIVILEGED: create a CRM account (idempotent on name). Operator/Hermes scope only.",
+        "description": "PRIVILEGED: create a CRM account (idempotent on name).",
         "inputSchema": {
             "type": "object",
             "properties": {"name": {"type": "string"}, "domain": {"type": "string"}, "notes": {"type": "string"}},
@@ -1015,7 +1095,9 @@ TOOLS = [
     },
     {
         "name": "create_contact",
-        "description": "PRIVILEGED: create a CRM contact under an account, with reachability (phone/whatsapp/linkedin_url) and signal provenance (source ∈ linkedin|whatsapp|referral|event|website|other + source_notes). Operator/Hermes scope only.",
+        "description": "PRIVILEGED: create a CRM contact under an account, with reachability "
+                       "(phone/whatsapp/linkedin_url) and signal provenance (source ∈ "
+                       "linkedin|whatsapp|referral|event|website|other + source_notes).",
         "inputSchema": {
             "type": "object",
             "properties": {"account_id": {"type": "string"}, "name": {"type": "string"},
@@ -1029,7 +1111,10 @@ TOOLS = [
     },
     {
         "name": "create_deal",
-        "description": "PRIVILEGED: create a deal (customer signal). Link initiative_id to close the strategy join at birth; source records where the signal entered. Stage ∈ lead|engaged|qualified|demo|proposal|stalled|won|lost (stalled = icebox; won = terminal commercial success, and stays won). 'delivered' is RETIRED as a stage — delivery is projects.status, so it is refused server-side. Operator/Hermes scope only.",
+        "description": "PRIVILEGED: create a deal (customer signal). Link initiative_id to close the "
+                       "strategy join at birth; source records where the signal entered. stalled = "
+                       "icebox; won is terminal and stays won. 'delivered' is retired as a stage "
+                       "(delivery is projects.status) and is refused server-side.",
         "inputSchema": {
             "type": "object",
             "properties": {"account_id": {"type": "string"}, "title": {"type": "string"},
@@ -1043,7 +1128,11 @@ TOOLS = [
     },
     {
         "name": "update_deal",
-        "description": "PRIVILEGED: move a deal's stage (first lost entry stamps closed_at; reopening clears it), set value/notes, or link/clear its initiative. Every change is a deal_event. Two stages are NOT reachable from here and are refused server-side: 'delivered' is retired (delivery is projects.status), and 'won' is a human conversion — propose it and let the operator tap Entregar in the dashboard. Operator/Hermes scope only.",
+        "description": "PRIVILEGED: move a deal's stage (first lost entry stamps closed_at; "
+                       "reopening clears it), set value/notes, or link/clear its initiative. Every "
+                       "change is a deal_event. Refused server-side: 'delivered' (retired — delivery "
+                       "is projects.status) and 'won' (a human conversion — propose it and let the "
+                       "operator tap Entregar in the dashboard).",
         "inputSchema": {
             "type": "object",
             "properties": {"deal_id": {"type": "string"},
@@ -1056,7 +1145,10 @@ TOOLS = [
     },
     {
         "name": "update_contact",
-        "description": "PRIVILEGED: update a CRM contact's fields (name, email, role, phone, whatsapp, linkedin_url, source, source_notes, notes) or reassign to a different account (account_id, FK-validated). PATCH semantics — only supplied fields are written. Operator/Hermes scope only.",
+        "description": "PRIVILEGED: update a CRM contact's fields (name, email, role, phone, "
+                       "whatsapp, linkedin_url, source, source_notes, notes) or reassign to a "
+                       "different account (account_id, FK-validated). PATCH semantics — only "
+                       "supplied fields are written.",
         "inputSchema": {
             "type": "object",
             "properties": {"contact_id": {"type": "string"},
@@ -1088,7 +1180,9 @@ TOOLS = [
     # --- Memory upgrade (Phase 2/3): contradiction gate, evolution, decay, metabolism ---
     {
         "name": "contradiction_check",
-        "description": "ORIENT: keyword contradiction gate (MemClaw) — does new_fact negate/supersede any of existing_facts? Returns {contradicts, which, reason}. Deterministic (no LLM). Run BEFORE superseding a memory to avoid silently dropping a real contradictory write.",
+        "description": "ORIENT: keyword contradiction gate — does new_fact negate or supersede any "
+                       "of existing_facts? Returns {contradicts, which, reason}. Deterministic (no "
+                       "LLM). Run it before superseding a memory.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1113,12 +1207,15 @@ TOOLS = [
     },
     {
         "name": "get_metabolism_stats",
-        "description": "ORIENT: memory metabolism metrics (arXiv:2604.12034) — last-24h inputs_processed / facts_distilled / memories_evicted / decay_triggered plus total_active / total_archived. The digestive-system view of the graph's health.",
+        "description": "ORIENT: memory metabolism metrics — last-24h inputs_processed / "
+                       "facts_distilled / memories_evicted / decay_triggered plus total_active / "
+                       "total_archived.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "evolve_node",
-        "description": "PRIVILEGED: merge properties into a graph node (A-MEM memory evolution) and re-stamp last_verified. Operator scope only.",
+        "description": "PRIVILEGED: merge properties into a graph node (A-MEM memory evolution) and "
+                       "re-stamp last_verified.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1130,7 +1227,8 @@ TOOLS = [
     },
     {
         "name": "archive_stale",
-        "description": "PRIVILEGED: decay activation — archive every node past its type-specific TTL (status=archived; kept in DB, never deleted). Returns the count archived. Operator scope only.",
+        "description": "PRIVILEGED: decay activation — archive every node past its type-specific TTL "
+                       "(status=archived; kept in DB, never deleted). Returns the count archived.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     # --- Phase 4: runnable acceptance (the VALIDATE step) ---
@@ -1149,7 +1247,9 @@ TOOLS = [
     },
     {
         "name": "set_contract",
-        "description": "PRIVILEGED: author a task's runnable acceptance contract (a shell command whose exit code IS pass/fail). The operator writes the contract BEFORE the work is graded (Tier-0 spec gate) — a worker never writes its own. Operator scope only.",
+        "description": "PRIVILEGED: author a task's runnable acceptance contract (a shell command "
+                       "whose exit code is pass/fail). The operator writes it before the work is "
+                       "graded; a worker never writes its own.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1193,7 +1293,9 @@ TOOLS = [
     },
     {
         "name": "wrap_day",
-        "description": "PRIVILEGED: the 19:00 wrap-up write — stamps a carried_over event on every unfinished task in the day's plan (idempotent) and returns the digest (done/carried/review/blocked) to deliver. Operator scope only.",
+        "description": "PRIVILEGED: the 19:00 wrap-up write — stamps a carried_over event on every "
+                       "unfinished task in the day's plan (idempotent) and returns the digest "
+                       "(done/carried/review/blocked) to deliver.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1203,7 +1305,9 @@ TOOLS = [
     },
     {
         "name": "plan_day",
-        "description": "PRIVILEGED: commit the day's plan (the morning-standup confirm). Sets planned_for + plan_order for the given tasks; tasks previously planned that day but absent are unplanned. Operator scope only.",
+        "description": "PRIVILEGED: commit the day's plan (the morning-standup confirm). Sets "
+                       "planned_for + plan_order for the given tasks; tasks previously planned that "
+                       "day but absent are unplanned.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1216,7 +1320,8 @@ TOOLS = [
     },
     {
         "name": "plan_task",
-        "description": "PRIVILEGED: plan/unplan ONE task — set planned_for (YYYY-MM-DD), plan_order, or due_date; clear=true unplans. Operator scope only.",
+        "description": "PRIVILEGED: plan/unplan ONE task — set planned_for (YYYY-MM-DD), plan_order, "
+                       "or due_date; clear=true unplans.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1998,7 +2103,10 @@ TOOLS = [
     },
     {
         "name": "review_accept",
-        "description": "DEFAULT SCOPE: accept a task that has passed automated review. Only works on tasks in 'review' status that have a result_reported event with passed=true. This lets the auto-review sweep close the loop without operator intervention. Routes through the same accept_task endpoint (stamps done+reviewed). NOT privileged — any agent can call it, but only on tasks already in review with a passing result.",
+        "description": "Accept a task that passed automated review. Works only on a task in 'review' "
+                       "status with a result_reported event with passed=true; any agent may call it "
+                       "(not privileged), so the auto-review sweep can close the loop without the "
+                       "operator. Stamps done+reviewed through accept_task.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2201,7 +2309,7 @@ TOOLS = [
     },
     {
         "name": "refresh_ollama_usage",
-        "description": "Re-scrape ollama.com/settings on demand and return fresh usage (drives the browse daemon). PRIVILEGED — operator action.",
+        "description": "Read Ollama Cloud account quota and 24-hour usage on demand through the dashboard API. Honors the account cache and provider retry limits. PRIVILEGED — operator action.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -2656,7 +2764,13 @@ TOOLS = [
     },
     {
         "name": "save_reflection_morning",
-        "description": "Save TODAY's morning reflection when the operator answers the 7:15 Telegram prompt (source is recorded as telegram): 1-3 things he wants to ACHIEVE today, PLUS the cognitive-load check-in that same prompt asks for. ONE call saves both — do not call save_cogload_label for a reply to this prompt. Today-only and create-guarded: if a morning entry already exists it is returned untouched unless overwrite=true, but the check-in is saved either way (it has its own guard). A reply with only intentions, or only numbers, is fine.",
+        "description": "Save TODAY's morning reflection when the operator answers the 7:15 Telegram "
+                       "prompt (source recorded as telegram): 1-3 things he wants to achieve today, "
+                       "plus the cognitive-load check-in (carga) in the same call — do not call "
+                       "save_cogload_label for a reply to this prompt. A reply with only intentions, "
+                       "or only numbers, is fine. Today-only and create-guarded: an existing morning "
+                       "entry is returned untouched unless overwrite=true; the check-in is saved "
+                       "either way (it has its own guard).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2664,7 +2778,11 @@ TOOLS = [
                                "description": "1-3 things the operator wants to achieve today (concrete outcomes, not qualities)."},
                 "carga": {
                     "type": "object",
-                    "description": "The morning check-in, ONLY if he explicitly gave the numbers ('2 3' = ansiedad, estres). NEVER infer them from his prose, his tone or his intentions — an inferred number is a fabricated measurement. If they are absent, omit this and do NOT ask a follow-up: a missing check-in is completely acceptable, and nagging adds to the load being measured.",
+                    "description": "The morning check-in, ONLY if he explicitly gave the numbers ('2 "
+                                   "3' = ansiedad, estres). NEVER infer them from his prose, tone or "
+                                   "intentions: an inferred number is a fabricated measurement. If "
+                                   "they are absent, omit this and do NOT ask a follow-up; a missing "
+                                   "check-in is acceptable.",
                     "properties": {
                         "anx": {"type": "integer", "minimum": 1, "maximum": 5,
                                 "description": "Ansiedad AHORA 1-5 (5=mucha) — the first number."},
@@ -2680,20 +2798,14 @@ TOOLS = [
     {
         "name": "save_cogload_label",
         "description": (
-            "CORRECTION PATH ONLY. The check-in normally rides the reflection he is "
-            "already answering: use save_reflection_morning (ansiedad AHORA + estres "
-            "AHORA) or save_reflection_evening (ansiedad ahora, ansiedad de todo el dia, "
-            "estres ahora, efectividad) — one input, one call. Use THIS tool only when "
-            "numbers arrive detached from either prompt. Momentary anxiety and recalled "
-            "whole-day anxiety are DIFFERENT measurements; never copy one into the "
-            "other. Call it ONLY when he explicitly gives numbers 1-5. NEVER infer these "
-            "from his prose, his tone, or the content of his wins/misses — an inferred "
-            "number is a fabricated measurement and silently corrupts the calibration "
-            "this exists for. If the numbers are absent, do NOT ask a follow-up and do "
-            "NOT mention it: a missing label is completely acceptable, and nagging about "
-            "stress adds to the load being measured. Confirm back with the numbers only, "
-            "no commentary about what they mean or any pattern across days. One reading "
-            "per moment per day; a repeat returns status 'exists' and changes nothing."
+            "CORRECTION PATH ONLY: the check-in normally rides save_reflection_morning or "
+            "save_reflection_evening in the same call. Use this tool only when numbers arrive "
+            "detached from either prompt. Call it ONLY when he explicitly gives numbers 1-5; NEVER "
+            "infer them from his prose or tone (an inferred number is a fabricated measurement). If "
+            "numbers are absent, do not ask and do not mention it. Momentary anxiety and recalled "
+            "whole-day anxiety are different measurements; never copy one into the other. Confirm "
+            "back with the numbers only, no commentary. One reading per moment per day; a repeat "
+            "returns status 'exists' and changes nothing."
         ),
         "inputSchema": {
             "type": "object",
@@ -2715,22 +2827,35 @@ TOOLS = [
     {
         "name": "get_cogload_status",
         "description": (
-            "Instrument health for the cognitive-load collector: is it capturing, are "
-            "its subsystems alive, how many days carry a label. Returns NO behavioural "
-            "metrics for today by design — showing the operator his own numbers before he "
-            "answers PARTE 4 would anchor the answer and contaminate the measurement."
+            "Instrument health for the cognitive-load collector: is it capturing, are its subsystems "
+            "alive, how many days carry a label. Returns no behavioural metrics for today, by "
+            "design: showing the operator his own numbers before the check-in would anchor his "
+            "answer."
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "save_reflection_evening",
-        "description": "Save TODAY's Reflection–Action Loop when the operator answers the 18:45 Telegram prompt (source is recorded as telegram). Harvard 3-part format: wins = what went well and WHY it worked (1-3); misses = what didn't go as planned, what happened, why (0-2); adjustments = what he'll do differently tomorrow, as concrete next steps (0-2); PLUS the PARTE 4 check-in in the same call. A partial reply is fine — save what he gave, never invent the rest. ONE call saves both — do not call save_cogload_label for a reply to this prompt. Today-only and create-guarded: an existing evening entry is returned untouched unless overwrite=true, but the check-in is saved either way (it has its own guard).",
+        "description": "Save TODAY's evening reflection when the operator answers the 18:45 Telegram "
+                       "prompt (source recorded as telegram): wins = what went well and why (1-3); "
+                       "misses = what didn't go as planned and why (0-2); adjustments = concrete "
+                       "next steps for tomorrow (0-2); plus the PARTE 4 check-in (carga) in the same "
+                       "call — do not call save_cogload_label for a reply to this prompt. A partial "
+                       "reply is fine: save what he gave, never invent the rest. Today-only and "
+                       "create-guarded: an existing evening entry is returned untouched unless "
+                       "overwrite=true; the check-in is saved either way (it has its own guard).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "carga": {
                     "type": "object",
-                    "description": "PARTE 4, ONLY if he explicitly gave the numbers, in the order the prompt asks ('2 3 4 3' = ansiedad ahora, ansiedad del dia, estres ahora, efectividad). Momentary anxiety and recalled whole-day anxiety are DIFFERENT measurements; never copy one into the other. NEVER infer any of them from his prose, his tone, or the content of his wins/misses — an inferred number is a fabricated measurement and silently corrupts the calibration this exists for. If they are absent, omit this and do NOT ask a follow-up.",
+                    "description": "PARTE 4, ONLY if he explicitly gave the numbers, in the order "
+                                   "the prompt asks ('2 3 4 3' = ansiedad ahora, ansiedad del dia, "
+                                   "estres ahora, efectividad). Momentary anxiety and recalled "
+                                   "whole-day anxiety are different measurements; never copy one "
+                                   "into the other. NEVER infer any of them from his prose, tone or "
+                                   "wins/misses: an inferred number is a fabricated measurement. If "
+                                   "they are absent, omit this and do NOT ask a follow-up.",
                     "properties": {
                         "anx": {"type": "integer", "minimum": 1, "maximum": 5,
                                 "description": "Ansiedad AHORA 1-5 — first number."},
@@ -2774,16 +2899,14 @@ TOOLS = [
     {
         "name": "get_journey_pulse",
         "description": (
-            "¿Dónde está <cliente>? The WHOLE client cycle for one reference — an "
-            "account, a deal or a project, given as an id, a slug or a name. Returns "
-            "the open TASKS grouped by journey stage (contacto → formalización → "
-            "ejecución → entrega → facturación → cobranza), what is planned for today, "
-            "the deals with a deterministic `stopper` each (sin entregar / propuesta "
-            "sin respuesta / factura sin pago / sin siguiente toque), the delivering "
-            "project with its progress, the last human touches and the attachment "
-            "counts — plus `text`, a compact Spanish block meant to be relayed "
-            "verbatim. Read-only. An ambiguous reference is REFUSED with candidates "
-            "(it never guesses which client you meant): re-ask with an exact name or id."
+            "¿Dónde está <cliente>? The whole client cycle for one reference — an account, a deal or "
+            "a project, given as an id, a slug or a name. Returns open tasks grouped by journey "
+            "stage (contacto → formalización → ejecución → entrega → facturación → cobranza), "
+            "today's plan, each deal with a deterministic `stopper` (sin entregar / propuesta sin "
+            "respuesta / factura sin pago / sin siguiente toque), the delivering project with its "
+            "progress, the last human touches, attachment counts, and `text`, a compact Spanish "
+            "block to relay verbatim. Read-only. An ambiguous reference is refused with candidates, "
+            "never guessed: re-ask with an exact name or id."
         ),
         "inputSchema": {
             "type": "object",
@@ -2816,12 +2939,11 @@ TOOLS = [
     {
         "name": "propose_deliver",
         "description": (
-            "PROPOSE delivering a won deal — read-only, and deliberately so. Returns "
-            "the proposal text plus a deep link to the web modal where the operator "
-            "confirms in two taps; it writes NOTHING (creating the project, linking "
-            "it and stamping the delivery is a human-only gesture on the panel). "
-            "Typed refusals: not_won, already_delivered, ambiguous (with candidates), "
-            "not_found. Use it when a chat says 'ya entregamos X' — you propose, he taps."
+            "PROPOSE delivering a won deal — read-only: returns the proposal text and a deep link to "
+            "the web modal where the operator confirms; it writes nothing (creating the project, "
+            "linking it and stamping the delivery is a human gesture on the panel). Typed refusals: "
+            "not_won, already_delivered, ambiguous (with candidates), not_found. Use it when a chat "
+            "says 'ya entregamos X'."
         ),
         "inputSchema": {
             "type": "object",
@@ -2861,33 +2983,50 @@ def run_hermes_cli(args: list[str]) -> tuple[int, str, str]:
 # --- Tool implementations ---
 
 def tool_list_tasks(args: dict) -> str:
-    conn = get_conn()
-    try:
-        query = "SELECT id, title, assignee, status, priority, project_id, sprint_id, created_at, completed_at FROM tasks"
-        conditions = []
-        params = []
-        if args.get("assignee"):
-            conditions.append("assignee = ?")
-            params.append(args["assignee"])
-        if args.get("status"):
-            conditions.append("status = ?")
-            params.append(args["status"])
-        # Verb-audit complement: search/scope filters — agents stop paging the
-        # whole board to find one card.
-        if args.get("project_id"):
-            pid = _db.resolve_project(args["project_id"]) if _LOOP_OK else args["project_id"]
-            conditions.append("project_id = ?")
-            params.append(pid or args["project_id"])
-        if args.get("q"):
+    member = _task_proposals.REMOTE_MEMBER.get()
+    limit = args.get("limit", 50)
+    offset = args.get("offset", 0)
+    include_archived = args.get("include_archived", member is None)
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("limit must be an integer from 1 to 100")
+    if type(offset) is not int or not 0 <= offset <= 2**63 - 1:
+        raise ValueError("offset must be a nonnegative SQLite integer")
+    if type(include_archived) is not bool:
+        raise ValueError("include_archived must be a boolean")
+
+    conditions = [] if include_archived else ["archived_at IS NULL", "status != 'archived'"]
+    params = []
+    if args.get("assignee"):
+        conditions.append("assignee = ?")
+        params.append(args["assignee"])
+    if args.get("status"):
+        conditions.append("status = ?")
+        params.append(args["status"])
+    if args.get("project_id"):
+        pid = _db.resolve_project(args["project_id"]) if _LOOP_OK else args["project_id"]
+        conditions.append("project_id = ?")
+        params.append(pid or args["project_id"])
+    if args.get("q"):
+        if member:
+            conditions.append("(instr(lower(title), ?) > 0 OR instr(lower(id), ?) > 0)")
+            params.extend([args["q"].strip().casefold()] * 2)
+        else:
             conditions.append("(title LIKE ? OR body LIKE ?)")
             params += [f"%{args['q']}%", f"%{args['q']}%"]
-        if conditions:
-            query += " WHERE " + " AND ".join(conditions)
-        query += " ORDER BY created_at DESC LIMIT 50"
-
-        rows = conn.execute(query, params).fetchall()
+    source = " FROM tasks" + (" WHERE " + " AND ".join(conditions) if conditions else "")
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN")
+        total = conn.execute("SELECT COUNT(*)" + source, params).fetchone()[0]
+        rows = conn.execute(
+            "SELECT id, title, assignee, status, priority, project_id, sprint_id, created_at, completed_at"
+            + source + " ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
         tasks = [dict(r) for r in rows]
-        return json.dumps({"count": len(tasks), "tasks": tasks}, indent=2)
+        end = offset + len(tasks)
+        return json.dumps({"count": len(tasks), "total": total,
+                           "next_offset": end if end < total else None, "tasks": tasks}, indent=2)
     finally:
         conn.close()
 
@@ -2954,6 +3093,47 @@ def _provenance_thread_id(conn) -> "int | None":
     return int(row["thread_id"]) if row else None
 
 
+# What a record_only card's closing run stores. The card is memory of work THIS
+# session did, so the only honest result is that statement — and the CLI's
+# completion gate refuses an empty result from a non-review status
+# (kanban_db._gate_empty_completion), so it cannot be left blank.
+_RECORD_ONLY_RESULT = ("record_only: work performed by the creating session "
+                       "(episodic record; no dispatcher run).")
+
+
+def _close_record_only_card(task_id: str) -> dict:
+    """Close a freshly-created record_only card through the kanban lifecycle.
+
+    The card was created `blocked` (see tool_create_task), so the dispatcher can
+    never have claimed it in between. Returns the fields to merge into the
+    create_task result, and reports the status READ BACK FROM THE TASKS ROW —
+    never the CLI's stdout — because the stored state is what the dispatcher
+    filters on. A failed close leaves the card blocked (parked and visible), not
+    ready, so this can only fail safe.
+    """
+    code, _stdout, stderr = run_hermes_cli(
+        ["complete", task_id, "--result", _RECORD_ONLY_RESULT])
+    if code != 0:
+        return {"record_only_closed": False,
+                "record_only_error": stderr or f"hermes kanban complete exited {code}"}
+
+    stored = None
+    try:
+        conn = get_conn()
+        try:
+            row = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            stored = row["status"] if row else None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        stored = None
+
+    out = {"record_only_closed": True, "task_status": stored}
+    if stored != "done":
+        out["record_only_error"] = f"stored status is {stored!r}, expected 'done'"
+    return out
+
+
 def tool_create_task(args: dict) -> str:
     title = args["title"]
     assignee = args.get("assignee", "default")
@@ -2987,6 +3167,26 @@ def tool_create_task(args: dict) -> str:
                                "requested_sprint_id": sprint_id})
 
     create_args = ["create", title, "--json", "--assignee", assignee]
+    # record_only (episodic memory): the creating session performs the work
+    # itself, so the card must never be dispatchable — the dispatcher never
+    # claims it. This kills the double-spawn race observed 2026-09-30
+    # (t_3610f473: cron session created the briefing record in ready, dispatcher
+    # spawned a duplicate worker off its 60s tick while the cron session did the
+    # same work). Only opt-in: delegation cards stay dispatchable as before.
+    #
+    # It is NOT born-done: the CLI's `--initial-status` accepts only
+    # {blocked,running} (hermes_cli/kanban_db.py: VALID_INITIAL_STATUSES), and
+    # this code passed `done` until 2026-11-06 — every record_only call died on
+    # a usage error and the caller's unflagged retry produced a born-`ready`
+    # card that the dispatcher claimed 46s later (t_9c58af28). So: park the card
+    # in the one accepted NON-dispatchable state (`blocked` — never claimed, and
+    # sticky through parent completion) and close it through the kanban
+    # lifecycle as soon as the row exists. BOTH states are unclaimable, so even
+    # a failed close degrades to a parked card, never to the double spawn this
+    # flag exists to prevent.
+    record_only = bool(args.get("record_only"))
+    if record_only:
+        create_args += ["--initial-status", "blocked"]
     task_body = args.get("body") or ""
     if args.get("acceptance_criteria"):
         task_body = (task_body + "\n\n## Acceptance\n" + args["acceptance_criteria"]).strip()
@@ -3070,6 +3270,11 @@ def tool_create_task(args: dict) -> str:
                 result["envelope_status"] = envelope_res.get("status")
                 if envelope_res.get("status") != "ready":
                     result["envelope_error"] = envelope_res.get("reason")
+    # Close the record_only card LAST: the project/origin/sprint/contract
+    # sidecars above are written while it is parked (blocked), so the card is
+    # complete before it goes terminal and the closing event is the final one.
+    if record_only and task_id.startswith("t_"):
+        result.update(_close_record_only_card(task_id))
     return json.dumps(result)
 
 
@@ -3102,13 +3307,48 @@ def tool_assign_task(args: dict) -> str:
     return json.dumps({"status": "assigned", "task_id": task_id, "assignee": assignee})
 
 
+def _proposal_member(args):
+    from dashboard.api import CommentCreate
+    declared = (_task_proposals.declared_member(args["agent"], CommentCreate.model_fields["author"].default)
+                if "agent" in args else None)
+    return (_task_proposals.REMOTE_MEMBER.get() or declared or os.environ.get("HERMES_AGENT_NAME")
+            or "agent@" + socket.gethostname())
+
+
 def tool_comment_task(args: dict) -> str:
-    task_id = args["task_id"]
-    comment = args["comment"]
-    code, stdout, stderr = run_hermes_cli(["comment", task_id, comment])
-    if code != 0:
-        return json.dumps({"error": f"hermes kanban comment failed: {stderr}"})
-    return json.dumps({"status": "commented", "task_id": task_id})
+    from dashboard import comments
+    return json.dumps(comments.add_comment(args["task_id"], args["comment"], _proposal_member(args)))
+
+
+def tool_propose_task_status(args: dict) -> str:
+    member = _proposal_member(args)
+    body = _task_proposals.NewProposal(**args)
+    if body.origin:
+        body.origin.declared = None
+    if "agent" in args:
+        origin = body.origin or _task_proposals.Origin()
+        remote = _task_proposals.REMOTE_MEMBER.get()
+        if remote:
+            declared = _task_proposals.declared_member(args["agent"], "")
+            if declared != remote and origin.on_behalf_of is None:
+                origin.on_behalf_of = declared
+        else:
+            origin.declared = True
+        body.origin = origin
+    return json.dumps(_proposal_bridge.proposal_create(
+        args["task_id"], body, member))
+
+
+def tool_list_task_proposals(args: dict) -> str:
+    return json.dumps(_proposal_bridge.proposal_list(args.get("task_id"), args.get("state", "open")))
+
+
+def tool_apply_task_proposal(args: dict) -> str:
+    return json.dumps(_proposal_bridge.proposal_resolve(args["proposal_id"], "apply"))
+
+
+def tool_dismiss_task_proposal(args: dict) -> str:
+    return json.dumps(_proposal_bridge.proposal_resolve(args["proposal_id"], "dismiss"))
 
 
 def tool_list_projects(args: dict) -> str:
@@ -3610,9 +3850,7 @@ def tool_get_usage(args: dict) -> str:
     if err:
         return err
     from dashboard import usage as _usage
-    from dashboard import providers as _providers
-    summary = _usage.get_usage_summary()
-    summary["unified"] = _providers.get_unified_summary()
+    summary = _usage.get_usage_summary(include_unified=True)
     return json.dumps(summary, indent=2, default=str)
 
 
@@ -5933,6 +6171,73 @@ TOOL_HANDLERS = {
 }
 
 
+
+_PROPOSAL_ID_SCHEMA = {
+    "type": "object", "properties": {"proposal_id": {"type": "string"}}, "required": ["proposal_id"],
+}
+TOOLS.extend([
+    {
+        "name": "propose_task_status",
+        "description": 'Propose a status (proponer): started=in_progress, stuck=blocked, finished and needs a '
+                       'look=review, nothing left to review=done, duplicate or not needed=cancelled, handed '
+                       'back=ready; use a reason of one or two plain Spanish sentences. Only the operator applies a '
+                       'proposal; a newer proposal replaces the open one, so read list_task_proposals first and use '
+                       'comment_task (comentar) for evidence. Pass agent with your own name (claude@sun, task-ops) '
+                       'so the operator knows who spoke. The HTTP token member wins; without agent, the signature '
+                       'uses HERMES_AGENT_NAME or agent@hostname (a local convention, not an identity boundary); '
+                       'origin.on_behalf_of names another agent you act for, not a credential.',
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "agent": {"type": "string"},
+                **_task_proposals.NewProposal.model_json_schema()["properties"],
+            },
+            "$defs": _task_proposals.NewProposal.model_json_schema().get("$defs", {}),
+            "required": ["task_id", "status", "reason"],
+        },
+    },
+    {
+        "name": "list_task_proposals",
+        "description": 'Read the open proposal before you propose a status (proponer), to avoid repeating it; filter '
+                       'by task_id or state to inspect history. A newer proposal replaces the open one and only the '
+                       'operator applies it; use comment_task (comentar) for evidence and one or two Spanish sentences '
+                       'for a reason. Authors are signed by HERMES_AGENT_NAME (fallback agent@hostname, a local same- '
+                       'user convention) or the HTTP token member.',
+        "inputSchema": {"type": "object", "properties": {
+            "task_id": {"type": "string"},
+            "state": {"type": "string", "enum": ["open", "applied", "dismissed", "superseded"]},
+        }},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "apply_task_proposal", "description": "Operator only: apply an open proposal.",
+        "inputSchema": _PROPOSAL_ID_SCHEMA,
+    },
+    {
+        "name": "dismiss_task_proposal", "description": "Operator only: dismiss an open proposal.",
+        "inputSchema": _PROPOSAL_ID_SCHEMA,
+    },
+])
+for _tool in TOOLS:
+    if _tool["name"] == "comment_task":
+        _tool["description"] = (
+            'Add a signed comment (comentar) after a meaningful step, for evidence, or when stopping with work '
+            'left; write Spanish and use propose_task_status (proponer) if the status should change. A comment '
+            'does not change status; only the operator applies a proposal, a newer proposal replaces the open '
+            'one, and its reason is one or two Spanish sentences. Pass agent with your own name (claude@sun, '
+            'task-ops) so the operator knows who spoke. The HTTP token member wins; without agent, the signature '
+            'uses HERMES_AGENT_NAME or agent@hostname (a local convention, not an identity boundary).'
+        )
+        _tool["inputSchema"]["properties"]["agent"] = {"type": "string"}
+TOOL_HANDLERS.update({
+    "propose_task_status": tool_propose_task_status,
+    "list_task_proposals": tool_list_task_proposals,
+    "apply_task_proposal": tool_apply_task_proposal,
+    "dismiss_task_proposal": tool_dismiss_task_proposal,
+})
+
+
 # --- MCP protocol over stdio ---
 
 def send_response(msg: dict):
@@ -5979,6 +6284,13 @@ def handle_request(req: dict) -> Optional[dict]:
         }
 
     if method == "tools/call":
+        if not isinstance(params, dict) or not isinstance(params.get("name", ""), str):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602,
+                          "message": "Invalid params: tools/call takes an object with a string 'name'"}
+            }
         tool_name = params.get("name", "")
         tool_args = params.get("arguments", {})
 
@@ -6035,6 +6347,13 @@ def handle_request(req: dict) -> Optional[dict]:
 
 def main():
     """Main loop: read JSON-RPC from stdin, write responses to stdout."""
+    # Schema floor first (moved out of import time — see the import block):
+    # a failed bootstrap degrades to the read/CRUD tools, never blocks serving.
+    try:
+        from dashboard.migrations import runner as _runner
+        _runner.run()  # idempotent: legacy ensures + versioned orch_migrations
+    except Exception as _e:  # pragma: no cover
+        print(f"Hermes Orchestrator MCP: schema bootstrap failed: {_e}", file=sys.stderr)
     # Log to stderr so it doesn't interfere with stdio protocol
     _n = sum(1 for t in TOOLS if _scope_allows(t["name"]))
     print(f"Hermes Orchestrator MCP Server starting — scope={ACTIVE_SCOPE}, "
@@ -6047,7 +6366,15 @@ def main():
 
         try:
             req = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # ValueError covers JSONDecodeError and the 4300-digit integer limit;
+            # RecursionError is a line nested past the parser's depth. Either way
+            # the line is not a request, and the server keeps serving.
+            continue
+        if not isinstance(req, dict):
+            # Valid JSON that is not a request object (null, a list, a number).
+            send_response({"jsonrpc": "2.0", "id": None,
+                           "error": {"code": -32600, "message": "Invalid Request: expected a JSON object"}})
             continue
 
         response = handle_request(req)

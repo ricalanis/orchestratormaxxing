@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "--url",
+  "http://127.0.0.1:{PORT}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "codex-reply.txt": "{\"id\": {ID}, \"result\": {\"rateLimits\": {\"limitId\": \"codex\", \"limitName\": null, \"primary\": {\"usedPercent\": 69, \"windowDurationMins\": 10080, \"resetsAt\": 1766900000}, \"secondary\": {\"usedPercent\": 12, \"windowDurationMins\": 300, \"resetsAt\": 1766600000}}}}"
+ },
+ "id": "capacity-text-nan-infinity-01",
+ "kinds": [
+  "nan-infinity"
+ ],
+ "note": "pct = NaN",
+ "origin": "synthetic",
+ "serve": {
+  "/api/usage": "{\"claude\": {\"available\": true, \"limits\": {\"weekly\": {\"pct\": NaN, \"resets_at\": \"2026-12-28T07:00:00Z\"}, \"session\": {\"pct\": NaN, \"resets_at\": \"2026-12-28T07:00:00Z\"}}}, \"ollama\": {\"available\": true, \"capacity\": {\"weekly\": {\"pct\": NaN, \"resets_at\": \"2026-12-28T07:00:00Z\"}, \"session\": {\"pct\": NaN, \"resets_at\": \"2026-12-28T07:00:00Z\"}}}}"
+ },
+ "stdin": "",
+ "surface": "bin/capacity"
+}

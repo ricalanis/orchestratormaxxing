@@ -1,0 +1,27 @@
+{
+ "argv": [
+  "--agent",
+  "opencode"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "fleet.env": "ORCHESTRATORMAXXING_NOTIFY_TARGET=\"telegram:0:0\"\n"
+ },
+ "id": "agent-done-notify-stop-wrong-type-20",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "last_assistant_message = 7",
+ "origin": "synthetic",
+ "stdin": "{\"hook_event_name\": \"Stop\", \"cwd\": \"/srv/p\", \"last_assistant_message\": 7}",
+ "surface": "bin/agent-done-notify"
+}

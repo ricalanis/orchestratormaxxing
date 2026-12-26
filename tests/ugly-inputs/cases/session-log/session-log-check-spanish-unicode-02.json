@@ -1,0 +1,38 @@
+{
+ "argv": [
+  "check",
+  "--json"
+ ],
+ "cwd": "repo",
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "docs/WIP.md": "# WIP\n_Updated: 2026-12-24 17:49_\n\nSiguiente paso: nada.\n",
+  "docs/changelog.md": "# Changelog\n\n## 2026-12-24 07:24 \u2014 feat\nPrimera entrada.\n\n## 2026-12-19 11:25 \u2014 fix\nSegunda entrada.\n"
+ },
+ "files_after_commit": {
+  "repo/a -> b.py": "x = 1\n",
+  "repo/a\u00f1o nuevo/se\u00f1al \u2615.py": "x = 1\n",
+  "repo/quote\"d.py": "x = 1\n",
+  "repo/tab\there.py": "x = 1\n"
+ },
+ "id": "session-log-check-spanish-unicode-02",
+ "kinds": [
+  "spanish-unicode"
+ ],
+ "note": "untracked files whose names git quotes in porcelain output",
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/session-log"
+}

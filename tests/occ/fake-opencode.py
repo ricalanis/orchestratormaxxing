@@ -4,6 +4,11 @@ import os
 import sys
 import time
 
+if sys.argv[1:] == ["--version"]:
+    print("1.18.35")
+    raise SystemExit(0)
+
+
 
 def emit(kind, message_id, part_type, **part):
     session_id = part.pop("sessionID", "ses_test")

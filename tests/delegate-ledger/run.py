@@ -294,7 +294,7 @@ def c9():
 def c10():
     with tempfile.TemporaryDirectory() as store:
         run(["record", "--run-id", "run-f", "--class", "c", "--lane", "codex",
-             "--verdict", "pass", "--model", "gpt-5.6-sol", "--override"], store)
+             "--verdict", "pass", "--model", "gpt-6.1-sol", "--override"], store)
         r = rows(store)[0]
         assert r.get("override") is True, \
             "a sigil-forced run must be marked so stats never read it as 'cheap lane failed'"
@@ -434,9 +434,10 @@ def c12():
         # The stdout line is what a session reads to confirm the receipt landed, and
         # which artifacts were MISSING from the run dir. Untested, every print in the
         # writer could be deleted unnoticed (the lesson C11 already paid for).
+        # A fail verdict keeps absent output legal so the surface can be exercised.
         d3 = make_run_dir(tmp, "run-surface", output=None)
         out = run(["receipt", "--run-dir", d3, "--run-id", "run-surface", "--class", "review",
-                   "--lane", "oll", "--verdict", "pass"], store).stdout
+                   "--lane", "oll", "--verdict", "fail"], store).stdout
         assert os.path.join(d3, "receipt.json") in out, "the writer must name the file it wrote"
         assert "output.md" in out, "an absent artifact must be named, not silently nulled"
         assert "contract.md" not in out, "a present artifact must not be reported absent"
@@ -795,6 +796,316 @@ def c20():
             "an unparseable newest_ts must not confer authority"
 
 
+def c21():
+    """Different models retain their verdicts; retries remain idempotent."""
+    with tempfile.TemporaryDirectory() as store:
+        base = ["record", "--run-id", "models", "--class", "review", "--lane", "oll"]
+        for model, verdict in (("model-a", "pass"), ("model-b", "fail"),
+                               (None, "infra"), ("None", "pass"), ("model-ñ", "pass")):
+            args = base + ["--verdict", verdict]
+            if model is not None:
+                args += ["--model", model]
+            run(args, store)
+            run(args, store)
+        rs = rows(store)
+        assert len(rs) == 5, f"distinct models must retain five rows, got {len(rs)}"
+        assert {r["model"]: r["verdict"] for r in rs} == {
+            "model-a": "pass", "model-b": "fail", None: "infra",
+            "None": "pass", "model-ñ": "pass"}
+        assert len({r["id"] for r in rs}) == 5
+
+
+def c22():
+    """Historical IDs remain readable; equal labels do not erase new evidence."""
+    with tempfile.TemporaryDirectory() as store:
+        base = ["record", "--run-id", "legacy", "--class", "review", "--lane", "oll",
+                "--verdict", "pass"]
+        run(base + ["--model", "model-a"], store)
+        legacy = rows(store)[0]
+        legacy["id"] = "dl-" + hashlib.sha1(b"legacy\x001\x00oll").hexdigest()[:8]
+        path = os.path.join(store, "delegation-ledger.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(legacy) + "\n")
+        with open(path, "rb") as fh:
+            before = fh.read()
+        run(base + ["--model", "model-a"], store)
+        with open(path, "rb") as fh:
+            assert fh.read() == before, "legacy retry must not rewrite or append"
+        run(base + ["--model", "model-b"], store)
+        assert len(rows(store)) == 2, "a new model on a historical run must append"
+
+        # Simulate a short-hash collision using a different identity's derived label.
+        other = rows(store)[1]
+        legacy["id"] = other["id"]
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(legacy) + "\n")
+        run(base + ["--model", "model-b"], store)
+        assert len(rows(store)) == 2, "a matching label must not suppress a distinct identity"
+
+        # Older rows may omit model entirely; missing and explicit null agree.
+        legacy.pop("model")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(legacy) + "\n")
+        run(base, store)
+        assert rows(store) == [legacy], "an absent legacy model must match an unmodelled retry"
+
+
+def c23():
+    """Receipt imports and direct records use the same per-model identity."""
+    with tempfile.TemporaryDirectory() as store:
+        rdir = os.path.join(store, "receipts")
+        run(["record", "--run-id", "import-models", "--class", "review", "--lane", "oll",
+             "--model", "model-a", "--verdict", "pass"], store)
+        for name, model, verdict in (("a", "model-a", "pass"),
+                                     ("b", "model-b", "fail"),
+                                     ("c", None, "infra"), ("d", "None", "pass")):
+            directory = os.path.join(rdir, name)
+            os.makedirs(directory)
+            with open(os.path.join(directory, "receipt.json"), "w", encoding="utf-8") as fh:
+                json.dump({"run_id": "import-models", "task_class": "review",
+                           "lane": "oll", "model": model, "contract_verdict": verdict}, fh)
+        run(["import", "--dir", rdir], store)
+        imported = rows(store)
+        assert len(imported) == 4, f"import must preserve each model, got {len(imported)}"
+        assert {r["model"]: r["verdict"] for r in imported} == {
+            "model-a": "pass", "model-b": "fail", None: "infra", "None": "pass"}
+        assert len({r["id"] for r in imported}) == 4
+        run(["import", "--dir", rdir], store)
+        for row in imported:
+            args = ["record", "--run-id", "import-models", "--class", "review",
+                    "--lane", "oll", "--verdict", row["verdict"]]
+            if row["model"] is not None:
+                args += ["--model", row["model"]]
+            run(args, store)
+        assert rows(store) == imported, "reimport and direct retry must both be no-ops"
+
+
+def c24():
+    """Import keeps accepting JSON-valued models and unambiguous field boundaries."""
+    with tempfile.TemporaryDirectory() as store:
+        rdir = os.path.join(store, "receipts")
+        fixtures = [("json-models", {"name": "model-a", "options": [1, 2]}),
+                    ("json-models", {"options": [1, 2], "name": "model-a"}),
+                    ("json-models", ["model-a"]),
+                    ("embedded\u0000field", "model-a"),
+                    ("embedded", "field\u0000model-a")]
+        for index, (run_id, model) in enumerate(fixtures):
+            directory = os.path.join(rdir, str(index))
+            os.makedirs(directory)
+            with open(os.path.join(directory, "receipt.json"), "w", encoding="utf-8") as fh:
+                json.dump({"run_id": run_id, "task_class": "review", "lane": "oll",
+                           "model": model, "contract_verdict": "pass"}, fh)
+        run(["import", "--dir", rdir], store)
+        imported = rows(store)
+        assert len(imported) == 4, "JSON models and field boundaries must have stable identities"
+        run(["import", "--dir", rdir], store)
+        assert rows(store) == imported
+
+
+def c25():
+    """The lock protects deduplication for matching and distinct model identities."""
+    with tempfile.TemporaryDirectory() as store:
+        env = dict(os.environ, DELEGATE_LEDGER_DIR=store, DELEGATE_LEDGER_NOW=iso(NOW))
+        env.pop("ORCHESTRATORMAXXING_HARNESS_CHILD", None)
+        children = []
+        for model in ["model-a", "model-b"] * 4:
+            children.append(subprocess.Popen(
+                [sys.executable, TOOL, "record", "--run-id", "concurrent-models",
+                 "--class", "review", "--lane", "oll", "--model", model,
+                 "--verdict", "pass"], env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True))
+        for child in children:
+            stdout, stderr = child.communicate(timeout=20)
+            assert child.returncode == 0, (stdout, stderr)
+        rs = rows(store)
+        assert len(rs) == 2, f"concurrent retries must produce two complete rows, got {len(rs)}"
+        assert {r["model"] for r in rs} == {"model-a", "model-b"}
+
+
+# ── C26 — a PASS receipt requires a real output.md ────────────────────────────
+# A passing receipt requires a regular output artifact. A rejected replacement
+# preserves the prior receipt; failed attempts may have no output.
+
+def c26():
+    with tempfile.TemporaryDirectory() as store, tempfile.TemporaryDirectory() as tmp:
+        # pass with NO output.md -> refusal, no receipt written
+        d = make_run_dir(tmp, "run-pass-noout", output=None)
+        p = run(["receipt", "--run-dir", d, "--run-id", "r", "--class", "c",
+                 "--lane", "o", "--verdict", "pass"], store, expect=3)
+        assert not os.path.exists(os.path.join(d, "receipt.json")), \
+            "a pass without output.md must write no receipt"
+        assert "output.md" in p.stderr, "the refusal must name the missing artifact"
+
+        # pass with a SYMLINKED output.md -> refusal (never follow the link)
+        d2 = make_run_dir(tmp, "run-pass-link", output=None)
+        target = os.path.join(tmp, "elsewhere.md")
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("not the real output\n")
+        os.symlink(target, os.path.join(d2, "output.md"))
+        p2 = run(["receipt", "--run-dir", d2, "--run-id", "r2", "--class", "c",
+                  "--lane", "o", "--verdict", "pass"], store, expect=3)
+        assert not os.path.exists(os.path.join(d2, "receipt.json")), \
+            "a pass over a symlinked output.md must write no receipt"
+        assert "symlink" in p2.stderr, "the refusal must name the symlink"
+
+        # pass with a NONREGULAR output.md (a directory) -> refusal
+        d3 = make_run_dir(tmp, "run-pass-dir", output=None)
+        os.makedirs(os.path.join(d3, "output.md"))
+        p3 = run(["receipt", "--run-dir", d3, "--run-id", "r3", "--class", "c",
+                  "--lane", "o", "--verdict", "pass"], store, expect=3)
+        assert not os.path.exists(os.path.join(d3, "receipt.json")), \
+            "a pass over a nonregular output.md must write no receipt"
+
+        # a regular output.md -> pass writes the receipt
+        d4 = make_run_dir(tmp, "run-pass-ok", output="worker output\n")
+        run(["receipt", "--run-dir", d4, "--run-id", "r4", "--class", "c",
+             "--lane", "o", "--verdict", "pass"], store)
+        assert os.path.exists(os.path.join(d4, "receipt.json")), \
+            "a pass with a regular output.md must write the receipt"
+        receipt = read_receipt(d4)
+        for field, name in (("output_sha256", "output.md"), ("brief_sha256", "brief.md"),
+                            ("contract_sha256", "contract.md")):
+            with open(os.path.join(d4, name), "rb") as fh:
+                assert receipt[field] == hashlib.sha256(fh.read()).hexdigest(), field
+
+    # fail/infra remain allowed absent output — the run failed before producing it.
+    with tempfile.TemporaryDirectory() as store, tempfile.TemporaryDirectory() as tmp:
+        for verdict in ("fail", "infra"):
+            d = make_run_dir(tmp, f"run-{verdict}-noout", output=None)
+            run(["receipt", "--run-dir", d, "--run-id", f"r-{verdict}", "--class", "c",
+                 "--lane", "oll", "--verdict", verdict], store)
+            r = read_receipt(d)
+            assert r["output_sha256"] is None, \
+                f"a {verdict} receipt must allow absent output"
+
+    # a refused pass must leave an EXISTING receipt untouched. --force bypasses
+    # the clobber guard so the refusal comes from the pass-output gate itself.
+    with tempfile.TemporaryDirectory() as store, tempfile.TemporaryDirectory() as tmp:
+        d = make_run_dir(tmp, "run-clobber-pass", output=None)
+        run(["receipt", "--run-dir", d, "--run-id", "r", "--class", "c",
+             "--lane", "oll", "--verdict", "fail"], store)
+        first = read_receipt(d)
+        p = run(["receipt", "--run-dir", d, "--run-id", "r", "--class", "c",
+                 "--lane", "oll", "--verdict", "pass", "--force"], store, expect=3)
+        assert read_receipt(d) == first, \
+            "a refused pass must leave the existing receipt unchanged"
+
+    # Swap the checked path before it is opened, as a concurrent writer could.
+    # Exercise the real receipt writer; do not follow a late symlink or block on a FIFO.
+    import contextlib, io, runpy
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    ns = runpy.run_path(TOOL)
+    for kind in ("symlink", "fifo"):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_run_dir(tmp, "race", output="original output")
+            out = os.path.join(d, "output.md")
+            target = os.path.join(tmp, "target")
+            with open(target, "w") as fh:
+                fh.write("outside output")
+            real_isfile = os.path.isfile
+            swapped = [False]
+            def swap(path):
+                if path == out and not swapped[0]:
+                    swapped[0] = True
+                    os.unlink(out)
+                    if kind == "symlink":
+                        os.symlink(target, out)
+                    else:
+                        os.mkfifo(out)
+                    return True
+                return real_isfile(path)
+            args = SimpleNamespace(note=None, run_dir=d, force=True, verdict="pass",
+                                   run_id="race", task_class="fixture", lane="o", model="fixture",
+                                   attempt=1, host="fixture", exit_status=0, repair_rounds=0,
+                                   duration_s=0, survivors=None, cost_usd=None, override=False)
+            diagnostic = io.StringIO()
+            with patch("os.path.isfile", side_effect=swap), contextlib.redirect_stderr(diagnostic):
+                assert ns["cmd_receipt"](args, "", []) == 3, kind
+            assert "output.md" in diagnostic.getvalue(), kind
+            assert not os.path.exists(os.path.join(d, "receipt.json")), kind
+
+
+def c27():
+    """One kill assertion per residual mutation hole from lq-61b0b9ca."""
+    # normalize_verdict: a verdict naming ONLY infra (no timeout/transport) is infra;
+    # map_lane_import: a lane saying "oll" without "ollama" is the oll lane.
+    with tempfile.TemporaryDirectory() as store:
+        base = os.path.join(store, "delegation")
+        for name, receipt in (
+            ("v-infraonly", {"run_id": "v-infraonly", "lane": "oll", "task_class": "c",
+                             "contract_verdict": "infra flake"}),
+            ("l-ollfast", {"run_id": "l-ollfast", "lane": "oll fast path",
+                           "task_class": "c", "contract_verdict": "pass"}),
+        ):
+            d = os.path.join(base, name)
+            os.makedirs(d)
+            with open(os.path.join(d, "receipt.json"), "w", encoding="utf-8") as fh:
+                json.dump(receipt, fh)
+        p = run(["import", "--dir", base], store)
+        rs = {r["run_id"]: r for r in rows(store)}
+        assert rs.get("v-infraonly", {}).get("verdict") == "infra", \
+            f"a verdict containing only 'infra' must normalize to infra: {p.stdout!r}"
+        assert rs.get("l-ollfast", {}).get("lane") == "oll", \
+            f"'oll fast path' must map to the oll lane: {p.stdout!r}"
+
+    # stats arithmetic: pass_rate is p/decided, an infra-only cell has no rate (and
+    # does not crash), and the median sorts before picking the middle (odd + even).
+    with tempfile.TemporaryDirectory() as store:
+        def rec(rid, lane, verdict, dur=None):
+            args = ["record", "--run-id", rid, "--class", "arith", "--lane", lane,
+                    "--verdict", verdict]
+            if dur is not None:
+                args += ["--duration-s", str(dur)]
+            run(args, store)
+        for i, (verdict, dur) in enumerate((("pass", 9), ("pass", 1), ("fail", 3),
+                                            ("pass", 7), ("fail", 5))):
+            rec(f"odd-{i}", "oll", verdict, dur)
+        for i, dur in enumerate((10, 1, 7, 4)):
+            rec(f"even-{i}", "codex", "pass", dur)
+        rec("infra-0", "o", "infra")
+        rec("infra-1", "o", "infra")
+        out = json.loads(run(["stats", "--class", "arith", "--json"], store).stdout)
+        oll, codex, o = out["lanes"]["oll"], out["lanes"]["codex"], out["lanes"]["o"]
+        assert abs(oll["pass_rate"] - 3 / 5) < 1e-9, f"pass_rate must be 3/5, got {oll['pass_rate']!r}"
+        assert codex["pass_rate"] == 1.0, f"pass_rate must be 1.0, got {codex['pass_rate']!r}"
+        assert o["pass_rate"] is None and o["infra"] == 2, \
+            f"an infra-only cell has no pass_rate: {o!r}"
+        assert oll["median_duration_s"] == 5, f"odd median of 9,1,3,7,5 is 5, got {oll['median_duration_s']!r}"
+        assert codex["median_duration_s"] == 5.5, \
+            f"even median of 10,1,7,4 is 5.5, got {codex['median_duration_s']!r}"
+        assert o["median_duration_s"] is None, "no durations means no median"
+
+    # volume tiebreak with FAILS: equal 0.4 rates, more decided attempts still wins
+    # (an all-pass fixture cannot tell pass+fail from pass-fail). The bigger lane is
+    # "oll" on purpose: it loses the final name tiebreak, so only the volume key wins it.
+    with tempfile.TemporaryDirectory() as store:
+        seed(store, "tie", "codex", "pass", 2)
+        seed(store, "tie", "codex", "fail", 3)   # codex: 2/5
+        seed(store, "tie", "oll", "pass", 4)
+        seed(store, "tie", "oll", "fail", 6)     # oll: 4/10
+        out = json.loads(run(["stats", "--class", "tie", "--json"], store).stdout)
+        assert out["preferred_lane"] == "oll", \
+            f"at equal rate with fails, more decided attempts must win, got {out.get('preferred_lane')!r}"
+
+    # a 0.0 pass_rate is a real rate, not a missing one: it must rank LAST.
+    with tempfile.TemporaryDirectory() as store:
+        seed(store, "zero", "oll", "fail", 5)     # oll: 0/5
+        seed(store, "zero", "codex", "pass", 3)
+        seed(store, "zero", "codex", "fail", 2)   # codex: 3/5
+        out = json.loads(run(["stats", "--class", "zero", "--json"], store).stdout)
+        assert out["preferred_lane"] == "codex", \
+            f"a 0% lane must never outrank a 60% lane, got {out.get('preferred_lane')!r}"
+
+    # equal rate, volume and median: the lane name is the final, deterministic key.
+    with tempfile.TemporaryDirectory() as store:
+        seed(store, "name", "oll", "pass", 5)
+        seed(store, "name", "codex", "pass", 5)
+        out = json.loads(run(["stats", "--class", "name", "--json"], store).stdout)
+        assert out["preferred_lane"] == "codex", \
+            f"a full tie must break by lane name, got {out.get('preferred_lane')!r}"
+
+
 def main():
     if not os.path.exists(TOOL):
         print(f"FAIL: {TOOL} does not exist")
@@ -819,7 +1130,14 @@ def main():
                      ("C17 hand-authored receipts flagged at the ledger", c17),
                      ("C18 ranking tiebreakers among competing lanes", c18),
                      ("C19 list surface", c19),
-                     ("C20 normalization variants + import skips", c20)):
+                     ("C20 normalization variants + import skips", c20),
+                     ("C21 per-model records and retries", c21),
+                     ("C22 legacy identity and label collisions", c22),
+                     ("C23 per-model import and cross-writer retries", c23),
+                     ("C24 JSON model compatibility", c24),
+                     ("C25 concurrent per-model deduplication", c25),
+                     ("C26 pass receipt requires real output.md", c26),
+                     ("C27 rate/median arithmetic, normalization, full tiebreak", c27)):
         check(name, fn)
     print(f"# {CHECKS - len(FAILS)}/{CHECKS} checks passed")
     if FAILS:

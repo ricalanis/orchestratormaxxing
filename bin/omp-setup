@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""omp-setup — make oh-my-pi (`omp`) a first-class cmaxxing host on Ollama Cloud and OpenCode Go.
+
+The omp sibling of zed-setup / warp-model-pin: the only place that knows how the
+harness configures omp. Adopt-before-build decision: ADOPT omp's built-in
+`ollama-cloud` provider (live model discovery, context/thinking metadata) and its
+own config writer (`omp config set`); EXTEND with three things only —
+
+  1. the key: ~/.omp/agent/models.yml gets `providers.ollama-cloud.apiKey:
+     "!<omp-setup> key"`, so omp asks THIS tool for the key on demand and the key
+     is never copied into an omp file. The single source stays where `oll`,
+     `warp-ollama` and `zed-setup` already read it (OpenCode's auth store).
+  2. the roles: config.yml `modelRoles` is derived from `oll --route-profile` (the
+     single routing matrix). Native provider ids like opencode-go/... use the native omp
+     login. Harness profile roles (@volume, @reasoning,
+     @bounded-code, @long-horizon, @long-context, @general) are OWNED —
+     drift is reported and repaired. omp's standard roles (default, smol, slow,
+     task, commit) migrate known prior seeds and preserve custom choices.
+  3. the pin: `install --confirm` installs exactly deploy/omp.lock's version and
+     refuses any binary whose sha256 differs from OUR lock (not only upstream's).
+
+Verbs:
+  omp-setup [apply]            idempotent apply (silent exit 0 when omp is absent)
+  omp-setup --check | check    read-only drift gate: 0 ok/absent · 1 drift · 2 unparseable
+  omp-setup status [--json]    what is installed/configured, read-only
+  omp-setup roles              print role → model as derived from `oll`
+  omp-setup key                print the Ollama Cloud key for omp's `!command` (refuses a TTY)
+  omp-setup install --confirm  install the pinned binary into ~/.local/bin/omp
+  omp-setup mcp-set NAME JSON  upsert one owned server in ~/.omp/agent/mcp.json
+
+Exit codes: 0 ok · 1 drift/error · 2 unparseable or unauthenticated · 3 refused by policy.
+"""
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+HOME = os.path.expanduser("~")
+AGENT_DIR = os.environ.get("OMP_AGENT_DIR") or os.path.join(HOME, ".omp", "agent")
+MODELS_YML = os.path.join(AGENT_DIR, "models.yml")
+CONFIG_YML = os.path.join(AGENT_DIR, "config.yml")
+AUTH_JSON = os.environ.get("OMP_SETUP_AUTH_JSON") or os.path.join(
+    HOME, ".local", "share", "opencode", "auth.json")
+HERE = os.path.dirname(os.path.realpath(__file__))
+LOCK_CANDIDATES = [
+    os.environ.get("OMP_SETUP_LOCK", ""),
+    os.path.join(HERE, "..", "deploy", "omp.lock"),
+    os.path.join(HOME, ".config", "orchestratormaxxing", "omp.lock"),
+]
+MARKER = "# managed-by: orchestratormaxxing omp-setup — owns providers.ollama-cloud.apiKey only; other keys are yours"
+PROVIDER = "ollama-cloud"
+HARNESS_ROLES = ("volume", "reasoning", "bounded-code", "long-horizon", "long-context",
+                 "general")
+STANDARD_ROLES = {"default": "volume", "smol": "volume", "slow": "reasoning",
+                  "task": "volume", "commit": "volume"}
+
+
+class Refuse(Exception):
+    def __init__(self, msg, code):
+        super().__init__(msg)
+        self.code = code
+
+
+def omp_bin():
+    explicit = os.environ.get("OMP_BIN")
+    if explicit:
+        return explicit
+    return shutil.which("omp") or (
+        os.path.join(HOME, ".local", "bin", "omp")
+        if os.access(os.path.join(HOME, ".local", "bin", "omp"), os.X_OK) else None)
+
+
+def omp_present():
+    return bool(omp_bin()) or os.path.isdir(AGENT_DIR)
+
+
+def key_command():
+    """The exact `!command` omp runs to obtain the key (absolute, no PATH lookup)."""
+    explicit = os.environ.get("OMP_SETUP_KEY_BIN")
+    target = explicit or os.path.join(HOME, ".local", "bin", "omp-setup")
+    return f"!{target} key"
+
+
+# ── key ──────────────────────────────────────────────────────────────────────
+def load_key():
+    try:
+        with open(AUTH_JSON, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    entry = doc.get(PROVIDER) if isinstance(doc, dict) else None
+    if not isinstance(entry, dict):
+        return ""
+    key = entry.get("key") or entry.get("apiKey")
+    return key if isinstance(key, str) else ""
+
+
+def cmd_key():
+    if sys.stdout.isatty() and os.environ.get("OMP_SETUP_ALLOW_TTY") != "1":
+        raise Refuse("omp-setup key: refusing to print a secret to a terminal "
+                     "(it exists for omp's models.yml `!command`)", 3)
+    key = load_key()
+    if not key:
+        raise Refuse(f"omp-setup key: no '{PROVIDER}' key in {AUTH_JSON} "
+                     "(set it once with OpenCode's `/connect`, or the same store oll reads)", 2)
+    sys.stdout.write(key + "\n")
+    return 0
+
+
+# ── roles ────────────────────────────────────────────────────────────────────
+def oll_bin():
+    sibling = os.path.join(HERE, "oll")
+    if os.access(sibling, os.X_OK):
+        return sibling
+    return shutil.which("oll")
+
+
+def derived_roles():
+    oll = oll_bin()
+    if not oll:
+        raise Refuse("omp-setup: `oll` not found — the routing matrix is the single source; "
+                     "refusing to guess model roles", 2)
+    roles = {}
+    for profile in HARNESS_ROLES:
+        out = subprocess.run([oll, "--route-profile", profile], capture_output=True,
+                             text=True, timeout=20)
+        parts = out.stdout.strip().split("\t")
+        if out.returncode or len(parts) != 3 or not parts[2]:
+            raise Refuse(f"omp-setup: `oll --route-profile {profile}` gave no model "
+                         f"(exit {out.returncode}); refusing to guess", 2)
+        roles[profile] = parts[2] if "/" in parts[2] else f"{PROVIDER}/{parts[2]}"
+    return roles
+
+
+def standard_roles(harness):
+    return {role: harness[profile] for role, profile in STANDARD_ROLES.items()}
+
+
+def read_roles():
+    omp = omp_bin()
+    if omp:
+        try:
+            out = subprocess.run([omp, "config", "get", "modelRoles", "--json"],
+                                 capture_output=True, text=True, timeout=60, cwd=HOME)
+        except UnicodeDecodeError:
+            raise Refuse("omp-setup: `omp config get modelRoles --json` was unreadable", 2)
+        if out.returncode == 0:
+            try:
+                doc = json.loads(out.stdout)
+            except ValueError:
+                doc = None
+            value = doc.get("value") if isinstance(doc, dict) else None
+            if isinstance(value, dict):
+                return value
+        raise Refuse("omp-setup: `omp config get modelRoles --json` was unreadable", 2)
+    return {}
+
+
+def write_roles(roles):
+    omp = omp_bin()
+    if not omp:
+        raise Refuse("omp-setup: omp is not installed; cannot write modelRoles", 1)
+    out = subprocess.run([omp, "config", "set", "modelRoles",
+                          json.dumps(roles, separators=(",", ":"))],
+                         capture_output=True, text=True, timeout=60, cwd=HOME)
+    if out.returncode:
+        detail = (out.stderr or out.stdout).strip().splitlines()[-1:] or ["?"]
+        raise Refuse(f"omp-setup: `omp config set modelRoles` failed: {detail[0]}", 1)
+
+
+def plan_roles(current, harness):
+    want = dict(current)
+    drift = []
+    # Only retire the values previously seeded by the harness. Keep custom roles.
+    # The seed lists below are tuples, not sets: a role value comes from omp's own answer and
+    # may be any JSON type, and testing an unhashable one against a set raises TypeError.
+    for role in ("planning", "plan"):
+        if current.get(role) in ("ollama-cloud/kimi-k3", "ollama-cloud/kimi-k3.1-pro"):
+            drift.append(f"modelRoles.{role}: retired Kimi planner")
+            del want[role]
+    for role, model in harness.items():
+        if current.get(role) != model:
+            drift.append(f"modelRoles.{role}: {current.get(role)!r} → {model!r}")
+            want[role] = model
+    for role, model in standard_roles(harness).items():
+        prior = (("ollama-cloud/glm-5.3", "ollama-cloud/glm-5.4") if role == "slow"  # priors-ignore: previous seeds
+                 else ("ollama-cloud/deepseek-v4.1-flash", "ollama-cloud/deepseek-v4.1-flash:1214"))
+        if role not in current or (current[role] in prior and current[role] != model):
+            drift.append(f"modelRoles.{role}: {current.get(role)!r} → {model!r} (seed)")
+            want[role] = model
+    return want, drift
+
+
+# ── models.yml ───────────────────────────────────────────────────────────────
+def parse_models(text):
+    """Return the document as a dict, or raise Refuse(…, 2). JSON first (what we write),
+    then PyYAML when present. Comment lines are never interpreted."""
+    body = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#")).strip()
+    if not body:
+        return {}, "empty"
+    try:
+        doc = json.loads(body)
+        kind = "json"
+    except ValueError:
+        try:
+            import yaml  # optional
+        except ImportError:
+            raise Refuse(f"omp-setup: {MODELS_YML} is block YAML and PyYAML is unavailable; "
+                         f"add `providers.{PROVIDER}.apiKey: \"{key_command()}\"` by hand", 2)
+        try:
+            doc = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise Refuse(f"omp-setup: {MODELS_YML} is not valid YAML ({exc.__class__.__name__}); "
+                         "refusing to touch it", 2)
+        except RecursionError:
+            raise Refuse(f"omp-setup: {MODELS_YML} is nested too deeply; refusing to touch it", 2)
+        kind = "yaml"
+    except RecursionError:
+        raise Refuse(f"omp-setup: {MODELS_YML} is nested too deeply; refusing to touch it", 2)
+    if doc is None:
+        return {}, kind
+    if not isinstance(doc, dict):
+        raise Refuse(f"omp-setup: {MODELS_YML} top level is not a mapping; refusing", 2)
+    return doc, kind
+
+
+def models_state():
+    """(doc, kind, text, drift_message_or_None)."""
+    try:
+        with open(MODELS_YML, encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return {}, "absent", "", f"{MODELS_YML}: absent → providers.{PROVIDER}.apiKey"
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refuse(f"omp-setup: {MODELS_YML} cannot be read ({type(exc).__name__}); "
+                     "refusing to touch it", 2)
+    doc, kind = parse_models(text)
+    providers = doc.get("providers")
+    if providers is not None and not isinstance(providers, dict):
+        raise Refuse(f"omp-setup: {MODELS_YML} `providers` is not a mapping; refusing", 2)
+    entry = (providers or {}).get(PROVIDER)
+    if entry is not None and not isinstance(entry, dict):
+        raise Refuse(f"omp-setup: {MODELS_YML} providers.{PROVIDER} is not a mapping; refusing", 2)
+    have = (entry or {}).get("apiKey")
+    if have == key_command():
+        return doc, kind, text, None
+    if isinstance(have, str) and have and not have.startswith("!"):
+        # A literal key (or env-var name) the operator put there: never overwrite a
+        # credential decision silently, and never echo it.
+        raise Refuse(f"omp-setup: {MODELS_YML} already sets providers.{PROVIDER}.apiKey to a "
+                     "non-command value; remove it to let the harness manage the key", 3)
+    return doc, kind, text, f"{MODELS_YML}: providers.{PROVIDER}.apiKey → {key_command()!r}"
+
+
+def write_models(doc, kind, text):
+    if kind == "yaml":
+        user_comments = [l for l in text.splitlines()
+                         if l.lstrip().startswith("#") and l.strip() != MARKER]
+        if user_comments:
+            raise Refuse(f"omp-setup: {MODELS_YML} has your comments; rewriting would drop them. "
+                         f"Add `providers.{PROVIDER}.apiKey: \"{key_command()}\"` by hand", 2)
+    doc.setdefault("providers", {})
+    if doc["providers"] is None:
+        doc["providers"] = {}
+    doc["providers"].setdefault(PROVIDER, {})
+    if doc["providers"][PROVIDER] is None:
+        doc["providers"][PROVIDER] = {}
+    doc["providers"][PROVIDER]["apiKey"] = key_command()
+    try:
+        body = json.dumps(doc, indent=2)
+    except (TypeError, ValueError, RecursionError):  # a YAML date, a self-reference, deep nesting
+        raise Refuse(f"omp-setup: {MODELS_YML} holds a value JSON cannot represent; "
+                     f"add `providers.{PROVIDER}.apiKey: \"{key_command()}\"` by hand", 2)
+    os.makedirs(AGENT_DIR, mode=0o700, exist_ok=True)
+    payload = MARKER + "\n" + body + "\n"
+    fd, tmp = tempfile.mkstemp(prefix=".models.yml.", dir=AGENT_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, MODELS_YML)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+# ── verbs ────────────────────────────────────────────────────────────────────
+def collect():
+    doc, kind, text, models_drift = models_state()
+    harness = derived_roles()
+    current = read_roles()
+    want, role_drift = plan_roles(current, harness)
+    return (doc, kind, text, models_drift), (current, want, role_drift)
+
+
+def cmd_apply():
+    if not omp_present():
+        return 0  # standalone-client invariant: no omp → nothing to do, no dirs created
+    (doc, kind, text, models_drift), (current, want, role_drift) = collect()
+    if models_drift:
+        write_models(doc, kind, text)
+        print(f"omp-setup: {models_drift}")
+    if role_drift:
+        write_roles(want)
+        for line in role_drift:
+            print(f"omp-setup: {line}")
+    if not models_drift and not role_drift:
+        print("omp-setup: up to date")
+    target = key_command()[1:].split(" ")[0]
+    if not os.access(target, os.X_OK):
+        print(f"omp-setup: warning — key command target {target} is not executable yet "
+              "(run ./install.sh)", file=sys.stderr)
+    if not load_key():
+        print(f"omp-setup: warning — no '{PROVIDER}' key in {AUTH_JSON}; omp cannot authenticate",
+              file=sys.stderr)
+    return 0
+
+
+def cmd_check():
+    if not omp_present():
+        return 0
+    (_, _, _, models_drift), (_, _, role_drift) = collect()
+    drift = ([models_drift] if models_drift else []) + role_drift
+    for line in drift:
+        print(f"drift: {line}")
+    return 1 if drift else 0
+
+
+def lock():
+    for path in LOCK_CANDIDATES:
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh), os.path.realpath(path)
+    raise Refuse("omp-setup: deploy/omp.lock not found", 1)
+
+
+def target_triple():
+    system = {"Linux": "linux", "Darwin": "macos"}.get(platform.system())
+    machine = platform.machine().lower()
+    arch = {"x86_64": "x86_64", "amd64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}.get(machine)
+    if not system or not arch:
+        raise Refuse(f"omp-setup: unsupported platform {platform.system()}/{machine}", 1)
+    return f"{system}-{arch}"
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def installed_version():
+    omp = omp_bin()
+    if not omp:
+        return None
+    try:
+        out = subprocess.run([omp, "--version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return "unrunnable"
+    return out.stdout.strip().split("/")[-1] if out.returncode == 0 else "unrunnable"
+
+
+def cmd_status(as_json):
+    info = {"omp": omp_bin(), "version": installed_version(), "agent_dir": AGENT_DIR}
+    try:
+        data, _ = lock()
+        info["lock_version"] = data.get("version")
+    except Refuse:
+        info["lock_version"] = None
+    if omp_present():
+        try:
+            (_, _, _, models_drift), (current, _, role_drift) = collect()
+            info["models_yml"] = "ok" if not models_drift else "drift"
+            info["roles"] = current
+            info["role_drift"] = role_drift
+        except Refuse as exc:
+            info["error"] = str(exc)
+    info["key_source"] = "present" if load_key() else "missing"
+    hooks = os.path.join(AGENT_DIR, "hooks")
+    info["hooks"] = sorted(
+        os.path.relpath(os.path.join(d, f), hooks)
+        for d, _, files in os.walk(hooks) for f in files if f.startswith("orchestratormaxxing-")
+    ) if os.path.isdir(hooks) else []
+    agents_md = os.path.join(AGENT_DIR, "AGENTS.md")
+    info["doctrine_pointer"] = (os.path.isfile(agents_md) and
+                                "orchestratormaxxing:orchestrator:begin" in open(agents_md, encoding="utf-8").read())
+    if as_json:
+        print(json.dumps(info, indent=2))
+    else:
+        for k, v in info.items():
+            print(f"{k}: {v}")
+    return 0
+
+
+def cmd_roles():
+    for role, model in {**derived_roles(), **standard_roles(derived_roles())}.items():
+        print(f"{role}\t{model}")
+    return 0
+
+
+def cmd_install(confirm):
+    data, lock_path = lock()
+    version = data["version"]
+    target = target_triple()
+    expected = (data.get("sha256") or {}).get(target)
+    if not expected:
+        raise Refuse(f"omp-setup: {lock_path} pins no sha256 for {target}", 1)
+    dest_dir = os.path.join(HOME, ".local", "bin")
+    dest = os.path.join(dest_dir, "omp")
+    if os.path.isfile(dest) and sha256_file(dest) == expected:
+        print(f"omp-setup: omp {version} already installed at {dest} (sha256 matches lock)")
+        return 0
+    if not confirm:
+        raise Refuse(f"omp-setup install: downloads omp {version} ({target}) into {dest}; "
+                     "re-run with --confirm", 3)
+    api = data["build_api"].format(version=version, target=target)
+    with urllib.request.urlopen(api, timeout=60) as resp:
+        build = json.load(resp)
+    url = build.get("download") or ""
+    if not url.startswith("https://"):
+        raise Refuse("omp-setup: build API returned no https download URL", 1)
+    os.makedirs(dest_dir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".omp.download.", dir=dest_dir)
+    os.close(fd)
+    try:
+        with urllib.request.urlopen(url, timeout=600) as resp, open(tmp, "wb") as out:
+            shutil.copyfileobj(resp, out, 1 << 20)
+        actual = sha256_file(tmp)
+        if actual != expected:
+            raise Refuse(f"omp-setup: sha256 mismatch for omp {version} {target}: "
+                         f"lock {expected}, got {actual} — refusing", 3)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    print(f"omp-setup: installed omp {version} → {dest} (sha256 verified against {lock_path})")
+    return 0
+
+
+def cmd_mcp_set(args):
+    """Upsert ONE named server in ~/.omp/agent/mcp.json (`mcpServers`). The named
+    server is owned (replaced wholesale); every other server is left byte-identical
+    in meaning. Used by install-fleet.sh for the fleet's stdio servers."""
+    if len(args) != 2:
+        raise Refuse("usage: omp-setup mcp-set <name> '<json server definition>'", 1)
+    name, raw = args
+    try:
+        definition = json.loads(raw)
+    except ValueError:
+        raise Refuse("omp-setup mcp-set: definition is not JSON", 1)
+    if not isinstance(definition, dict) or not (definition.get("command") or definition.get("url")):
+        raise Refuse("omp-setup mcp-set: definition needs `command` or `url`", 1)
+    if not omp_present():
+        return 0
+    path = os.path.join(AGENT_DIR, "mcp.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except FileNotFoundError:
+        doc = {}
+    except ValueError:
+        raise Refuse(f"omp-setup: {path} is not valid JSON; refusing to touch it", 2)
+    except RecursionError:
+        raise Refuse(f"omp-setup: {path} is nested too deeply; refusing to touch it", 2)
+    if not isinstance(doc, dict) or not isinstance(doc.setdefault("mcpServers", {}), dict):
+        raise Refuse(f"omp-setup: {path} has no `mcpServers` mapping; refusing", 2)
+    if doc["mcpServers"].get(name) == definition:
+        print(f"omp-setup: mcp {name} up to date")
+        return 0
+    doc["mcpServers"][name] = definition
+    os.makedirs(AGENT_DIR, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".mcp.json.", dir=AGENT_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+            fh.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    print(f"omp-setup: mcp {name} set in {path}")
+    return 0
+
+
+def main(argv):
+    args = [a for a in argv if a != "--json"]
+    as_json = "--json" in argv
+    verb = args[0] if args else "apply"
+    try:
+        if verb == "mcp-set":
+            return cmd_mcp_set(args[1:])
+        if verb == "apply":
+            return cmd_apply()
+        if verb in ("--check", "check"):
+            return cmd_check()
+        if verb == "status":
+            return cmd_status(as_json)
+        if verb == "roles":
+            return cmd_roles()
+        if verb == "key":
+            return cmd_key()
+        if verb == "install":
+            return cmd_install("--confirm" in args)
+        if verb in ("-h", "--help", "help"):
+            print(__doc__.strip())
+            return 0
+        print(f"omp-setup: unknown verb {verb!r} (apply|check|status|roles|key|install)",
+              file=sys.stderr)
+        return 1
+    except Refuse as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.code
+    except subprocess.TimeoutExpired as exc:
+        print(f"omp-setup: {os.path.basename(str(exc.cmd[0]))} timed out", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

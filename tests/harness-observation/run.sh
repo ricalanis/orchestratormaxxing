@@ -211,14 +211,100 @@ with tempfile.TemporaryDirectory(prefix="harness-observation-test-") as td:
     assert "deterministic fixture stdout" in failed["attempts"][0]["stdout_tail"]
     assert "deterministic fixture failure" in failed["attempts"][0]["stderr_tail"]
 
+    # An attempt must never leave a MISSING stage unexplained (lq-347293ea).
+    # "No stage was attributed" is the normal case (2 of ~75 contracts write
+    # markers at all) and is a different fact from "the trace existed and could
+    # not be read"; a bare last_stage=None read as the second, which is how a
+    # merely uninstrumented timeout got filed as an observer failure.
+    uninstrumented, _ = exercise("timeout-uninstrumented")
+    assert uninstrumented["outcome"] == "inconclusive", uninstrumented
+    assert [a["outcome"] for a in uninstrumented["attempts"]] == ["timeout", "timeout"]
+    assert all(a["last_stage"] is None for a in uninstrumented["attempts"]), uninstrumented
+    # WHICH source this is depends on whether the runner pre-creates the trace
+    # file. That is deliberately NOT frozen here: pre-creating it would be an
+    # improvement (it would let the observer tell a never-written trace from one
+    # removed after the fact), and a test must not promote today's choice into a
+    # requirement. What must hold is that the absence is explained and that no
+    # stage is invented.
+    assert all(a["stage_source"] in ("no-trace(ENOENT)", "trace-has-no-markers")
+               for a in uninstrumented["attempts"]), uninstrumented
 
-def main_case(issues, results):
+    # The no-markers source through the REAL runner, not only a direct call: a
+    # contract that creates its trace and writes nothing.
+    silent, _ = exercise("timeout-empty-trace")
+    assert silent["outcome"] == "inconclusive", silent
+    assert all(a["last_stage"] is None and a["stage_source"] == "trace-has-no-markers"
+               for a in silent["attempts"]), silent
+
+    # The invariant, over every result this contract produced: a stage exists if
+    # and only if it came from the trace, every attempt carries a non-empty
+    # source, and the pre-stamp seed never survives into a reported record.
+    for produced in (recovered, inconclusive, leaky, escaped, raced, leaked,
+                     uninstrumented, silent, failed):
+        for attempt in produced["attempts"]:
+            source = attempt["stage_source"]
+            assert isinstance(source, str) and source, \
+                f"{produced['id']}: attempt recorded no stage source: {attempt!r}"
+            assert source != "unstamped", \
+                f"{produced['id']}: observer never stamped this attempt: {attempt!r}"
+            if attempt["last_stage"] is None:
+                assert source != "trace", \
+                    f"{produced['id']}: missing stage claims it came from the trace"
+            else:
+                assert source == "trace", \
+                    f"{produced['id']}: stage present but not sourced from the trace"
+
+    # The sources, pinned directly on the function: attributed, read-but-silent,
+    # and the one case that IS an observability failure.
+    active_stage = module.get("_active_stage")
+    assert callable(active_stage), "harness-observation: _active_stage missing"
+    assert active_stage(str(base / "absent.trace")) == (None, "no-trace(ENOENT)")
+    empty_trace = base / "empty.trace"
+    empty_trace.write_text("")
+    assert active_stage(str(empty_trace)) == (None, "trace-has-no-markers")
+    blank_trace = base / "blank.trace"
+    blank_trace.write_text("BEGIN\nEND \n\n")
+    assert active_stage(str(blank_trace)) == (None, "trace-has-no-markers")
+    marked_trace = base / "marked.trace"
+    marked_trace.write_text("BEGIN a\nEND a\nBEGIN b\n")
+    assert active_stage(str(marked_trace)) == ("b", "trace")
+    unreadable_trace = base / "unreadable.trace"
+    unreadable_trace.mkdir()
+    unreadable = active_stage(str(unreadable_trace))
+    assert unreadable[0] is None and unreadable[1].startswith("trace-unreadable("), unreadable
+
+    # A contract-authored stage may collide with any source label and must still
+    # read as an attributed stage: the source is the observer's field, so the
+    # two namespaces cannot be confused. A single in-band sentinel string would
+    # have been forgeable exactly here.
+    forging_trace = base / "forging.trace"
+    forging_trace.write_text("BEGIN no-trace(ENOENT)\n")
+    assert active_stage(str(forging_trace)) == ("no-trace(ENOENT)", "trace")
+    forging_trace.write_text("BEGIN unstamped\n")
+    assert active_stage(str(forging_trace)) == ("unstamped", "trace")
+
+    # A trace written and then removed, and a dangling symlink, are ENOENT too,
+    # so they land on the same measured source. That is deliberate: the observer
+    # cannot distinguish "never written" from "written then lost", so it must not
+    # claim either — and above all must not invent a stage it could not read.
+    vanished = base / "vanished.trace"
+    vanished.write_text("BEGIN gone-with-the-file\n")
+    vanished.unlink()
+    assert active_stage(str(vanished)) == (None, "no-trace(ENOENT)")
+    dangling = base / "dangling.trace"
+    dangling.symlink_to(base / "no-such-target")
+    assert active_stage(str(dangling)) == (None, "no-trace(ENOENT)")
+
+
+def main_case(issues, results, json_mode=True):
     globals_ = main.__globals__
     old_audit = globals_["audit"]
     old_argv = sys.argv
     out = io.StringIO()
-    globals_["audit"] = lambda _root: (issues, results)
-    sys.argv = ["harness-verify", "--repo", str(root), "--json"]
+    # 3-tuple: the third value is the actionable-issue-key set audit() now returns.
+    globals_["audit"] = lambda _root: (issues, results, set())
+    sys.argv = (["harness-verify", "--repo", str(root)]
+                + (["--json"] if json_mode else []))
     try:
         with contextlib.redirect_stdout(out):
             try:
@@ -230,7 +316,7 @@ def main_case(issues, results):
     finally:
         globals_["audit"] = old_audit
         sys.argv = old_argv
-    return rc, json.loads(out.getvalue())
+    return rc, (json.loads(out.getvalue()) if json_mode else out.getvalue())
 
 
 rc, report = main_case([], [{"id": "x", "outcome": "recovered", "attempts": [{}, {}]}])
@@ -239,6 +325,32 @@ rc, report = main_case([], [{"id": "x", "outcome": "inconclusive", "attempts": [
 assert rc == 2 and report["inconclusive"] == 1 and report["errors"] == 0
 rc, report = main_case([("error", "bin/x", "measured")], [])
 assert rc == 1 and report["errors"] == 1 and report["issues"][0]["key"] == "issue:bin/x:measured"
+
+# The REPORT is the surface the flaw was filed from: a human read
+# "stages=[None, None]" as a broken observer. Verifying only the JSON record
+# would leave the sentence that caused the misattribution untested.
+rc, text = main_case([], [{
+    "id": "uninstrumented-contract", "outcome": "inconclusive",
+    "attempts": [{"last_stage": None, "stage_source": "no-trace(ENOENT)"},
+                 {"last_stage": None, "stage_source": "no-trace(ENOENT)"}],
+}], json_mode=False)
+assert rc == 2, text
+assert "stages=['<no-trace(ENOENT)>', '<no-trace(ENOENT)>']" in text, text
+assert "stages=[None" not in text, text
+
+rc, text = main_case([], [{
+    "id": "attributed-contract", "outcome": "recovered",
+    "attempts": [{"last_stage": "waiting-child", "stage_source": "trace"}],
+}], json_mode=False)
+assert rc == 0 and "stages=['waiting-child']" in text, text
+
+# A record written before this field existed (or by any future producer that
+# omits it) must still print an explanation instead of a bare None.
+rc, text = main_case([], [{"id": "fieldless", "outcome": "inconclusive",
+                           "attempts": [{}, {}]}], json_mode=False)
+assert rc == 2, text
+assert "stages=['<unknown>', '<unknown>']" in text, text
+assert "stages=[None" not in text, text
 
 print("harness-observation contract: PASS")
 PY

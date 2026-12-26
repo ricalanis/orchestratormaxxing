@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "--url",
+  "http://127.0.0.1:{PORT}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "codex-reply.txt": "{\"id\": {ID}, \"result\": {\"rateLimits\": {\"limitId\": \"codex\", \"limitName\": null, \"primary\": {\"usedPercent\": 69, \"windowDurationMins\": 10080, \"resetsAt\": 1766900000}, \"secondary\": {\"usedPercent\": 12, \"windowDurationMins\": 300, \"resetsAt\": 1766600000}}}}"
+ },
+ "id": "capacity-text-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "the ugliness is in the Hermes usage reply",
+ "origin": "synthetic",
+ "serve": {
+  "/api/usage": "base64:eyJjbGF1ZGUiOiB7ImF2YWlsYWJsZSI6IHRydWUsICJsaW1pdHMiOiB77aCAIndlZWtseSI6IHsicGN0IjogNDEuNSwgInJlc2V0c19hdCI6ICIyMDI2LTEyLTI4VDA3OjAwOjAwWiJ9LCAic2Vzc2lvbiI6IHsicGN0IjogMTIsICJyZXNldHNfYXQiOiAiMjAyNi0xMi0yNFQxODowMDowMFoifSwgInJhdyI6IFt7ImtpbmQiOiAid2Vla2x5X3Njb3BlZCIsICJsYWJlbCI6ICJGYWJsZSIsICJwY3QiOiAzMCwgInJlc2V0c19hdCI6ICIyMDI2LTEyLTI4VDA3OjAwOjAwWiJ9XX19LCAib2xsYW1hIjogeyJhdmFpbGFibGUiOiB0cnVlLCAiY2FwYWNpdHkiOiB7IndlZWtseSI6IHsicGN0IjogNiwgInJlc2V0c19hdCI6ICIyMDI2LTEyLTI4VDAwOjAwOjAwWiJ9LCAic2Vzc2lvbiI6IHsicGN0IjogMSwgInJlc2V0c19hdCI6IG51bGx9LCAidGllciI6ICJwcm8ifX19"
+ },
+ "stdin": "",
+ "surface": "bin/capacity"
+}

@@ -7,7 +7,7 @@ Run one propose -> evaluate -> select round. The primary Codex thread owns decom
 
 1. MINE
    - Read `bin/loop-queue list` first. Recurrences outrank new items. Claim exactly one item.
-   - If the queue is empty, inspect `bin/harness-verify --json`, `bin/mem-audit --json`, the user's explicit focus, and optionally `bin/harness-scan --days 7`. Enqueue only a concrete finding supported by one of those signals; an empty result means stop without a round.
+   - If the queue is empty, inspect `bin/harness-verify --json`, the user's explicit focus, and optionally `bin/harness-scan --days 7`. Enqueue only a concrete finding supported by one of those signals; an empty result means stop without a round.
    - Attribute the flaw to one ETCLOVG layer and state it in one line. If `harness-verify` is already red for an unrelated reason, halt and report it; never auto-repair the guard.
 2. PROPOSE
    - For a bounded non-doctrine flaw, ask 2-3 different heavy Ollama families for scoped candidate diffs in parallel. Direct `oll` calls are preferred; each prompt includes the flaw-specific contract and a commitment ledger: added assumptions, exceptions/special cases, and narrowed supported states/inputs. Diff size limits blast radius but is not selection evidence.

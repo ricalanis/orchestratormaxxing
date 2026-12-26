@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compact Claude, Ollama Cloud, and Codex rate-limit status.
+"""Compact Claude, Ollama Cloud, Codex, OpenCode Go and Antigravity rate limits.
 
 Integration decision: ADOPT Codex app-server's structured rate-limit method and
-EXTEND Hermes's existing usage API; do not scrape terminal text or duplicate
-provider credentials here.
+ADOPT Ollama Cloud balance and 24h usage on the default Hermes host. Custom
+Hermes URLs stay self-contained. Reuse OpenCode auth or OLLAMA_API_KEY.
+Hermes provides Claude and fallback Ollama limits.
 
 Hermes runs on Ubuntu loopback. On macOS, the Hermes read re-executes a hidden
 JSON verb of this same tool on Ubuntu over Tailscale SSH; Codex stays local to
@@ -15,8 +16,12 @@ No dashboard port is published to the tailnet.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import tempfile
+import textwrap
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import select
@@ -25,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 import urllib.error
@@ -174,6 +180,14 @@ def _http_error(exc: Exception) -> str:
     return type(exc).__name__
 
 
+def _finite(literal: str) -> float:
+    """json.loads hook: NaN, Infinity and 1e999 make a provider reply unreadable."""
+    number = float(literal)
+    if not math.isfinite(number):
+        raise json.JSONDecodeError("number is not finite", literal, 0)
+    return number
+
+
 def _http_json(base_url: str, path: str, method: str, timeout: float) -> dict[str, Any]:
     url = base_url.rstrip("/") + path
     headers = {"Accept": "application/json"}
@@ -197,16 +211,90 @@ def _http_json(base_url: str, path: str, method: str, timeout: float) -> dict[st
         body = response.read(MAX_HTTP_BYTES + 1)
     if len(body) > MAX_HTTP_BYTES:
         raise CapacityError("response exceeds 4 MiB")
-    value = json.loads(body.decode("utf-8"))
+    value = json.loads(body.decode("utf-8"), parse_float=_finite, parse_constant=_finite)
     if not isinstance(value, dict):
         raise CapacityError("JSON response is not an object")
     return value
 
 
+def _cloud_read(path: str, key: str, timeout: float) -> dict:
+    request = urllib.request.Request("https://ollama.com/api/" + path)
+    # Do not forward credentials to a redirected host.
+    request.add_unredirected_header("Authorization", "Bearer " + key)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        body = response.read(MAX_HTTP_BYTES + 1)
+    if len(body) > MAX_HTTP_BYTES:
+        raise CapacityError("response exceeds 4 MiB")
+    value = json.loads(body)
+    if path == "balance":
+        windows = {}
+        for name in ("weekly", "session"):
+            window = value["included"][name]
+            remaining = window["remaining_percent"]
+            if type(remaining) not in (int, float) or not 0 <= remaining <= 100:
+                raise CapacityError("invalid remaining percentage")
+            reset = window.get("resets_at")
+            if reset is not None:
+                datetime.fromisoformat(reset.replace("Z", "+00:00"))
+            windows[name] = {"pct": round(100 - remaining, 6), "resets_at": reset}
+        return windows
+    totals = value["totals"]
+    fields = ("request_count", "input_tokens", "cached_input_tokens", "output_tokens", "usage_usd")
+    if type(totals["request_count"]) is not int or totals["request_count"] < 0:
+        raise CapacityError("invalid request count")
+    return {k: totals[k] for k in fields if type(totals.get(k)) in (int, float)
+            and 0 <= totals[k] < float("inf")}
+
+
+def _cloud_snapshot(timeout: float) -> dict:
+    key = os.environ.get("OLLAMA_API_KEY", "").strip()
+    if not key:
+        try:
+            auth = Path.home() / ".local/share/opencode/auth.json"
+            key = json.loads(auth.read_text())["ollama-cloud"]["key"].strip()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+    if not key:
+        return {}
+    # Share the recommended one-minute polling interval with tmux and short loops.
+    account = hashlib.sha256(key.encode()).hexdigest()[:16]
+    cache = Path.home() / ".cache/orchestratormaxxing" / f"ollama-{account}.json"
+    try:
+        saved = json.loads(cache.read_text())
+        previous = saved["snapshot"]
+        if (isinstance(previous, dict) and ("balance" in previous or "balance_error" in previous)
+                and 0 <= time.time() - saved["ts"] < saved["ttl"]):
+            return previous
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    snapshot = {}
+    ttl = 60
+    for field, path in (("balance", "balance"), ("usage_24h", "usage?range=24h")):
+        try:
+            snapshot[field] = _cloud_read(path, key, timeout)
+        except Exception as exc:
+            snapshot[field + "_error"] = _http_error(exc)
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+                retry = exc.headers.get("Retry-After", "") if exc.headers else ""
+                if retry.isdecimal() and len(retry) <= 8:
+                    ttl = max(ttl, int(retry))
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=cache.parent, delete=False) as tmp:
+            json.dump({"ts": time.time(), "ttl": ttl, "snapshot": snapshot}, tmp)
+        os.replace(tmp.name, cache)
+    except OSError:
+        pass
+    return snapshot
+
+
 def _fetch_hermes(base_url: str, refresh: bool, timeout: float):
     refresh_errors: dict[str, str] = {}
+    cloud = _cloud_snapshot(timeout) if base_url == DEFAULT_HERMES_URL else {}
     if refresh:
         for provider in ("claude", "ollama"):
+            if provider == "ollama" and "balance" in cloud:
+                continue
             try:
                 result = _http_json(
                     base_url, f"/api/usage/refresh-{provider}", "POST", timeout,
@@ -216,9 +304,22 @@ def _fetch_hermes(base_url: str, refresh: bool, timeout: float):
             except Exception as exc:  # each refresh degrades independently
                 refresh_errors[provider] = _http_error(exc)
     try:
-        return _http_json(base_url, "/api/usage", "GET", timeout), refresh_errors, None
+        data = _http_json(base_url, "/api/usage", "GET", timeout)
+        error = None
     except Exception as exc:
-        return {}, refresh_errors, f"Hermes usage unavailable: {_http_error(exc)}"
+        data, error = {}, f"Hermes usage unavailable: {_http_error(exc)}"
+    if cloud:
+        old = data.get("ollama")
+        old = old if isinstance(old, dict) else {}
+        if "balance" in cloud:
+            prior = old.get("capacity")
+            tier = prior.get("tier") if isinstance(prior, dict) else None
+            old = {"available": True, "capacity": {
+                **cloud["balance"], "source": "ollama_api", "tier": tier}}
+        else:
+            refresh_errors["ollama"] = cloud["balance_error"]
+        data["ollama"] = {**old, **{k: v for k, v in cloud.items() if k.startswith("usage_")}}
+    return data, refresh_errors, error
 
 
 def _normalize_claude(payload: Any, shared_error: str | None,
@@ -267,22 +368,27 @@ def _normalize_claude(payload: Any, shared_error: str | None,
 
 def _normalize_ollama(payload: Any, shared_error: str | None,
                       refresh_error: str | None) -> dict[str, Any]:
-    if shared_error:
-        return _unavailable(shared_error)
-    if not isinstance(payload, dict) or payload.get("available") is False:
-        return _unavailable("Ollama limits unavailable from Hermes")
+    payload = payload if isinstance(payload, dict) else {}
     capacity = payload.get("capacity")
-    if not isinstance(capacity, dict):
-        return _unavailable("Ollama capacity missing from Hermes")
+    activity = {}
+    totals = payload.get("usage_24h")
+    if isinstance(totals, dict) and type(totals.get("request_count")) is int:
+        activity["usage_24h"] = totals
+    elif payload.get("usage_24h_error"):
+        activity["usage_24h_error"] = payload["usage_24h_error"]
+    if payload.get("available") is False or not isinstance(capacity, dict):
+        return {**_unavailable(refresh_error or shared_error or "Ollama limits unavailable from Hermes"),
+                **activity}
     weekly = _window(capacity.get("weekly"))
     session = _window(capacity.get("session"))
     if weekly["used_percent"] is None and session["used_percent"] is None:
-        return _unavailable("Ollama percentages missing from Hermes")
+        return {**_unavailable("Ollama percentages missing from Hermes"), **activity}
     return {
         "available": True,
         "status": _status([weekly["used_percent"], session["used_percent"]]),
         "weekly": weekly,
         "session": session,
+        **activity,
         "source": capacity.get("source"),
         "tier": capacity.get("tier"),
         "refresh_error": refresh_error or capacity.get("refresh_error"),
@@ -302,15 +408,20 @@ def _read_rpc(process: subprocess.Popen, request_id: int, deadline: float) -> di
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise CapacityError("Codex app-server timed out")
-        ready, _, _ = select.select([process.stdout], [], [], remaining)
+        # Darwin rejects some waits allowed by threading.TIMEOUT_MAX. Bound
+        # each select call and keep the same monotonic deadline across waits.
+        ready, _, _ = select.select([process.stdout], [], [], min(remaining, 3600.0))
         if not ready:
-            raise CapacityError("Codex app-server timed out")
-        line = process.stdout.readline()
+            continue
+        try:
+            line = process.stdout.readline()
+        except UnicodeDecodeError:
+            raise CapacityError("Codex app-server reply is not UTF-8")
         if not line:
             raise CapacityError("Codex app-server closed early")
         try:
-            message = json.loads(line)
-        except json.JSONDecodeError:
+            message = json.loads(line, parse_float=_finite, parse_constant=_finite)
+        except ValueError:  # not JSON, or an integer past Python's digit limit
             continue
         if isinstance(message, dict) and message.get("id") == request_id:
             if "error" in message:
@@ -413,6 +524,80 @@ def _fetch_codex(executable: str, timeout: float) -> dict[str, Any]:
     }
 
 
+def _personal_usage(command: list[str], timeout: float, **options: Any) -> dict:
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, check=True, timeout=timeout, **options)
+    if len(result.stdout) > MAX_HTTP_BYTES:
+        raise ValueError("Oversized quota report")
+    return json.loads(result.stdout)
+
+
+def _opencode_go(timeout: float) -> dict:
+    try:
+        data = _personal_usage(["omp", "usage", "--provider", "opencode-go", "--json", "--no-extensions"], timeout)
+        report, = [r for r in data["reports"] if r.get("provider") == "opencode-go"]
+        observed = report["fetchedAt"]
+        if type(observed) is not int or not 0 < observed <= time.time() * 1000 + 60000:
+            raise ValueError("Invalid quota timestamp")
+        plan = (report.get("metadata") or {}).get("planType")
+        plans = {"OpenCode Go": "Go", "OpenCode Go Plus": "Go Plus", "OpenCode Go Teams": "Go Teams",
+                 "Go": "Go", "Go Plus": "Go Plus", "Go Teams": "Go Teams"}
+        windows = {}
+        for limit in report["limits"]:
+            key = {"5h": "session", "7d": "weekly", "monthly": "monthly"}.get(limit["window"]["id"])
+            scope, amount = limit["scope"], limit["amount"]
+            if not key or scope.get("provider") != "opencode-go" or scope.get("shared") is not True:
+                continue
+            used, reset = amount["used"], limit["window"]["resetsAt"]
+            if (key in windows or amount.get("unit") != "percent" or type(used) is not int
+                    or not 0 <= used <= 100 or type(reset) is not int or reset <= 0):
+                raise ValueError("Invalid allowance")
+            windows[key] = {"used_percent": used, "resets_at": reset}
+        if len(windows) != 3:
+            raise ValueError("Incomplete allowance")
+        return {"available": True, "source": "omp-usage", "scope": "shared", "plan": plans.get(plan),
+                "observed_at": observed, "stale": time.time() * 1000 - observed > 300000,
+                "status": _status([w["used_percent"] for w in windows.values()]), **windows}
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, AttributeError):
+        return _unavailable("OpenCode Go usage unavailable")
+
+
+def _antigravity(timeout: float) -> dict:
+    root = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3").expanduser() / "userdata"
+    key = hashlib.sha256(b"antigravity").hexdigest()
+    profile = root / "providers/antigravity" / key / "antigravity-acp"
+    try:
+        if not profile.is_dir():
+            return _unavailable("Antigravity profile unavailable")
+        # Point the native usage command at T3's local ACP profile, never the shell's default login.
+        with tempfile.TemporaryDirectory() as home:
+            gemini = Path(home) / ".gemini"
+            gemini.mkdir()
+            (gemini / "antigravity-cli").symlink_to(profile, target_is_directory=True)
+            env = {"PATH": os.environ["PATH"], "HOME": home, "GEMINI_HOME": str(gemini),
+                   "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "NO_COLOR": "1"}
+            report = _personal_usage(["agy", "usage", "--json"], timeout, cwd=home, env=env)
+        if report["status"] != "SUCCESS" or report["command"]["name"] != "usage":
+            raise ValueError("Missing usage report")
+        windows = []
+        for group in report["command"]["data"]["groups"]:
+            for bucket in group["buckets"]:
+                label = {"weekly": "Weekly", "5h": "5-hour"}.get(bucket["window"])
+                remaining = bucket.get("remaining_fraction")
+                if not label or type(remaining) not in (int, float) or not 0 <= remaining <= 1:
+                    continue
+                windows.append({"label": group["name"] + " · " + label,
+                                "used_percent": round(100 * (1 - remaining), 1),
+                                "resets_at": bucket.get("reset_time")})
+        if not windows:
+            raise ValueError("No usage windows")
+        return {"available": True, "source": "antigravity_cli", "scope": "personal", "stale": False,
+                "observed_at": datetime.now(LOCAL_TZ).isoformat(), "windows": windows,
+                "status": _status([w["used_percent"] for w in windows])}
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, AttributeError):
+        return _unavailable("Antigravity usage unavailable")
+
+
 def _pct(value: Any) -> str:
     number = _number(value)
     if number is None:
@@ -450,85 +635,147 @@ def _reset(value: Any) -> str:
 
 
 def _provider_icon(status: str) -> str:
-    return {"ok": "✅", "warning": "⚠️", "critical": "🔴"}.get(status, "⚪")
+    return {"ok": "🟢", "warning": "🟡", "critical": "🔴"}.get(status, "⚪")
 
 
-def _refresh_note(provider: dict[str, Any]) -> str:
-    return " · refresh failed" if provider.get("refresh_error") else ""
+def _usage_pct(window: dict) -> str:
+    value = window.get("used_percent")
+    return "—" if value is None else f"{_pct(value)}%"
+
+
+def _provider_rows(providers: dict):
+    """Yield the common columns and supplementary text in display order."""
+    names = {"claude": "Claude", "ollama": "Ollama", "codex": "Codex",
+             "opencode-go": "OpenCode Go", "antigravity": "Antigravity"}
+    for key, name in sorted(names.items(), key=lambda pair: pair[1].casefold()):
+        if key not in providers:
+            continue
+        item = providers[key]
+        notes = []
+        if key == "ollama":
+            if "usage_24h" in item:
+                notes.append(f"{item['usage_24h']['request_count']:,} requests/24h")
+            elif "usage_24h_error" in item:
+                notes.append("24h usage unavailable")
+        if not item["available"]:
+            yield name, "unavailable", {}, {}, [item["error"], *notes]
+            continue
+
+        weekly, session = item.get("weekly", {}), item.get("session", {})
+        if key == "claude":
+            scoped = item["scoped"]
+            notes.append(f"{_usage_pct(scoped)} {scoped['label']}")
+        elif key == "codex":
+            credits = item["credits"]
+            balance = credits["balance"]
+            if credits["unlimited"]:
+                notes.append("unlimited credits")
+            elif balance is None:
+                notes.append("credits —")
+            else:
+                # Only trim the display precision. JSON retains the original balance.
+                try:
+                    balance = f"{float(balance):.2f}".rstrip("0").rstrip(".")
+                except (ValueError, TypeError):
+                    pass
+                notes.append(f"{balance} credits")
+            count = item.get("reset_credits")
+            notes.append("resets —" if count is None else f"{count} reset{'' if count == 1 else 's'}")
+        elif key == "opencode-go":
+            if item.get("plan"):
+                name = "OpenCode " + item["plan"]
+            if item.get("stale"):
+                notes.append("stale")
+            weekly = {**weekly, "resets_at": weekly["resets_at"] / 1000}
+            monthly = item["monthly"]
+            notes.append(f"{_usage_pct(monthly)} monthly (↻ {_reset(monthly['resets_at'] / 1000)})")
+            notes.append(f"5h ↻ {_reset(session['resets_at'] / 1000)}")
+        elif key == "antigravity":
+            groups = {}
+            for window in item["windows"]:
+                group, _, period = window["label"].rpartition(" · ")
+                groups.setdefault(group, {})[period] = window
+            for group, windows in groups.items():
+                session = windows.get("5-hour", {})
+                details = [group.removesuffix(" Models")]
+                if session.get("resets_at"):
+                    details.append(f"5h ↻ {_reset(session['resets_at'])}")
+                status = _status([w["used_percent"] for w in windows.values()])
+                yield name, status, windows.get("Weekly", {}), session, details
+            continue
+        if item.get("refresh_error"):
+            notes.append("refresh failed")
+        yield name, item["status"], weekly, session, notes
 
 
 def _render_text(report: dict[str, Any]) -> str:
-    providers = report["providers"]
-    critical = any(item.get("status") == "critical" for item in providers.values())
-    prefix = "🚨" if critical else "⚡"
+    rows = list(_provider_rows(report["providers"]))
+    width = shutil.get_terminal_size(fallback=(120, 24)).columns
     generated = datetime.fromisoformat(report["generated_at"])
+    prefix = "🚨" if report["status"] == "critical" else "⚡"
     lines = [f"{prefix} Capacity — {generated.strftime('%H:%M')} MT", ""]
 
-    claude = providers["claude"]
-    if claude["available"]:
-        scoped = claude["scoped"]
-        lines.append(
-            f"{_provider_icon(claude['status'])} Claude  {_bar(claude['weekly']['used_percent'])}  "
-            f"{_pct(claude['weekly']['used_percent'])}% weekly · "
-            f"{_pct(claude['session']['used_percent'])}% session · "
-            f"{_pct(scoped['used_percent'])}% {scoped['label']}"
-            f"{_refresh_note(claude)}"
-        )
-    else:
-        lines.append(f"⚪ Claude  unavailable — {claude['error']}")
-
-    ollama = providers["ollama"]
-    if ollama["available"]:
-        lines.append(
-            f"{_provider_icon(ollama['status'])} Ollama  {_bar(ollama['weekly']['used_percent'])}  "
-            f"{_pct(ollama['weekly']['used_percent'])}% weekly · "
-            f"{_pct(ollama['session']['used_percent'])}% session"
-            f"{_refresh_note(ollama)}"
-        )
-    else:
-        lines.append(f"⚪ Ollama  unavailable — {ollama['error']}")
-
-    codex = providers["codex"]
-    if codex["available"]:
-        credits = codex["credits"]
-        if credits["unlimited"]:
-            credit_text = "unlimited credits"
-        elif credits["balance"] is not None:
-            credit_text = f"{credits['balance']} credits"
+    # Use single-codepoint status circles with a consistent two-cell display width.
+    name_width = max([len("Provider"), *(len(row[0]) for row in rows)])
+    header = f"   {'Provider':<{name_width}}  {'Weekly usage':<17}"
+    session_inline = len(header) + 9 <= width
+    if session_inline:
+        header += "  Session"
+    reset_width = max([12, *(len(_reset(row[2].get("resets_at"))) for row in rows)])
+    reset_inline = len(header) + 2 + reset_width <= width
+    if reset_inline:
+        header += f"  {'Weekly reset':<{reset_width}}"
+    detail_width = max([7, *(len(" · ".join(row[4])) for row in rows if row[1] != "unavailable")])
+    details_inline = reset_inline and len(header) + 2 + detail_width <= width
+    lines.append((header + ("  Details" if details_inline else "")).rstrip())
+    for name, status, weekly, session, notes in rows:
+        lead = f"{_provider_icon(status)} {name:<{name_width}}  "
+        if status == "unavailable":
+            line = lead + "unavailable"
         else:
-            credit_text = "credits —"
-        reset_count = codex.get("reset_credits")
-        reset_text = "resets —" if reset_count is None else (
-            f"{reset_count} reset" if reset_count == 1 else f"{reset_count} resets"
-        )
-        lines.append(
-            f"{_provider_icon(codex['status'])} Codex   {_bar(codex['weekly']['used_percent'])}  "
-            f"{_pct(codex['weekly']['used_percent'])}% weekly · {credit_text} · {reset_text}"
-        )
-    else:
-        lines.append(f"⚪ Codex   unavailable — {codex['error']}")
-
-    reset_parts = []
-    if claude["available"]:
-        reset_parts.append(f"Claude {_reset(claude['weekly']['resets_at'])}")
-    if ollama["available"]:
-        reset_parts.append(f"Ollama {_reset(ollama['weekly']['resets_at'])}")
-    if codex["available"]:
-        reset_parts.append(f"Codex {_reset(codex['weekly']['resets_at'])}")
-    lines.append("Resets: " + (" · ".join(reset_parts) if reset_parts else "unavailable"))
+            bar = _bar(weekly.get("used_percent")) if weekly.get("used_percent") is not None else " " * 10
+            line = f"{lead}{bar} {_usage_pct(weekly):>6}"
+            if session_inline:
+                line += f"  {_usage_pct(session):>7}"
+            else:
+                notes.insert(0, f"{_usage_pct(session)} session")
+            reset = _reset(weekly.get("resets_at"))
+            if reset_inline:
+                line += f"  {reset:<{reset_width}}"
+            else:
+                notes.insert(0, f"Weekly reset {reset}")
+            if details_inline and notes:
+                line += "  " + " · ".join(notes)
+                notes = []
+        lines.append(line.rstrip())
+        if notes:
+            indent = " " * (name_width + 5 if width >= 70 else 3)
+            detail = ""
+            for note in notes:
+                if detail and len(indent + detail + " · " + note) > width:
+                    lines.append(indent + detail)
+                    detail = ""
+                if len(indent + note) > width:
+                    lines.extend(textwrap.wrap(note, width=width, initial_indent=indent,
+                                               subsequent_indent=indent, break_on_hyphens=False))
+                else:
+                    detail = f"{detail} · {note}" if detail else note
+            if detail:
+                lines.append(indent + detail)
     return "\n".join(lines)
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="capacity",
-        description="Show Claude, Ollama Cloud, and Codex subscription capacity.",
+        description="Show Claude, Ollama Cloud, Codex, OpenCode Go and Antigravity subscription capacity.",
         epilog="Exit codes: 0 at least one provider available; 1 all unavailable; 2 usage error.",
     )
     parser.add_argument("--json", action="store_true", help="emit stable machine-readable JSON")
     parser.add_argument(
-        "--refresh", action="store_true",
-        help="refresh Claude and Ollama through Hermes before reading limits",
+        # --no-refresh is the explicit default; T3's omaxx capacity probe passes it.
+        "--refresh", action=argparse.BooleanOptionalAction, default=False,
+        help="refresh Hermes limits (Ollama Cloud polls at most once per minute per cache)",
     )
     parser.add_argument(
         "--url", default=os.environ.get("CAPACITY_HERMES_URL", DEFAULT_HERMES_URL),
@@ -549,6 +796,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(raw_argv)
     if args.timeout <= 0:
         _parser().error("--timeout must be positive")
+    if not args.timeout <= threading.TIMEOUT_MAX:  # also true for NaN
+        _parser().error("--timeout must be a number of seconds the system can wait")
     try:
         remote_hermes = _should_route_remote(args.local, _url_is_explicit(raw_argv))
     except CapacityError as exc:
@@ -582,6 +831,19 @@ def main(argv: list[str] | None = None) -> int:
             os.environ.get("CAPACITY_CODEX_BIN", "codex"), args.timeout,
         ),
     }
+    if not remote_hermes and not _url_is_explicit(raw_argv):
+        agy = _antigravity(args.timeout + 3)
+        if not args.json and agy["available"]:
+            # Keep the terminal bar and alerts scoped to Gemini. JSON retains all groups.
+            gemini = [w for w in agy["windows"]
+                      if w["label"].partition(" · ")[0].casefold().startswith("gemini")]
+            if gemini:
+                agy["windows"] = gemini
+                agy["status"] = _status([w["used_percent"] for w in gemini])
+            else:
+                agy = _unavailable("Antigravity Gemini usage unavailable")
+        providers["antigravity"] = agy
+        providers["opencode-go"] = _opencode_go(args.timeout + 3)
     available = [item for item in providers.values() if item.get("available")]
     statuses = [item["status"] for item in available]
     overall = (

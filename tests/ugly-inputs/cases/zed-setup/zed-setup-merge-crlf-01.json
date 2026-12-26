@@ -1,0 +1,28 @@
+{
+ "argv": [],
+ "dirs": [
+  "home/.config/zed"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/zed/settings.json": "{\r\n  \"edit_predictions\": {\r\n    \"provider\": \"ollama\"\r\n  },\r\n  \"agent\": {\r\n    \"default_model\": {\r\n      \"provider\": \"ollama\",\r\n      \"model\": \"kimi-k3\",\r\n      \"enable_thinking\": true\r\n    },\r\n    \"favorite_models\": [\r\n      {\r\n        \"provider\": \"ollama\",\r\n        \"model\": \"glm-5.2\"\r\n      }\r\n    ],\r\n    \"dock\": \"right\"\r\n  },\r\n  \"theme\": {\r\n    \"mode\": \"system\",\r\n    \"light\": \"One Light\",\r\n    \"dark\": \"One Dark\"\r\n  },\r\n  \"ui_font_size\": 16\r\n}"
+ },
+ "id": "zed-setup-merge-crlf-01",
+ "kinds": [
+  "crlf"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/zed-setup"
+}

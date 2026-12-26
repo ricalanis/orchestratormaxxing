@@ -67,10 +67,10 @@ import json, runpy, sys
 cfg = json.load(open(sys.argv[1]))
 assert cfg["language_models"]["ollama"]["api_url"] == "https://ollama.com"
 # CHANGED 2026-08-24 by explicit instruction: zed-setup now OWNS default_model and
-# aims it at bin/oll's DEFAULT_MODEL, so Zed and Warp cannot drift apart. The old
+# aims it at bin/oll's OLLAMA_DEFAULT_MODEL, so Zed and Warp cannot drift apart. The old
 # assertion pinned the literal "kimi-k3" and encoded the previous invariant, that
 # the merge never touches the user's model choice. Everything else stays additive.
-assert cfg["agent"]["default_model"]["model"] == runpy.run_path(sys.argv[2])["DEFAULT_MODEL"]
+assert cfg["agent"]["default_model"]["model"] == runpy.run_path(sys.argv[2])["OLLAMA_DEFAULT_MODEL"]
 assert cfg["agent"]["default_model"]["provider"] == "ollama"
 assert cfg["agent"]["favorite_models"][1]["model"] == "deepseek-v4-flash:0731"
 assert cfg["theme"]["light"] == "One Light"
@@ -158,7 +158,7 @@ cat > "$SETTINGS" <<'JSONC'
     },
   },
   // the agent default is owned by zed-setup and sourced from bin/oll
-  "agent": {"default_model": {"provider": "ollama", "model": "deepseek-v4-flash:0731"}},
+  "agent": {"default_model": {"provider": "ollama", "model": "deepseek-v4.1-flash:1214"}},
   "theme": {"mode": "dark"},
 }
 JSONC
@@ -211,7 +211,7 @@ cfg = json.load(open(sys.argv[1]))
 assert cfg["language_models"]["ollama"]["api_url"] == "https://ollama.com"
 PY
 
-# --- C11: the agent default comes from bin/oll's DEFAULT_MODEL, not a literal ---
+# --- C11: the agent default comes from bin/oll's OLLAMA_DEFAULT_MODEL, not a literal ---
 # Zed and Warp must not drift: both read the same constant, so re-aiming the fleet
 # is one edit in bin/oll. A hardcoded tag here is the regression this catches.
 C11="$TMP/c11"; mkdir -p "$C11/.config/zed"
@@ -221,7 +221,7 @@ HOME="$C11" PATH="$TMP/zbin:$BASEPATH" "$TOOL" >/dev/null 2>&1 \
 python3 - "$C11/.config/zed/settings.json" "$ROOT/bin/oll" <<'PY' || fail 'C11: default_model not sourced from policy'
 import json, runpy, sys
 cfg = json.load(open(sys.argv[1]))
-want = runpy.run_path(sys.argv[2])["DEFAULT_MODEL"]
+want = runpy.run_path(sys.argv[2])["OLLAMA_DEFAULT_MODEL"]
 dm = cfg["agent"]["default_model"]
 assert dm["provider"] == "ollama", f"provider is {dm.get('provider')!r}, not ollama"
 assert dm["model"] == want, f"model is {dm.get('model')!r}, policy says {want!r}"
@@ -229,7 +229,7 @@ assert cfg["agent"]["always_allow_tool_actions"] is True, "clobbered a sibling a
 assert cfg["theme"] == "One Dark", "clobbered an unrelated key"
 PY
 
-# --- C11: the agent default comes from bin/oll's DEFAULT_MODEL, not a literal ---
+# --- C11: the agent default comes from bin/oll's OLLAMA_DEFAULT_MODEL, not a literal ---
 # Zed and Warp must not drift: both read the same constant, so re-aiming the fleet
 # is one edit in bin/oll. A hardcoded tag here is the regression this catches.
 C11="$TMP/c11"; mkdir -p "$C11/.config/zed"
@@ -239,7 +239,7 @@ HOME="$C11" PATH="$TMP/zbin:$BASEPATH" "$TOOL" >/dev/null 2>&1 \
 python3 - "$C11/.config/zed/settings.json" "$ROOT/bin/oll" <<'PY' || fail 'C11: default_model not sourced from policy'
 import json, runpy, sys
 cfg = json.load(open(sys.argv[1]))
-want = runpy.run_path(sys.argv[2])["DEFAULT_MODEL"]
+want = runpy.run_path(sys.argv[2])["OLLAMA_DEFAULT_MODEL"]
 dm = cfg["agent"]["default_model"]
 assert dm["provider"] == "ollama", f"provider is {dm.get('provider')!r}, not ollama"
 assert dm["model"] == want, f"model is {dm.get('model')!r}, policy says {want!r}"
@@ -254,7 +254,7 @@ PY
 # The tool must now edit the stale value in place and leave every comment,
 # every trailing comma and every unrelated key byte-identical.
 STALE_MODEL="deepseek-v4-pro:0813"
-WANT_MODEL="$(python3 -c 'import runpy,sys; print(runpy.run_path(sys.argv[1])["DEFAULT_MODEL"])' "$ROOT/bin/oll")"
+WANT_MODEL="$(python3 -c 'import runpy,sys; print(runpy.run_path(sys.argv[1])["OLLAMA_DEFAULT_MODEL"])' "$ROOT/bin/oll")"
 [[ "$WANT_MODEL" != "$STALE_MODEL" ]] \
   || fail 'C12: fixture stale model equals the policy default — case proves nothing'
 

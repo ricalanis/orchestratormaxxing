@@ -1,0 +1,23 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-post-session-events-long-line-01",
+ "kinds": [
+  "long-line"
+ ],
+ "note": "a body over the 1 MB limit must be refused, not parsed",
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"expand:[\\\"{\\\\\\\"kind\\\\\\\": \\\\\\\"stop\\\\\\\", \\\\\\\"host\\\\\\\": \\\\\\\"\\\", [\\\"A\\\", 1100000], \\\"\\\\\\\"}\\\"]\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/session-events\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

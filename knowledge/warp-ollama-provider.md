@@ -48,7 +48,7 @@ This is the harness default: same heavy models as the worker pool, zero hosting.
    - **Base URL:** `https://ollama.com/v1`
    - **API key:** your Ollama key (read from `~/.local/share/opencode/auth.json` → `ollama-cloud`).
      If that's empty, wire it first via [`SETUP.md`](../SETUP.md) / `./bootstrap.sh`.
-   - **Model(s):** `glm-5.3`, `kimi-k3`, `qwen3.5:397b` (the exact normal
+   - **Model(s):** `glm-5.3`, `kimi-k3`, `minimax-m3` (the exact normal
      fanout baseline). Specialty models remain available through `oll` when explicitly
      selected. Any id in your live OpenCode catalog (`oll-sync`) also works.
 2. In Warp: **Settings → search "inference endpoint" → Add endpoint.** Paste Base URL +

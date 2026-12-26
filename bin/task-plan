@@ -2,9 +2,8 @@
 """Launch a detached planning session for a Hermes kanban task.
 
 The DB read is deliberately read-only. Session creation stays owned by the
-shell `c` / `g` / `o` launchers; this tool only resolves context and calls them.
-Planners: fable + opus1m → Claude (`c`), sol → Codex (`g`), and kimiplan →
-OpenCode (`o`). The old oplan selector is a compatibility alias to kimiplan.
+shell launchers. Claude handles fable and opus1m. Codex handles astra
+and the sol selector stored by older dashboard schemas.
 """
 from __future__ import annotations
 
@@ -19,8 +18,10 @@ import sys
 from pathlib import Path
 
 
-PLANNERS = ("fable", "opus1m", "sol", "oplan", "kimiplan")
-SESSION_RE = re.compile(r"^(?:claude|codex|opencode)-[A-Za-z0-9_.-]+$")
+PLANNERS = ("fable", "opus1m", "astra")
+# m29 dashboard records still send sol and require the same ID in the response.
+PLANNER_ALIASES = {"sol": "astra"}
+SESSION_RE = re.compile(r"^(?:claude|codex)-[A-Za-z0-9_.-]+$")
 
 
 class TaskPlanError(RuntimeError):
@@ -133,7 +134,6 @@ def _session_slug(task: dict) -> str:
 _LAUNCHERS = {
     "claude":   ("TASK_PLAN_C_SH", "claude-c.sh"),
     "codex":    ("TASK_PLAN_G_SH", "codex-g.sh"),
-    "opencode": ("TASK_PLAN_O_SH", "opencode-o.sh"),
 }
 
 
@@ -148,22 +148,21 @@ def _launcher_path(host: str) -> Path:
 
 
 def _launch(task: dict, folder: Path, planner: str, brief: str) -> tuple[str, str]:
-    host = {"sol": "codex", "oplan": "opencode", "kimiplan": "opencode"}.get(planner, "claude")
+    planner = PLANNER_ALIASES.get(planner, planner)
+    if planner not in PLANNERS:
+        raise TaskPlanError(f"unsupported planner: {planner}")
+    host = "codex" if planner == "astra" else "claude"
     launcher = _launcher_path(host)
     if not launcher.is_file():
         raise TaskPlanError(f"{host} session launcher not found: {launcher}; run ./install.sh")
-    fn = {"codex": "g", "opencode": "o"}.get(host, "c")
+    fn = "g" if host == "codex" else "c"
     args = [_session_slug(task), "--detach", "-R", "planning", "-F", task["id"]]
     if planner == "fable":
         args.append(f"/fableplan {brief}")
     elif planner == "opus1m":
         args.extend(["--model", "opus[1m]", "--permission-mode", "plan", brief])
-    elif planner in {"oplan", "kimiplan"}:
-        # OpenCode: the kimiplan agent (read-only Kimi K3 planner) + opencode's
-        # own --prompt after `--`. oplan remains an input alias only.
-        args.extend(["--agent", "kimiplan", "--", "--prompt", brief])
     else:
-        args.append(f"$orchestratormaxxing:solplan {brief}")
+        args.append(f"$orchestratormaxxing:astraplan {brief}")
     shell_code = 'source "$1"; cd "$2"; shift 2; "$0" "$@"'
     proc = subprocess.run(
         ["bash", "--noprofile", "--norc", "-c", shell_code, fn, str(launcher), str(folder), *args],
@@ -181,8 +180,8 @@ def _launch(task: dict, folder: Path, planner: str, brief: str) -> tuple[str, st
 
 
 def _attach_hint(session: str, host: str) -> str:
-    prefix = {"codex": "codex-", "opencode": "opencode-"}.get(host, "claude-")
-    list_cmd = {"codex": "g ls", "opencode": "o ls"}.get(host, "cs")
+    prefix = "codex-" if host == "codex" else "claude-"
+    list_cmd = "g ls" if host == "codex" else "cs"
     proc = subprocess.run(
         ["tmux", "list-sessions", "-F", "#{session_name}"],
         capture_output=True,
@@ -213,19 +212,23 @@ def _comment(task_id: str, planner: str, session: str, attach_hint: str) -> None
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch a detached planning session for a kanban task")
     parser.add_argument("task_id")
-    parser.add_argument("--planner", choices=PLANNERS, required=True)
+    parser.add_argument("--planner", choices=(*PLANNERS, *PLANNER_ALIASES), required=True,
+                        metavar="{" + ",".join(PLANNERS) + "}",
+                        help="Claude (fable, opus1m) or Codex (astra, GPT-6.3 Astra Max)")
     parser.add_argument("--json", action="store_true", dest="as_json")
     return parser.parse_args()
 
 
 def main() -> int:
     args = _parse_args()
+    # The m29 dashboard outbox requires the original selector in the JSON reply.
+    planner = PLANNER_ALIASES.get(args.planner, args.planner)
     try:
         task = _read_task(args.task_id)
         folder = _resolve_folder(task)
-        session, host = _launch(task, folder, args.planner, _brief(task))
+        session, host = _launch(task, folder, planner, _brief(task))
         hint = _attach_hint(session, host)
-        _comment(args.task_id, args.planner, session, hint)
+        _comment(args.task_id, planner, session, hint)
         result = {"session": session, "attach_hint": hint,
                   "folder": str(folder), "planner": args.planner}
         if args.as_json:

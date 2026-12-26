@@ -1,0 +1,31 @@
+{
+ "argv": [
+  "list"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_has": [
+   "3.5\ndl-list ",
+   "[1]\ndl-old ",
+   "10:00:00Z\ndl-new "
+  ],
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/delegation-ledger.jsonl": "{\"run_id\": \"r\", \"task_class\": \"review\", \"lane\": \"oll\", \"model\": \"m\", \"attempt\": 1, \"verdict\": \"pass\", \"id\": \"dl-new\", \"ts\": \"2026-12-24T12:00:00Z\"}\n{\"run_id\": \"r\", \"task_class\": \"review\", \"lane\": \"oll\", \"model\": \"m\", \"attempt\": 1, \"verdict\": \"pass\", \"id\": \"dl-number\", \"ts\": 3.5}\n{\"run_id\": \"r\", \"task_class\": \"review\", \"lane\": \"oll\", \"model\": \"m\", \"attempt\": 1, \"verdict\": \"pass\", \"id\": \"dl-old\", \"ts\": \"2026-12-01T10:00:00Z\"}\n{\"run_id\": \"r\", \"task_class\": \"review\", \"lane\": \"oll\", \"model\": \"m\", \"attempt\": 1, \"verdict\": \"pass\", \"id\": \"dl-list\", \"ts\": [1]}\n"
+ },
+ "id": "delegate-ledger-list-order-wrong-type-01",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "rows whose ts is not text sort first, like rows without one",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/delegate-ledger"
+}

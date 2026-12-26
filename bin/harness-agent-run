@@ -29,9 +29,11 @@ run_bounded() {
   fi
 }
 
-# Same wall-clock bound WITHOUT exec — the claude arm captures output to parse
-# the round's own token anatomy after the run.
-run_bounded_captured() {
+# Same wall-clock bound WITHOUT exec, so the launcher keeps control after the round:
+# both arms take the after-snapshot, and the claude arm redirects output to parse the
+# round's own token anatomy. Output is NOT captured here — it streams unless the
+# caller redirects it. rc is timeout's rc (124 on a wall-clock kill), as under exec.
+run_bounded_wait() {
   if command -v timeout >/dev/null 2>&1; then
     timeout --signal=TERM --kill-after=30 "$TIMEOUT_SECONDS" "$@"
   elif command -v gtimeout >/dev/null 2>&1; then
@@ -40,6 +42,60 @@ run_bounded_captured() {
     echo "WARN: timeout/gtimeout unavailable; running without an external wall-clock bound" >&2
     "$@"
   fi
+}
+
+# Round lifecycle (lq-a730dd2e, both hosts since lq-4952016f): each host's headless
+# CLI exits the moment the round's turn ends, and work still running dies with it
+# (claude -p: observed 2026-09-10, round 5; codex exec 0.154.0: measured once, n=1,
+# 2026-09-14 — a job backgrounded with & was gone when exec returned at 13s and never
+# wrote its file; re-measure on a codex upgrade before relaxing the note). Each arm carries a host-worded note (prevention); this snapshot pair is the
+# deterministic observation, identical for both hosts.
+# A round that CLAIMED a queue item and appended no line to the archive ended
+# mid-flight: a completed round resolves its item, and a PROPOSED or rejected round
+# archives a line. Advisory only — rc stays the round's rc, because loop-cron HALTs
+# on a nonzero rc. Any failed read reports `unknown`, never `ok`.
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+# Round identity (lq-ed9be620): `loop-queue claim` stamps this on the item it claims, so a
+# stale hold names the agent host, machine and launch time of the round that took it instead
+# of reading like a hold a human is sitting on. Always minted here, never inherited: a value
+# passed down from an outer process would stamp THIS round's claims with someone else's name.
+# The environment carries it down to the agent's own claim call.
+export LOOP_QUEUE_CLAIMANT="round:$HOST:$(date -u +%Y-%m-%dT%H%M%SZ)@$(hostname 2>/dev/null || echo '?')"
+lifecycle_snapshot() {
+  local lq claimed lines
+  [ -n "$REPO_ROOT" ] || { echo "unknown:not inside a git repo"; return 0; }
+  lq="$REPO_ROOT/bin/loop-queue"
+  [ -x "$lq" ] || lq="$(command -v loop-queue 2>/dev/null || true)"
+  [ -n "$lq" ] || { echo "unknown:loop-queue not found"; return 0; }
+  # one token per claimed item: id@claimed_at (colons dropped — this string is split on
+  # ':' below). `claim` and `claim --resume` both stamp claimed_at, so a token new after
+  # the round names an item THIS round took up, while an untouched claim keeps its token
+  # (lq-fd687a41). A legacy row with no stamp tokenizes as `id@`, exactly as before.
+  claimed="$( (cd "$REPO_ROOT" && "$lq" list --status claimed --json) 2>/dev/null \
+    | python3 -c 'import json,sys; print(",".join(sorted(r["id"] + "@" + str(r.get("claimed_at") or "").replace(":", "") for r in json.load(sys.stdin))))' 2>/dev/null)" \
+    || { echo "unknown:queue unreadable"; return 0; }
+  [ -r "$REPO_ROOT/knowledge/self-improve-log.md" ] || { echo "unknown:archive unreadable"; return 0; }
+  # bytes, not `wc -l`: an append with no trailing newline adds no newline
+  lines="$(wc -c < "$REPO_ROOT/knowledge/self-improve-log.md" | tr -d ' ')"
+  echo "ok:$lines:$claimed"
+}
+lifecycle_report() {  # $1 = snapshot before the round, $2 = snapshot after
+  local lines_before claimed_before lines_after claimed_after newly_claimed="" token
+  case "$1|$2" in
+    unknown:*|*"|unknown:"*)
+      echo "[round-lifecycle] unknown — before=${1#unknown:} after=${2#unknown:}" ;;
+    *)
+      IFS=: read -r _ lines_before claimed_before <<< "$1"
+      IFS=: read -r _ lines_after claimed_after <<< "$2"
+      for token in ${claimed_after//,/ }; do
+        case ",$claimed_before," in *",$token,"*) ;; *) newly_claimed="$newly_claimed ${token%%@*}" ;; esac
+      done
+      if [ -n "$newly_claimed" ] && [ "$lines_after" = "$lines_before" ]; then
+        echo "[round-lifecycle] INCOMPLETE — claimed${newly_claimed} with no archive line in knowledge/self-improve-log.md; the round likely ended its turn while work was still running (lq-a730dd2e). Next round: resume it with loop-queue claim <id> --resume and finish or re-verify it before claiming anything new."
+      else
+        echo "[round-lifecycle] ok"
+      fi ;;
+  esac
 }
 
 case "$HOST" in
@@ -52,15 +108,24 @@ case "$HOST" in
     # the narrative still lands in the log, and the wrapper's exit code is the
     # round's exit code, never the parser's. Codex arm: unmeasured (its usage
     # shape is unverified — measure it before guessing a schema).
+    #
+    # Headless lifecycle (lq-a730dd2e): `claude -p` exits the moment the round's turn
+    # ends, so a verifier started with run_in_background never reports back and the
+    # claimed fix is left uncommitted (observed 2026-09-10, round 5). This launcher is
+    # the one place that knows the round is headless, so the warning rides here.
+    HEADLESS_ROUND_NOTE="HEADLESS ROUND (claude -p under the loop wrapper): this process exits the moment your turn ends. A command started with run_in_background, or a background agent, never reports back here and its result is lost. Never end your turn while work you still need (bin/harness-verify, a contract, a critic) is running: run it in the foreground under an explicit timeout (e.g. timeout 590 with the Bash tool timeout at its 600000 ms maximum) and record its exit code. A detached job can be killed silently when its call ends, so empty output or a missing exit code means NOT MEASURED, never a pass. Finish the round (commit, or PROPOSED + archive) before ending your turn. If you pick up a queue item that is already claimed (a previous round left it mid-flight), run bin/loop-queue claim <id> --resume before working on it, so this round's lifecycle check can attribute it."
+    LIFECYCLE_BEFORE="$(lifecycle_snapshot)"
     ROUND_OUT="$(mktemp "${TMPDIR:-/tmp}/harness-round.XXXXXX")"
     trap 'rm -f "$ROUND_OUT"' EXIT
     set +e
-    run_bounded_captured "${CLAUDE_BIN:-claude}" -p "/self-improve" \
+    run_bounded_wait "${CLAUDE_BIN:-claude}" -p "/self-improve" \
       --dangerously-skip-permissions --max-turns "$MAX_TURNS" \
+      --append-system-prompt "$HEADLESS_ROUND_NOTE" \
       --output-format json > "$ROUND_OUT"
     RC=$?
     set -e
-    REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    LIFECYCLE_AFTER="$(lifecycle_snapshot)"
+    lifecycle_report "$LIFECYCLE_BEFORE" "$LIFECYCLE_AFTER"
     RESULTS_DIR="${HARNESS_RESULTS_DIR:-${REPO_ROOT:+$REPO_ROOT/.results}}" \
     ROUND_RC="$RC" python3 - "$ROUND_OUT" <<'PY' || cat "$ROUND_OUT"
 import json, os, sys
@@ -100,10 +165,23 @@ PY
     exit "$RC"
     ;;
   codex)
-    run_bounded "${CODEX_BIN:-codex}" exec \
+    # codex exec has no system-prompt flag, so the note rides the prompt itself. Not
+    # exec'd any more: the after-snapshot must run once the round returns. Usage ledger
+    # still unmeasured for this arm (see the claude arm).
+    CODEX_ROUND_NOTE="HEADLESS ROUND (codex exec under the loop wrapper): this process exits the moment your turn ends, and work still running dies with it — measured 2026-09-14: a job backgrounded with & was gone when codex exec returned and never wrote its output. Never end your turn while work you still need (bin/harness-verify, a contract, a critic) is running: run it in the foreground under an explicit timeout long enough for it (e.g. timeout 590) and record its exit code. Empty output or a missing exit code means NOT MEASURED, never a pass. Finish the round (commit, or PROPOSED + archive) before ending your turn. If you pick up a queue item that is already claimed (a previous round left it mid-flight), run bin/loop-queue claim <id> --resume before working on it, so this round's lifecycle check can attribute it."
+    LIFECYCLE_BEFORE="$(lifecycle_snapshot)"
+    set +e
+    run_bounded_wait "${CODEX_BIN:-codex}" exec \
       --dangerously-bypass-approvals-and-sandbox \
       --dangerously-bypass-hook-trust \
-      'Use $orchestratormaxxing:self-improve to run exactly one governed round. Obey its unattended/load-bearing PROPOSED gate.'
+      "Use \$orchestratormaxxing:self-improve to run exactly one governed round. Obey its unattended/load-bearing PROPOSED gate.
+
+$CODEX_ROUND_NOTE"
+    RC=$?
+    set -e
+    LIFECYCLE_AFTER="$(lifecycle_snapshot)"
+    lifecycle_report "$LIFECYCLE_BEFORE" "$LIFECYCLE_AFTER"
+    exit "$RC"
     ;;
   *)
     echo "Unknown HARNESS_HOST '$HOST' (want claude or codex)" >&2

@@ -1,0 +1,22 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-post-session-events-deep-nesting-01",
+ "kinds": [
+  "deep-nesting"
+ ],
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"expand:[\\\"{\\\\\\\"kind\\\\\\\": \\\\\\\"stop\\\\\\\", \\\\\\\"payload\\\\\\\": \\\", [\\\"{\\\\\\\"a\\\\\\\":\\\", 100000], [\\\"}\\\", 100001]]\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/session-events\"}\n{\"body\": \"expand:[\\\"{\\\\\\\"kind\\\\\\\": \\\\\\\"stop\\\\\\\", \\\\\\\"payload\\\\\\\": \\\", [\\\"[\\\", 100000], [\\\"]\\\", 100000], \\\"}\\\"]\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/session-events\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

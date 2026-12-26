@@ -224,7 +224,8 @@ def backfill_containment() -> dict:
                 if rproj:
                     set_project += conn.execute(
                         "UPDATE tasks SET project_id = ? WHERE id = ? "
-                        "AND (project_id IS NULL OR project_id = ?)", (rproj, cid, inbox)
+                        "AND (project_id IS NULL OR project_id = ?) AND project_id IS NOT ?",
+                        (rproj, cid, inbox, rproj)
                     ).rowcount
                 if repic:
                     set_epic += conn.execute(

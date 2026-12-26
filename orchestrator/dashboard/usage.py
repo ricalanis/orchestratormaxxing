@@ -6,10 +6,9 @@ Hermes Orchestrator Dashboard — Usage tracking layer (real data).
   blob (input/output/cache tokens + model). This is real consumption, no API
   needed. We also show an "API-equivalent" cost so the Max subscription's value
   is legible.
-- **Ollama Cloud**: aggregated from ~/.local/share/orchestratormaxxing/oll-usage.jsonl,
-  which the `oll` bridge appends to on every call (real going forward). Plus the
-  live model catalog.
-Both are cached briefly (scanning transcripts is not free).
+- **Ollama Cloud**: account quota and 24-hour usage from Ollama, with local
+  worker and Hermes history and the live model catalog.
+Local aggregates are cached briefly.
 """
 import json
 import os
@@ -17,6 +16,8 @@ import time
 import datetime
 from pathlib import Path
 from typing import Optional
+
+from . import ollama_account
 
 try:
     import requests
@@ -30,11 +31,9 @@ CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 OLL_USAGE_LOG = Path.home() / ".local" / "share" / "orchestratormaxxing" / "oll-usage.jsonl"
 HERMES_STATE_DB = Path.home() / ".hermes" / "state.db"
 OLLAMA_BASE = "https://ollama.com/v1"
-# The REAL Ollama usage %, scraped from ollama.com/settings (which has no API) by
-# scrape_ollama_usage.py and cached here. When fresh, it drives the Ollama card's
-# "● real" bars instead of the token-proxy estimate.
+# Legacy settings-export reader for offline inspection.
 OLLAMA_SCRAPE_FILE = Path.home() / ".local" / "share" / "orchestratormaxxing" / "ollama-usage.json"
-OLLAMA_SCRAPE_TTL = 6 * 3600   # scraped numbers count as fresh for 6h
+OLLAMA_SCRAPE_TTL = 6 * 3600
 # Claude Code's own usage endpoint — the REAL rolling-window numbers (the same
 # ones the TUI /usage screen shows): five_hour + seven_day utilization + reset
 # times. Authenticated with the local OAuth access token.
@@ -98,33 +97,6 @@ def _pct(used: int, limit: int) -> float:
     return round(min(100.0, used / limit * 100), 1)
 
 
-# --- Ollama Cloud capacity ---
-# Ollama Cloud uses the SAME window shape as Claude Max — a 5-hour session limit +
-# a weekly limit — but metered by GPU-TIME (not tokens/requests), with NO published
-# numbers, NO usage API, and the real % visible only on ollama.com/settings (behind
-# web login). So we approximate capacity from tokens (the only local signal) against
-# an estimated per-tier ceiling, clearly labeled a proxy. Override hooks:
-#   HERMES_OLLAMA_TIER            free | pro | max  (default free)
-#   HERMES_OLLAMA_{SESSION,WEEKLY}_TOKEN_BUDGET   calibrate the ceilings
-#   HERMES_OLLAMA_{SESSION,WEEKLY}_PCT            plug in the REAL % read off settings
-_OLLAMA_TIER_MULT = {"free": 1.0, "pro": 50.0, "max": 250.0}   # per ollama.com/pricing
-_OLLAMA_FREE_WEEKLY_TOKENS = 5_000_000   # rough free-tier weekly token-equivalent
-
-
-def _ollama_tier() -> str:
-    return (os.environ.get("HERMES_OLLAMA_TIER") or "unknown").strip().lower()
-
-
-def _ollama_budgets():
-    tier = _ollama_tier()
-    mult = _OLLAMA_TIER_MULT.get(tier, 1.0)
-    env_w = os.environ.get("HERMES_OLLAMA_WEEKLY_TOKEN_BUDGET")
-    weekly = int(env_w) if env_w and env_w.strip().isdigit() else round(_OLLAMA_FREE_WEEKLY_TOKENS * mult)
-    env_s = os.environ.get("HERMES_OLLAMA_SESSION_TOKEN_BUDGET")
-    session = int(env_s) if env_s and env_s.strip().isdigit() else max(1, round(weekly / 10))
-    return tier, session, weekly
-
-
 def get_ollama_scraped() -> Optional[dict]:
     """Return the latest successful settings scrape, including a preserved
     last-good reading when the most recent attempt failed."""
@@ -145,14 +117,7 @@ def get_ollama_scraped() -> Optional[dict]:
 
 
 def get_ollama_scrape_meta() -> dict:
-    """Scrape freshness/status — ALWAYS returned, even when the last scrape
-    FAILED (ok: false), so the UI can show 'Last refreshed: X min ago', a
-    stale (>6h) warning, and 'Unavailable: <reason>' instead of silently
-    dropping the failure. get_ollama_scraped() returns None on ok:false and
-    thus loses `scraped_at`/`reason`; this keeps them.
-
-    {attempted, ok, last_scrape_at, age_seconds, stale, reason}
-      attempted=False → the scraper has never run (no file at all)."""
+    """Inspect the legacy settings export and its last attempt offline."""
     d = load_json(OLLAMA_SCRAPE_FILE, {})
     if not d:
         return {"attempted": False, "ok": False, "last_scrape_at": None,
@@ -242,9 +207,13 @@ def load_json(path: Path, default=None):
 # ---- Ollama Cloud ----
 
 def get_ollama_cloud_key() -> Optional[str]:
+    env_key = os.environ.get("OLLAMA_API_KEY", "").strip()
+    if env_key:
+        return env_key
     data = load_json(AUTH_FILE, {})
-    key = data.get("ollama-cloud", {}).get("key")
-    return str(key) if key else None
+    provider = data.get("ollama-cloud") if isinstance(data, dict) else None
+    key = provider.get("key") if isinstance(provider, dict) else None
+    return (key.strip() or None) if isinstance(key, str) else None
 
 
 def get_ollama_models() -> list:
@@ -263,9 +232,7 @@ def get_ollama_models() -> list:
 
 
 def invalidate_ollama_cache() -> None:
-    """Drop the memoized Ollama usage so the next read re-aggregates and re-reads
-    the freshly-scraped store. Used by the manual-refresh endpoint after it runs
-    the scraper, so the response reflects the new numbers immediately."""
+    """Drop the memoized Ollama history and model catalog."""
     _CACHE["ollama"] = (0.0, None)
 
 
@@ -288,8 +255,8 @@ def _merge_model_counts(by_model, model, calls, prompt_tokens, completion_tokens
     bm["total_tokens"] += total_tokens
 
 
-def get_ollama_usage() -> dict:
-    """Aggregate Ollama Cloud usage from oll-usage.jsonl AND Hermes state.db."""
+def get_ollama_history() -> dict:
+    """Aggregate local Ollama Cloud history from the bridge log and Hermes."""
     now = time.time()
     ts, cached = _CACHE["ollama"]
     if cached is not None and now - ts < _TTL:
@@ -369,9 +336,7 @@ def get_ollama_usage() -> dict:
     except Exception:
         pass
 
-    # Ollama Cloud has no published hard token cap, so "capacity used" is
-    # relative: today's tokens vs the average active day. Gives the operator the same
-    # "am I running hot?" read without inventing a ceiling.
+    # Compare today's locally recorded activity with the recent average and peak.
     days14 = _last_days(by_day, 14)
     today_key = datetime.date.today().strftime("%Y-%m-%d")
     today_tokens = by_day.get(today_key, 0)
@@ -389,120 +354,60 @@ def get_ollama_usage() -> dict:
         "has_baseline": avg_per_day > 0,
     }
 
-    # 5h-session + weekly capacity, mirroring the Claude Max card. Ollama exposes
-    # the real percentages only in the signed-in settings page; manual values are
-    # supported for recovery, but token activity must not impersonate quota.
-    tier = _ollama_tier()
-    man_s = os.environ.get("HERMES_OLLAMA_SESSION_PCT")
-    man_w = os.environ.get("HERMES_OLLAMA_WEEKLY_PCT")
-    scraped = get_ollama_scraped()
-
-    def _f(x):
-        try:
-            return round(float(x), 1)
-        except Exception:
-            return None
-
-    if scraped and not scraped.get("stale"):
-        # REAL numbers scraped from ollama.com/settings (the only source of truth).
-        capacity = {
-            "source": "real",
-            "tier": scraped.get("tier") or tier,
-            "scraped_at": scraped.get("scraped_at"),
-            "age_seconds": scraped.get("age_seconds"),
-            "session": {"pct": _f(scraped.get("session_pct")) or 0.0,
-                        "resets_at": scraped.get("session_resets_at"), "window": "5h rolling"},
-            "weekly": {"pct": _f(scraped.get("weekly_pct")) or 0.0,
-                       "resets_at": scraped.get("weekly_resets_at"), "window": "7 days"},
-        }
-        if scraped.get("refresh_error"):
-            capacity["refresh_error"] = scraped["refresh_error"]
-    elif man_s is not None or man_w is not None:
-        capacity = {
-            "source": "manual",   # real % supplied by the operator (e.g. off settings)
-            "tier": tier,
-            "session": {"pct": _f(man_s) or 0.0, "window": "5h rolling"},
-            "weekly": {"pct": _f(man_w) or 0.0, "window": "7 days"},
-        }
-    else:
-        capacity = {
-            # Ollama exposes quota only on its signed-in settings page. Raw token
-            # counts are useful activity telemetry, but they are not a quota and
-            # must never manufacture a red capacity alarm.
-            "source": "unavailable",
-            "tier": ((scraped or {}).get("tier")
-                     or (tier if tier in _OLLAMA_TIER_MULT else None)),
-            "session": {"pct": None, "window": "5h rolling"},
-            "weekly": {"pct": None, "window": "7 days"},
-        }
-    capacity["settings_url"] = "https://ollama.com/settings"
-    capacity["tier_mult"] = _OLLAMA_TIER_MULT.get(capacity.get("tier"), 1.0)
-    # Always surface scrape freshness — even when a STALE scrape (>6h) has fallen
-    # back to the manual/unavailable source, the UI needs it to show a 'stale'
-    # indicator and prompt a manual refresh (TTL = OLLAMA_SCRAPE_TTL).
-    if scraped:
-        capacity["scraped_at"] = scraped.get("scraped_at")
-        capacity["scrape_age_seconds"] = scraped.get("age_seconds")
-        capacity["scrape_stale"] = bool(scraped.get("stale"))
-
-    # Health: the oll-usage.jsonl log is the PRIMARY, always-available source
-    # (Ollama Cloud has no usage API — verified: /api/usage etc. all 404). The
-    # CDP scraper supplies the authoritative % from ollama.com/settings. When it
-    # is broken/absent, activity remains available but capacity degrades honestly.
-    log_present = OLL_USAGE_LOG.exists()
-    scrape_meta = get_ollama_scrape_meta()
-    src = capacity["source"]
-    if src == "real":
-        # A stale-but-present scrape is still "healthy scraped" — flag staleness
-        # in the reason so the UI shows a warning without hiding the number.
-        stale_note = " (stale >6h — refresh)" if scrape_meta.get("stale") else ""
-        refresh_note = (f" (latest refresh failed: {scrape_meta.get('reason')})"
-                        if scrape_meta.get("using_last_good") else "")
-        health = {"healthy": True, "source": "real",
-                  "reason": f"live % from ollama.com/settings{stale_note}{refresh_note}"}
-    elif log_present:
-        # Log estimate is the working fallback. When the scraper FAILED, name
-        # why (e.g. the 405) so the UI can show it, not just "approximate".
-        why = ""
-        if scrape_meta.get("attempted") and not scrape_meta.get("ok"):
-            why = f" (scraper failed: {scrape_meta.get('reason') or 'unknown'})"
-        if src == "manual":
-            reason = "real % supplied manually"
-        else:
-            reason = ("activity log available, but real capacity is unavailable"
-                      f" — scraper offline/stale{why}")
-        health = {"healthy": True, "source": src, "reason": reason}
-    else:
-        health = {"healthy": False, "source": src,
-                  "reason": "no oll-usage.jsonl log yet and no scrape — unavailable"}
-
     result = {
         "provider": "ollama",
         "label": "Ollama Cloud",
         "available": True,
-        "key_present": get_ollama_cloud_key() is not None,
         "totals": totals,
         # Normalized fields for the unified cross-provider roll-up:
         "grand_total_tokens": totals["total_tokens"],
         "today_tokens": relative.get("today_tokens", 0),
         "week_tokens": week_tokens,
         "session_tokens": session_tokens,
-        "cost_est_usd": 0.0,  # Ollama Cloud has no published $/token — free tier
+        "cost_est_usd": 0.0,  # No per-token cost is available.
         "by_model": sorted(by_model.values(), key=lambda x: -x["total_tokens"]),
         "by_day": days14,
         "relative": relative,
-        "capacity": capacity,
         "recent": recent,
         "models": get_ollama_models(),
-        "log_present": log_present,
-        "health": health,
-        # Phase 3: scrape freshness/status — present even when the scrape
-        # FAILED, so the UI can render "Last refreshed: X min ago", a >6h stale
-        # warning, and "Unavailable: <reason>" from the CDP scraper.
-        "scrape": scrape_meta,
-        "last_scrape_at": scrape_meta.get("last_scrape_at"),
+        "log_present": OLL_USAGE_LOG.exists(),
     }
     _CACHE["ollama"] = (now, result)
+    return result
+
+
+def get_ollama_usage() -> dict:
+    """Overlay account usage on the independently cached local history."""
+    history = get_ollama_history()
+    key_present = get_ollama_cloud_key() is not None
+    account = ollama_account.cloud_snapshot()
+    balance = account.get("balance") or {}
+    source = "ollama_api" if balance else "unavailable"
+    tier = balance.get("tier")
+    capacity = {"source": source, "tier": tier if tier in ("free", "pro", "max") else None}
+    for name, window_label in (("session", "5h rolling"), ("weekly", "7 days")):
+        window = balance.get(name) or {}
+        capacity[name] = {
+            "pct": window.get("pct"),
+            "resets_at": window.get("resets_at"),
+            "window": window_label,
+        }
+
+    unavailable = "Ollama balance unavailable" if key_present else "Ollama API key is not configured"
+    result = {
+        **history,
+        "key_present": key_present,
+        "capacity": capacity,
+        "health": {
+            "healthy": bool(balance),
+            "source": source,
+            "reason": "Ollama Cloud API" if balance else account.get("balance_error") or unavailable,
+        },
+    }
+    if "usage_24h" in account:
+        result["usage_24h"] = account["usage_24h"]
+    else:
+        result["usage_24h_error"] = account.get("usage_24h_error") or "Ollama 24-hour usage unavailable"
     return result
 
 
@@ -744,13 +649,21 @@ def get_claude_subscription_info() -> dict:
     }
 
 
-def get_usage_summary(limit: int = 100) -> dict:
+def get_usage_summary(limit: int = 100, *, include_unified: bool = False) -> dict:
     """Backward-compatible summary: {claude: ..., ollama: ..., fetched_at: ...}.
 
     Still returns the per-provider dicts at the top level (the dashboard
-    template and MCP tool read data.claude / data.ollama). The unified
-    cross-provider roll-up is available via providers.get_unified_summary().
+    template and MCP tool read data.claude / data.ollama). When requested, the
+    unified roll-up supplies those same fields without another provider fetch.
     """
+    if include_unified:
+        unified = _providers.get_unified_summary()
+        return {
+            "claude": unified["providers"].get("claude", {}),
+            "ollama": unified["providers"].get("ollama", {}),
+            "fetched_at": unified["fetched_at"],
+            "unified": unified,
+        }
     return {
         "claude": get_claude_usage(),
         "ollama": get_ollama_usage(),
@@ -782,7 +695,7 @@ class ClaudeAdapter(_providers.ProviderAdapter):
 
 
 class OllamaAdapter(_providers.ProviderAdapter):
-    """Ollama Cloud usage — aggregated from the oll-usage.jsonl bridge log and Hermes state.db."""
+    """Ollama Cloud account usage and locally aggregated history."""
 
     name = "ollama"
     label = "Ollama Cloud"

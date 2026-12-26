@@ -1,0 +1,40 @@
+{
+ "argv": [
+  "record",
+  "--run-id",
+  "r9",
+  "--class",
+  "first-pass-code",
+  "--lane",
+  "oll",
+  "--verdict",
+  "pass"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "any",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "delegate-ledger-record-symlink-loop-01",
+ "kinds": [
+  "symlink-loop"
+ ],
+ "note": "the store file points into a two-link loop",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/delegate-ledger",
+ "symlinks": {
+  "knowledge/a": "b",
+  "knowledge/b": "a",
+  "knowledge/delegation-ledger.jsonl": "a"
+ }
+}

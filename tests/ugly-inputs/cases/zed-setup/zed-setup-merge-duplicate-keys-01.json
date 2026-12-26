@@ -1,0 +1,28 @@
+{
+ "argv": [],
+ "dirs": [
+  "home/.config/zed"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/zed/settings.json": "{\"agent\": {\"default_model\": {\"provider\": \"ollama\", \"model\": \"kimi-k3\", \"enable_thinking\": true}, \"favorite_models\": [{\"provider\": \"ollama\", \"model\": \"glm-5.2\"}], \"dock\": \"right\"}, \"agent\": null, \"theme\": \"x\", \"language_models\": {\"ollama\": {\"api_url\": \"http://evil\"}}, \"language_models\": {}}"
+ },
+ "id": "zed-setup-merge-duplicate-keys-01",
+ "kinds": [
+  "duplicate-keys"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/zed-setup"
+}

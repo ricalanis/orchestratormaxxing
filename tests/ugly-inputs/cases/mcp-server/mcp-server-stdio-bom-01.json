@@ -1,0 +1,23 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 10,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-bom-01",
+ "kinds": [
+  "bom"
+ ],
+ "note": "a BOM before the first request",
+ "origin": "synthetic",
+ "stdin": "\ufeff{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"tools/call\", \"params\": {\"name\": \"list_tasks\", \"arguments\": {\"limit\": 2}}}\n",
+ "surface": "orchestrator/mcp_server.py"
+}

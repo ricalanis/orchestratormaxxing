@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Manage topics in the Hermes sprint outline through the dashboard's /api/v1.
+
+Topics are global: an id survives rename, sprint roll and archive. Name a topic
+by its id or its exact name (case-insensitive). Writes use the dashboard Bearer
+token from HERMES_DASHBOARD_TOKEN or ~/.config/orchestratormaxxing/dashboard-token.
+
+  sprint-topics list [--json]                 active sprint outline (topics and tasks)
+  sprint-topics topics [--archived]           every topic, with ids and revisions
+  sprint-topics add NAME [--at N]             create a topic (position N in the outline)
+  sprint-topics rename TOPIC NAME
+  sprint-topics archive TOPIC                 hide it; tasks keep their membership
+  sprint-topics restore TOPIC
+  sprint-topics move TOPIC TASK [TASK ...]    put tasks in a topic
+  sprint-topics unassign TASK [TASK ...]      clear their topic (back to the project group)
+  sprint-topics link TASK --env ID --thread ID [--role R] [--primary]
+  sprint-topics unlink TASK LINK_ID
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+BASE = os.environ.get("HERMES_DASHBOARD_URL", "http://127.0.0.1:3000").rstrip("/")
+TOKEN_FILE = Path.home() / ".config" / "orchestratormaxxing" / "dashboard-token"
+
+
+class CliError(RuntimeError):
+    pass
+
+
+def _token() -> str:
+    token = os.environ.get("HERMES_DASHBOARD_TOKEN", "").strip()
+    if not token and TOKEN_FILE.is_file():
+        token = TOKEN_FILE.read_text().strip()
+    return token
+
+
+def _call(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> dict:
+    headers = {"Accept": "application/json", **(headers or {})}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    if method != "GET":
+        if token := _token():
+            headers["Authorization"] = f"Bearer {token}"
+        headers.setdefault("Idempotency-Key", str(uuid.uuid4()))
+    request = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        try:
+            detail = json.loads(error.read()).get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        if isinstance(detail, dict):
+            detail = detail.get("message", detail)
+        raise CliError(f"{method} {path}: HTTP {error.code}: {detail or error.reason}") from error
+    except urllib.error.URLError as error:
+        raise CliError(f"dashboard unreachable at {BASE}: {error.reason}") from error
+
+
+def _q(value: str) -> str:
+    return urllib.parse.quote(value, safe="")
+
+
+def _resolve(ref: str, archived: bool = False) -> dict:
+    topics = _call("GET", "/api/v1/topics?include_archived=true")["topics"]
+    topics = [t for t in topics if t["archived"] == archived]
+    for topic in topics:
+        if topic["topic_id"] == ref:
+            return topic
+    matches = [t for t in topics if t["name"].casefold() == ref.casefold()]
+    if len(matches) == 1:
+        return matches[0]
+    state = "archived" if archived else "live"
+    if matches:
+        ids = ", ".join(t["topic_id"] for t in matches)
+        raise CliError(f"{ref!r} names {len(matches)} {state} topics; use an id: {ids}")
+    raise CliError(f"no {state} topic {ref!r}; run `sprint-topics topics{' --archived' if archived else ''}`")
+
+
+def _patch_topic(topic: dict, body: dict) -> dict:
+    return _call("PATCH", f"/api/v1/topics/{_q(topic['topic_id'])}", body,
+                 {"If-Match": str(topic["revision"])})
+
+
+def _set_topic(task_ids: list[str], topic_id: str | None) -> None:
+    for task_id in task_ids:
+        task = _call("GET", f"/api/v1/tasks/{_q(task_id)}")
+        updated = _call("PATCH", f"/api/v1/tasks/{_q(task_id)}", {"topic_id": topic_id},
+                        {"If-Match": str(task["revision"])})
+        print(f"{task_id}: topic {updated['topic_id'] or '(none)'}  revision {updated['revision']}")
+
+
+def _print_outline(outline: dict) -> None:
+    titles = {task["id"]: task for task in outline.get("tasks", [])}
+    cycle = outline["cycle"]
+    print(f"{cycle.get('name') or cycle['id']}  layout revision {outline['revision']}")
+    for index, group in enumerate(outline["groups"]):
+        print(f"{index}  {group['name']}  [{group['id']}]  {len(group['task_ids'])} tasks")
+        for task_id in group["task_ids"]:
+            task = titles.get(task_id, {})
+            print(f"     {task_id}  {task.get('status', '?'):<11} {task.get('title', '')}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="sprint-topics", description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="active sprint outline").add_argument("--json", action="store_true")
+    sub.add_parser("topics", help="every topic").add_argument("--archived", action="store_true")
+    add = sub.add_parser("add", help="create a topic")
+    add.add_argument("name")
+    add.add_argument("--at", type=int, metavar="N")
+    rename = sub.add_parser("rename", help="rename a topic")
+    rename.add_argument("topic")
+    rename.add_argument("name")
+    sub.add_parser("archive", help="archive a topic").add_argument("topic")
+    sub.add_parser("restore", help="restore an archived topic").add_argument("topic")
+    move = sub.add_parser("move", help="put tasks in a topic")
+    move.add_argument("topic")
+    move.add_argument("tasks", nargs="+", metavar="TASK")
+    sub.add_parser("unassign", help="clear tasks' topic").add_argument("tasks", nargs="+", metavar="TASK")
+    link = sub.add_parser("link", help="attach a conversation to a task")
+    link.add_argument("task")
+    link.add_argument("--env", required=True, dest="environment_id")
+    link.add_argument("--thread", required=True, dest="thread_id")
+    link.add_argument("--role")
+    link.add_argument("--provider", default="t3")
+    link.add_argument("--primary", action="store_true")
+    unlink = sub.add_parser("unlink", help="detach a conversation from a task")
+    unlink.add_argument("task")
+    unlink.add_argument("link_id")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.command == "list":
+            outline = _call("GET", "/api/sprint-editor")
+            if not outline.get("cycle"):
+                raise CliError("there is no active sprint")
+            print(json.dumps(outline, indent=2, ensure_ascii=False)) if args.json else _print_outline(outline)
+        elif args.command == "topics":
+            for t in _call("GET", "/api/v1/topics?include_archived=true")["topics"]:
+                if t["archived"] == args.archived:
+                    print(f"{t['topic_id']}  rev {t['revision']}  {t['name']}")
+        elif args.command == "add":
+            t = _call("POST", "/api/v1/topics", {"name": args.name, "position": args.at})
+            print(f"created {t['name']} [{t['topic_id']}]")
+        elif args.command == "rename":
+            t = _patch_topic(_resolve(args.topic), {"name": args.name})
+            print(f"renamed [{t['topic_id']}] to {t['name']}")
+        elif args.command in ("archive", "restore"):
+            t = _patch_topic(_resolve(args.topic, archived=args.command == "restore"),
+                             {"archived": args.command == "archive"})
+            print(f"{args.command}d {t['name']} [{t['topic_id']}]")
+        elif args.command == "move":
+            _set_topic(args.tasks, _resolve(args.topic)["topic_id"])
+        elif args.command == "unassign":
+            _set_topic(args.tasks, None)
+        elif args.command == "link":
+            body = {k: getattr(args, k) for k in ("provider", "environment_id", "thread_id", "role")}
+            if args.primary:
+                body["primary"] = True
+            r = _call("PUT", f"/api/v1/tasks/{_q(args.task)}/conversation-links", body)
+            print(f"{r['link']['link_id']}  primary={r['link']['primary']}  task revision {r['task_revision']}")
+        elif args.command == "unlink":
+            r = _call("DELETE", f"/api/v1/tasks/{_q(args.task)}/conversation-links/{_q(args.link_id)}")
+            print(f"deleted={r['deleted']}  task revision {r['task_revision']}")
+    except CliError as error:
+        print(f"sprint-topics: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

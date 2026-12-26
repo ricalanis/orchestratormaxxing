@@ -156,29 +156,89 @@ check("C8c", "REACHED" not in out.stdout, "skip aborts the contract instead of c
 # Discovery is a superset of the original five (C9f), so this can only widen
 # coverage, never narrow it.
 #
-# LIMITATION, stated so it is not mistaken for a completeness guarantee (raised
-# by BOTH cross-family critics of this change): this is a best-effort floor,
-# not a proof. A contract can depend on tmux without matching the pattern —
-# indirect invocation (`cmd=tmux; $cmd`), a wrapper script, or a dependency
-# reached through tests/lib. Such a contract regresses this class and stays
-# green, exactly the way the hardcoded list did. What IS guaranteed: coverage
-# never shrinks below the pinned five, the pattern is proven live (C9d), and
-# every contract that resolves tmux in the three common forms is caught. The
-# residual indirect-invocation gap is tracked in the flaw queue, not closed here.
+# The first discovery rule matched only the three lookup forms, so an INDIRECT
+# use (`cmd=tmux; "$cmd" new-session`) stayed undiscovered and green (lq-92703aa8,
+# raised by both critics of that round). Discovery is now DEFAULT-DEPENDENT: any
+# executable (non-comment) line naming tmux makes the contract tmux-dependent
+# unless it DECLARES otherwise with a `# harness-precondition: tmux stubbed`
+# comment — the visible, reviewable opt-out a fake-tmux launcher contract carries.
+# Inferring "stubbed" from the text was tried and rejected by both cross-family
+# critics: a heredoc to `$LOG/tmux` read as a stub and silently exempted a real
+# tmux use in the same file. A missing declaration now fails LOUDLY (C9 names the
+# contract); only a declaration can buy silence, and a declaration is itself
+# checked against the body: it fails when contradicted by a tmux lookup (C9c) or
+# when nothing in the contract writes a file named tmux (C9l) — so a stub deleted
+# in a later edit, or a marker that only sits inside a heredoc payload, goes loud
+# instead of leaving a universal off-switch behind (raised by both critics of v4).
+#
+# RESIDUAL, stated so it is not mistaken for a completeness guarantee: a contract
+# that declares "stubbed" and still reaches the real binary without a lookup (an
+# absolute /usr/bin/tmux, a PATH reset), a name built by concatenation, or a
+# dependency inside a wrapper script outside the contract body. What IS
+# guaranteed: the original lookup rule is kept verbatim (coverage never shrinks
+# below it or the pinned five), and every contract naming tmux in executable code
+# is either declared or discovered.
 repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(lib_path))))
 RAW_TMUX = re.compile(r"(?:command -v|which|type -P)\s+tmux\b")
+TMUX_WORD = re.compile(r"\btmux\b")
+TMUX_STUBBED = re.compile(r"^\s*#\s*harness-precondition:\s*tmux stubbed\b", re.M)
+# Evidence for a declaration: a redirect, cp, ln, install or tee whose target is a
+# path ending in /tmux. Loose on purpose — it only corroborates a declaration and
+# never exempts anything by itself.
+TMUX_STUB_WRITE = re.compile(
+    r"(?:>\s*|\b(?:cp|ln|install|tee)\b[^\n]*\s)\"?[^\s\"<>|;&]*/tmux\"?(?=[\s;&|)]|$)", re.M)
 PINNED = ("o", "warp-agent-transport", "tmux-send", "agent-tab-status", "task-plan")
+
+def tmux_dependent(body):
+    if RAW_TMUX.search(body) or "harness_need_cmd tmux" in body:
+        return True
+    code = (l for l in body.splitlines() if not l.lstrip().startswith("#"))
+    return any(TMUX_WORD.search(l) for l in code) and not TMUX_STUBBED.search(body)
+
+def declaration_issue(body):
+    """None when a `tmux stubbed` declaration is absent or consistent with the body."""
+    if not TMUX_STUBBED.search(body):
+        return None
+    if RAW_TMUX.search(body) or "harness_need_cmd tmux" in body:
+        return "declares tmux stubbed but also resolves the real tmux"
+    if not TMUX_STUB_WRITE.search(body):
+        return "declares tmux stubbed but writes no file named tmux"
+    return None
 
 # A dead regex would make every assertion below pass vacuously, so the pattern
 # is proven live against a literal fixture before it is trusted on the tree.
 check("C9d", bool(RAW_TMUX.search('X="$(command -v tmux || true)"')),
       "the discovery pattern matches a raw tmux lookup (not a dead regex)")
+# The discovery rule itself, proven on literal bodies before it judges the tree.
+# C9g is the flaw: it is red against the lookup-only rule.
+STUB = "# harness-precondition: tmux stubbed\ncat > \"$S/tmux\" <<'SH'\nexit 0\nSH\n"
+check("C9g", tmux_dependent('cmd=tmux\n"$cmd" new-session -d -s x\n'),
+      "an indirect tmux use (cmd=tmux; \"$cmd\") is discovered")
+check("C9h", tmux_dependent("cat > \"$S/tmux\" <<'SH'\nexit 0\nSH\ntmux new-session 2> \"$LOG/tmux\"\n"),
+      "an UNDECLARED stub does not exempt its contract (no inference from a heredoc)")
+check("C9i", not tmux_dependent(STUB + 'PATH="$S:$PATH" "$TOOL" start\n'),
+      "a declared-stubbed contract is not discovered")
+check("C9j", not tmux_dependent("# this contract once needed tmux\necho hi\n"),
+      "a comment-only mention is not discovered")
+check("C9k", tmux_dependent(STUB + 'R="$(command -v tmux)"\n'),
+      "a declaration never hides a tmux lookup (coverage cannot shrink)")
+check("C9l", declaration_issue("# harness-precondition: tmux stubbed\ntmux new-session -d\n") is not None,
+      "a declaration with no stub written is rejected (a deleted stub goes loud)")
+check("C9m", declaration_issue(
+          "cat > \"$L/tmux.conf\" <<EOF\n# harness-precondition: tmux stubbed\nEOF\ntmux new-session\n") is not None,
+      "a marker inside a heredoc payload with no tmux stub is rejected")
+check("C9n", declaration_issue(STUB) is None,
+      "a declared contract that writes its stub is accepted")
 
 discovered = []
 for path in sorted(glob.glob(os.path.join(repo, "tests", "*", "run.sh"))):
     body = open(path).read()
-    if RAW_TMUX.search(body) or "harness_need_cmd tmux" in body:
-        discovered.append((os.path.basename(os.path.dirname(path)), body))
+    name = os.path.basename(os.path.dirname(path))
+    issue = declaration_issue(body)
+    if TMUX_STUBBED.search(body):
+        check("C9c", issue is None, f"{name} tmux-stubbed declaration is consistent ({issue})")
+    if tmux_dependent(body):
+        discovered.append((name, body))
 
 check("C9e", len(discovered) > 0,
       f"the scan discovered tmux-dependent contracts (got {len(discovered)})")
@@ -326,7 +386,10 @@ import contextlib
 import io
 
 def summarize(results, issues=()):
-    hv.audit = lambda _root: (list(issues), results)
+    # 3-tuple: audit() also returns the set of issue keys the WATCHER may queue
+    # (harness-verify's `warn_actionable`). A stub that returns 2 values pins the
+    # OLD signature, so this line is the contract between audit() and main().
+    hv.audit = lambda _root: (list(issues), results, set())
     buf = io.StringIO()
     code = None
     argv = sys.argv
@@ -357,7 +420,7 @@ try:
           f"no skips reports 0, not a constant (got {payload_clean.get('skipped')})")
     # the human surface must SAY it skipped — a silent skip is the failure mode
     hv.audit = lambda _root: ([], [run(passing, "id-was-passing"),
-                                   run(skipping, "id-was-skipped")])
+                                   run(skipping, "id-was-skipped")], set())
     buf = io.StringIO()
     argv = sys.argv
     sys.argv = ["harness-verify"]
@@ -381,7 +444,7 @@ try:
           f"a passing contract is NOT listed as an observation (got {human!r})")
     # A genuinely clean run must still SAY it is clean — otherwise the operator
     # cannot tell "green" from "printed nothing".
-    hv.audit = lambda _root: ([], [r_pass])
+    hv.audit = lambda _root: ([], [r_pass], set())
     buf = io.StringIO()
     argv = sys.argv
     sys.argv = ["harness-verify"]

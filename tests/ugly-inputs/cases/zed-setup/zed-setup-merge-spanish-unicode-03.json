@@ -1,0 +1,28 @@
+{
+ "argv": [],
+ "dirs": [
+  "home/.config/zed"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/zed/settings.json": "{\n  \"edit_predictions\": {\n    \"provider\": \"ollama\"\n  },\n  \"agent\": {\n    \"default_model\": {\n      \"provider\": \"ollama\",\n      \"model\": \"kimi-k3\",\n      \"enable_thinking\": true\n    },\n    \"favorite_models\": [\n      {\n        \"provider\": \"ollama\",\n        \"model\": \"glm-5.2\"\n      }\n    ],\n    \"dock\": \"right\"\n  },\n  \"theme\": \"\u200f\u0645\u0631\u062d\u0628\u0627\u200f cotizaci\u00f3n \u200e\",\n  \"ui_font_size\": 16,\n  \"\u200f\u0645\u0631\u062d\u0628\u0627\u200f cotizaci\u00f3n \u200e\": \"\u200f\u0645\u0631\u062d\u0628\u0627\u200f cotizaci\u00f3n \u200e\"\n}"
+ },
+ "id": "zed-setup-merge-spanish-unicode-03",
+ "kinds": [
+  "spanish-unicode"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/zed-setup"
+}

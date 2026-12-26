@@ -1,5 +1,5 @@
 ---
-description: Smart cheapest-adequate delegation — route a task to Ollama workers, OpenCode agents, Codex, Sonnet or Opus via the living delegation playbook, verify by contract, and update the playbook with the outcome. Fires when the user says "cheap delegate".
+description: Smart cheapest-adequate delegation — route a task to OpenCode Go, Ollama Cloud, OpenCode agents, Codex, Sonnet or Opus via the living delegation playbook, verify by contract, and update the playbook with the outcome. Fires when the user says "cheap delegate".
 argument-hint: <task to delegate>
 ---
 
@@ -35,7 +35,7 @@ use `/fableplan` for design and `/fanout` for at least two independent chunks.
 and checks both are regular and non-empty. The worker never authors, alters, grades, or certifies
 the contract. OpenCode starts with `o delegate`; repairs use `o send`; `o handoff`
 writes `output.tmp`, published as `output.md` only after exit 0; `o output` is diagnostic;
-`o close` ends every path. After acceptance, write `receipt.json` with
+`o close` ends every path. For every outcome (pass, fail or infra), write `receipt.json` before close with
 `delegate-ledger receipt` (closed fields, measured SHA-256s).
 Every newly authored OpenCode `brief.md` contains exactly one non-empty
 `<!-- o-delegate-turn-1:begin -->` … `<!-- o-delegate-turn-1:end -->` block with
@@ -47,7 +47,49 @@ Keep prompts, credentials, and sensitive context out of receipts and `/tmp`.
 `oll` is allowed only for response-only work over supplied context; Root captures
 stdout. Stateful workspace work and repairs require the public `o` worker runtime;
 `occ` remains an internal one-shot transport behind `o`.
+On an active cohort, prepare immutable `scorecard.json` with `delegate-ledger scorecard
+prepare`; export `DELEGATE_RUN_DIR`. Keep one task ID across repairs/escalations.
+Declare budgets before dispatch; finalize every outcome with Root effort and evidence.
+Read `## Prospective efficiency scorecards` in the playbook; unknown usage stays unknown.
 <!-- durable-delegation-gate:end -->
+
+**Acceptance before cost [R-perceptual-20261031].** Keep perceptual, artistic,
+likeness and taste decisions in Root. Delegate only a bounded mechanical component
+whose correctness is cheap to specify. Visible-test GREEN is necessary, never
+perceptual acceptance. If input fidelity matters, require direct fidelity checks
+and Root-owned challenge scenes unused during tuning; a second metric on the same
+fixture is not an independent challenge. A file beside the worker is not hidden.
+The worker must view every listed reference before its first write, compare the
+result against those references and report differences. Code whose only purpose
+is to move a grader metric is a failure: disclose it and stop. Reading tests and
+fixing real boundary cases are normal; metric-specific behavior without a product
+requirement is the defect. Cap internal grader attempts in the brief (default 3);
+stop earlier when the failure diff repeats or stops shrinking. Do not repeatedly
+rewrite thresholds to rescue an attempt. Root owns final acceptance.
+
+New briefs use `<!-- delegation-acceptance: deterministic -->` for checkable
+work. Use `<!-- delegation-acceptance: root-judgment -->` to identify work that
+must stay with Root; `o delegate` refuses that marker before creating a worker.
+Copy this bounded assignment shape into the turn-1 block:
+
+```text
+Scope: <owned files and one mechanical outcome>
+References: <all required paths>; view every reference before the first write.
+Checks: <product behavior, fidelity cases, independent challenge plan>
+Budget: at most 3 grader attempts; stop on repeated/nonshrinking failures.
+Ready for Root review when: checks pass, outputs are compared with all named
+references, every difference and metric-targeted workaround is disclosed.
+A passing grader is not acceptance. Root decides acceptance.
+```
+
+Observe with `o output SESSION --json`; retrieve with
+`o handoff SESSION --no-wait --json`. `pending` (exit 4) is still running;
+continue independent work and inspect again, without starting another worker.
+An explicit `--timeout N` waits; the legacy default remains 600 seconds.
+Write failure/infra receipts too, then `o close` on every path. Raw per-turn events
+remain private in the project run until close; preserve needed diagnostics there
+before closing. Never put a rejected attempt in `win-log`.
+
 
 3. **Pick the lane** from the playbook's table, cheapest adequate first — unless
    the task text begins with the escalation sigil **`F.`**, in which case strip the
@@ -60,26 +102,23 @@ stdout. Stateful workspace work and repairs require the public `o` worker runtim
 
    | Lane | Invocation | Use |
    |---|---|---|
-   | Ollama one-shot | `oll "<brief + contract>"` (`--reasoning` for GLM) | Included-quota response-only text; V4 Pro is the volume default |
-   | OpenCode worker | `o delegate <run-id> --profile volume\|reasoning\|bounded-code\|long-horizon\|general\|long-context --run-dir .results/delegation/<run-id> --json` | Workspace work; `bin/oll` resolves the exact agent/model and K3 is not the default |
-   | Codex **Luna** | `MODEL=gpt-5.6-luna provider-ask openai "<brief + contract>"` | Fast, cheap bounded Codex work — the default Codex tier |
-   | Codex **Terra** | `MODEL=gpt-5.6-terra provider-ask openai "<brief + contract>"` | Balanced everyday coding or reasoning |
-   | Codex **Sol** | `MODEL=gpt-5.6-sol provider-ask openai "<brief + contract>"` | Hard bounded reasoning, after the cheaper tiers are inadequate |
-   | Claude Sonnet | `provider-ask anthropic "<brief + contract>"` | Cross-family frontier check on a bounded question |
-   | Claude Opus | `MODEL=opus provider-ask anthropic "<brief + contract>"` | Highest-stakes bounded second opinion — rare by design |
+   | One-shot worker | `oll "<brief + contract>"` | Response-only text on Ember. `--reasoning` selects Flash 1214. |
+   | OpenCode worker | `o delegate <run-id> --profile volume\|reasoning\|bounded-code\|long-horizon\|general\|long-context --run-dir .results/delegation/<run-id> --json` | Workspace work; `bin/oll` resolves the exact agent/model |
+   | Codex **Luna** | `MODEL=gpt-6-luna provider-ask openai "<brief + contract>"` | Fast, cheap bounded Codex work — the default Codex tier |
+   | Codex **Terra** | `MODEL=gpt-6.1-terra provider-ask openai "<brief + contract>"` | Balanced everyday coding or reasoning |
+   | Codex **Sol** | `MODEL=gpt-6.2-sol provider-ask openai "<brief + contract>"` | Hard bounded reasoning, after the cheaper tiers are inadequate — and the **default for stateful workspace Codex lanes** (`codex exec -m gpt-6.2-sol -c model_reasoning_effort=high -s danger-full-access -C <copy>`; Ricardo, 2026-10-02) |
+   | Claude Sonnet | `provider-ask anthropic "<brief + contract>"` (medium effort; `EFFORT=` overrides) | Frontier check on a bounded question. It sees only the brief: no tools, no `CLAUDE.md`. Same family as this session, so corroboration, never an independent vote |
+   | Claude Opus | `MODEL=opus provider-ask anthropic "<brief + contract>"` | Highest-stakes bounded second opinion — rare by design. Same limits as Sonnet, and it may be this session's own model |
    | Keep in session | no dispatch | Hard keeps (see step 2) |
 
-   **Kimi K3 has three explicit boundaries.** Use `oll --model kimi-k3` only
-   for response-only work over supplied context. Use `o delegate <run-id>
+   Use `opencode-go/muse-ember-1.1` for `volume` and its `general` alias. Use `deepseek-v4.1-flash:1214` for `reasoning`, `bounded-code`, `long-context` and `long-horizon`.
+   Plan with Codex (`$orchestratormaxxing:astraplan`, GPT-6.3 Astra Max) or Claude (`/fableplan`).
+   `oll --reasoning` is response-only. Use `o delegate <run-id>
    --profile long-horizon --run-dir .results/delegation/<run-id> --json` for
-   stateful workspace work, and `o delegate <run-id> --profile planning
-   --run-dir .results/delegation/<run-id> --json` for read-only planning.
-   K3 is included-first but higher-consumption, so select it for capability or
-   1M context, not as the universal cheapest lane.
+   multi-phase execution on DeepSeek.
 
-   An HTTP 500 from GLM is `infra`, not a failed artifact. Retry the same lane
-   once, then change runtime/family; do not spend a content-repair round or
-   demote GLM's capability from a transport failure.
+   Treat HTTP 500 as `infra`. Retry once, then change runtime or family
+   without spending a content-repair round or demoting the model.
 
    `provider-ask openai` maps to `codex exec -m <model> -s read-only`, so the
    `MODEL=` selector *is* the Codex model choice; all three slugs were live-probed
@@ -92,8 +131,8 @@ stdout. Stateful workspace work and repairs require the public `o` worker runtim
    from the table above: `oll --route-profile <profile>` (or the `model` field of
    `o delegate --json`) for an OpenCode lane, the `MODEL=`/`-m` selector for Codex
    and Claude, `oll`'s own `[<model> | in/out tok]` stderr banner for a one-shot.
-   A lane is not a model and an agent is not a model — `glm-coder` is the agent,
-   `glm-5.3` is the slug. `sonnet`/`opus` are aliases; report them as aliases. See
+   A lane is not a model and an agent is not a model — `deepseekv4-coder` is the agent,
+   `deepseek-v4.1-flash:1214` is the slug. `sonnet`/`opus` are aliases; report them as aliases. See
    `## Model attribution` in the playbook.
 
    For workspace work, run `o delegate <run-id> --profile <profile> --run-dir

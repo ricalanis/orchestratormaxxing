@@ -3,9 +3,6 @@
 # USER.md is deliberately outside this tool's scope.
 set -euo pipefail
 
-MEMORY_BRIDGE_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export MEMORY_BRIDGE_SCRIPT_DIR
-
 exec python3 - "$@" <<'PY'
 import argparse
 import contextlib
@@ -83,19 +80,6 @@ def parse_day(raw):
         return date.fromisoformat(raw)
     except ValueError:
         return None
-
-
-def default_source():
-    override = os.environ.get("ORCHESTRATORMAXXING_MEMORY_DIR", "").strip()
-    if override:
-        return Path(override).expanduser()
-    script_dir = Path(os.environ["MEMORY_BRIDGE_SCRIPT_DIR"])
-    candidates = (
-        script_dir.parent / ".agents" / "memory",
-        Path.home() / "dev" / "orchestratormaxxing" / ".agents" / "memory",
-        Path.home() / "Dev" / "orchestratormaxxing" / ".agents" / "memory",
-    )
-    return next((path for path in candidates if path.is_dir()), candidates[1])
 
 
 def relevant(name, description, fields, today):
@@ -274,7 +258,7 @@ def sync(args):
 
 def main():
     parser = argparse.ArgumentParser(description="sync governed orchestratormaxxing facts into Hermes MEMORY.md")
-    parser.add_argument("--source-dir", type=Path, default=default_source())
+    parser.add_argument("--source-dir", type=Path, default=os.environ.get("ORCHESTRATORMAXXING_MEMORY_DIR") or None)
     parser.add_argument("--memory-file", type=Path,
                         default=Path(os.environ.get("HERMES_MEMORY_FILE", Path.home() / ".hermes" / "memories" / "MEMORY.md")))
     parser.add_argument("--log-file", type=Path)
@@ -282,6 +266,8 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--today", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not args.source_dir:
+        parser.error("specify --source-dir for an explicit import")
     if args.max_chars < 1:
         parser.error("--max-chars must be positive")
     try:

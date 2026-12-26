@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-"""memoryctl — governed file-backed memory shared by Claude Code and Codex.
+"""Manage optional notes in an explicit external HARNESS_MEMORY_DIR.
 
-The canonical store for an adopted git project is ``<repo>/.agents/memory``.
-Claude reaches it through its legacy auto-memory path (a reversible symlink),
-while both hosts receive the same bounded index through SessionStart hooks.
-Codex's private SQLite memory is deliberately neither read nor modified.
-
-All mutations are local-lock protected and atomic. Cross-machine transport is
-ordinary authenticated Git; this tool never opens a network listener.
+No checkout or provider store is discovered on ordinary reads. Import and
+Claude bridging are separate, explicit operations, dry-run by default.
 """
 import argparse
 import contextlib
@@ -108,26 +103,26 @@ def legacy_memory_dir(cwd=None):
     return Path.home() / ".claude" / "projects" / slug / "memory"
 
 
-def shared_memory_dir(cwd=None):
-    override = os.environ.get("HARNESS_MEMORY_DIR", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    root = repo_root(cwd)
-    if root:
-        return root / ".agents" / "memory"
-    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    return data / "orchestratormaxxing" / "memory" / project_key(cwd)
+def shared_memory_dir():
+    raw = os.environ.get("HARNESS_MEMORY_DIR", "").strip()
+    if not raw:
+        raise MemoryError("set HARNESS_MEMORY_DIR to a directory outside Git")
+    try:
+        path = Path(raw).expanduser().resolve()
+    except RuntimeError as exc:  # pathlib before 3.13 raises this for symlink cycles.
+        raise MemoryError(f"cannot resolve HARNESS_MEMORY_DIR: {exc}") from exc
+    if any((parent / ".git").exists() for parent in (path, *path.parents)):
+        raise MemoryError("HARNESS_MEMORY_DIR must be outside Git working trees")
+    return path
 
 
-def resolved_memory_dir(cwd=None):
-    """Prefer adopted shared memory, otherwise preserve legacy compatibility."""
-    shared = shared_memory_dir(cwd)
-    if shared.is_dir():
-        return shared.resolve()
-    legacy = legacy_memory_dir(cwd)
-    if legacy.is_dir():
-        return legacy.resolve()
-    return shared
+def read_fact_text(path):
+    """The text of a fact that is about to be shown whole or rewritten. Replacing
+    its damaged bytes would hide or destroy them, so refuse instead."""
+    try:
+        return path.read_text()
+    except UnicodeDecodeError as exc:
+        raise MemoryError(f"{path.name} is not valid UTF-8 at byte {exc.start}; repair the file first")
 
 
 def split_frontmatter(text):
@@ -152,7 +147,7 @@ def parse_frontmatter(text):
                     or (raw.startswith("[") and raw.endswith("]"))):
                 try:
                     raw = json.loads(raw)
-                except ValueError:
+                except (ValueError, RecursionError):  # not JSON, or nested past the parser's stack
                     raw = raw.strip('"')
             else:
                 raw = raw.strip("'")
@@ -276,8 +271,15 @@ def validate_content(description, body, sensitivity):
         raise MemoryError("PII-looking content requires --sensitivity sensitive or removal")
 
 
+def require_utf8(label, value):
+    """Bytes that did not decode arrive as lone surrogates, which cannot be written."""
+    if re.search("[\ud800-\udfff]", value):
+        raise MemoryError(f"{label} is not valid UTF-8")
+
+
 def validate_metadata(description, source):
     for label, value in (("description", description), ("source", source)):
+        require_utf8(label, value)
         if any(ch in value for ch in ("\n", "\r", "\x00")):
             raise MemoryError(f"{label} must be a single line without NUL bytes")
 
@@ -428,7 +430,7 @@ def cmd_init(_args):
 
 
 def cmd_path(_args):
-    print(resolved_memory_dir())
+    print(shared_memory_dir())
 
 
 def cmd_key(_args):
@@ -436,7 +438,7 @@ def cmd_key(_args):
 
 
 def cmd_list(args):
-    mem_dir = resolved_memory_dir()
+    mem_dir = shared_memory_dir()
     rows = []
     for row in facts(mem_dir):
         fm = row["fields"]
@@ -458,18 +460,24 @@ def cmd_list(args):
 
 def cmd_show(args):
     validate_name(args.name)
-    path = resolved_memory_dir() / f"{args.name}.md"
+    path = shared_memory_dir() / f"{args.name}.md"
     if not path.is_file():
         raise MemoryError(f"unknown memory: {args.name}")
-    sys.stdout.write(path.read_text())
+    sys.stdout.write(read_fact_text(path))
 
 
 def read_body(args):
     if args.body is not None:
-        return args.body
-    if sys.stdin.isatty():
+        body = args.body
+    elif sys.stdin.isatty():
         raise MemoryError("provide --body or pipe the memory body on stdin")
-    return sys.stdin.read()
+    else:
+        try:
+            body = sys.stdin.read()
+        except UnicodeDecodeError:  # stdin decodes strictly in a UTF-8 locale
+            raise MemoryError("body is not valid UTF-8")
+    require_utf8("body", body)
+    return body
 
 
 def cmd_add(args):
@@ -497,9 +505,7 @@ def cmd_supersede(args):
     body = read_body(args)
     validate_metadata(args.description, args.source)
     validate_content(args.description, body, args.sensitivity)
-    mem_dir = resolved_memory_dir()
-    if mem_dir.resolve() != shared_memory_dir().resolve():
-        raise MemoryError("initialize/import shared memory before superseding legacy memory")
+    mem_dir = shared_memory_dir()
     with memory_lock(mem_dir):
         old_path = mem_dir / f"{args.old_name}.md"
         new_path = mem_dir / f"{args.new_name}.md"
@@ -507,7 +513,7 @@ def cmd_supersede(args):
             raise MemoryError(f"unknown memory: {args.old_name}")
         if new_path.exists():
             raise MemoryError(f"memory already exists: {args.new_name}")
-        old_text = old_path.read_text()
+        old_text = read_fact_text(old_path)
         old_fm, _ = parse_frontmatter(old_text)
         if (old_fm.get("status") or "active") != "active":
             raise MemoryError(f"memory is not active: {args.old_name}")
@@ -537,9 +543,7 @@ def cmd_consolidate(args):
     body = read_body(args)
     validate_metadata(args.description, args.source)
     validate_content(args.description, body, args.sensitivity)
-    mem_dir = resolved_memory_dir()
-    if mem_dir.resolve() != shared_memory_dir().resolve():
-        raise MemoryError("initialize/import shared memory before consolidating legacy memory")
+    mem_dir = shared_memory_dir()
 
     with memory_lock(mem_dir):
         ensure_store(mem_dir)
@@ -561,7 +565,7 @@ def cmd_consolidate(args):
             fields = row["fields"]
             if (fields.get("status") or "active").lower() != "active":
                 raise MemoryError(f"memory is not active: {name}")
-            source_text = row["path"].read_text()
+            source_text = read_fact_text(row["path"])
             for key in ("name", "status", "superseded_by", "resolution_rule", "sensitivity"):
                 if frontmatter_key_count(source_text, key) > 1:
                     raise MemoryError(f"duplicate {key} field in memory: {name}")
@@ -574,7 +578,7 @@ def cmd_consolidate(args):
 
         replacements = {}
         for row in source_rows:
-            text = update_frontmatter(row["path"].read_text(), {
+            text = update_frontmatter(read_fact_text(row["path"]), {
                 "status": "superseded",
                 "superseded_by": args.into,
                 "resolution_rule": args.resolution_rule,
@@ -627,14 +631,12 @@ def cmd_consolidate(args):
 def cmd_reverify(args):
     """Refresh only the evidence date of one active shared-memory fact."""
     validate_name(args.name)
-    mem_dir = resolved_memory_dir()
-    if mem_dir.resolve() != shared_memory_dir().resolve():
-        raise MemoryError("initialize/import shared memory before reverifying legacy memory")
+    mem_dir = shared_memory_dir()
     with memory_lock(mem_dir):
         path = mem_dir / f"{args.name}.md"
         if not path.is_file():
             raise MemoryError(f"unknown memory: {args.name}")
-        old_text = path.read_text()
+        old_text = read_fact_text(path)
         fields, _ = parse_frontmatter(old_text)
         if (fields.get("status") or "active").lower() != "active":
             raise MemoryError(f"memory is not active: {args.name}")
@@ -646,9 +648,7 @@ def cmd_reverify(args):
 
 def cmd_review_consolidation(args):
     """Record that the current active semantic set has no safe merge candidates."""
-    mem_dir = resolved_memory_dir()
-    if mem_dir.resolve() != shared_memory_dir().resolve():
-        raise MemoryError("initialize/import shared memory before reviewing consolidation")
+    mem_dir = shared_memory_dir()
     with memory_lock(mem_dir):
         ensure_store(mem_dir)
         active_count, active_set_sha256 = active_semantic_snapshot(mem_dir)
@@ -681,11 +681,34 @@ def import_plan(source, dest):
         dst = dest / src.name
         if not dst.exists():
             planned.append((src, dst))
-        elif normalize_import_text(src.read_text()) == normalize_import_text(dst.read_text()):
+        elif normalize_import_text(read_fact_text(src)) == normalize_import_text(read_fact_text(dst)):
             same.append(src.name)
         else:
             conflicts.append(src.name)
     return planned, same, conflicts
+
+
+def refuse_credentials(planned):
+    """The write-time credential gate, applied to a whole import before the
+    first file is written. `add` and `supersede` run SECRET_RE on what they are
+    given; an import copies files whole, so without this a legacy note holding
+    a key entered the shared store (which git then carries to every machine)
+    through the one path that skipped the gate. Names the file, never the
+    match. PII is deliberately not checked here: it is a labelling question
+    that `mem-audit` reports, not a reason to refuse a bulk import."""
+    hits = []
+    for src, _dst in planned:
+        try:
+            text = src.read_text(errors="replace")
+        except OSError as exc:
+            raise MemoryError(f"cannot read {src.name} to check it for credentials: {exc}")
+        if SECRET_RE.search(text):
+            hits.append(src.name)
+    if hits:
+        raise MemoryError(
+            "refusing to import credential-like content from: " + ", ".join(sorted(hits))
+            + ". Nothing was imported or moved. Remove the secret from each file "
+              "(and rotate it), then run the command again")
 
 
 def cmd_import(args):
@@ -697,11 +720,12 @@ def cmd_import(args):
     if conflicts:
         print(json.dumps(report, indent=2))
         raise MemoryError("import conflicts exist; reconcile them explicitly")
+    refuse_credentials(planned)
     if args.apply:
         with memory_lock(dest):
             ensure_store(dest)
             for src, dst in planned:
-                atomic_write(dst, normalize_import_text(src.read_text()))
+                atomic_write(dst, normalize_import_text(read_fact_text(src)))
             rebuild_index(dest)
         report["applied"] = True
     print(json.dumps(report, indent=2))
@@ -741,9 +765,10 @@ def cmd_bridge(args):
         planned, _same, conflicts = import_plan(source, dest)
         if conflicts:
             raise MemoryError("bridge blocked by a conflict discovered under lock")
+        refuse_credentials(planned)  # under the lock, on the plan that is about to be written
         ensure_store(dest)
         for src, dst in planned:
-            atomic_write(dst, normalize_import_text(src.read_text()))
+            atomic_write(dst, normalize_import_text(read_fact_text(src)))
         rebuild_index(dest)
         remaining, _same, conflicts = import_plan(source, dest)
         if remaining or conflicts:
@@ -760,7 +785,7 @@ def cmd_bridge(args):
 
 
 def cmd_brief(args):
-    mem_dir = resolved_memory_dir()
+    mem_dir = shared_memory_dir()
     if not mem_dir.is_dir():
         return
     lines = [f"Shared governed project memory: {mem_dir}",
@@ -793,7 +818,7 @@ def add_fact_args(parser):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="governed shared memory for Claude Code and Codex")
+    ap = argparse.ArgumentParser(description="optional private notes (set HARNESS_MEMORY_DIR outside Git)")
     sub = ap.add_subparsers(dest="command", required=True)
     p = sub.add_parser("init"); p.set_defaults(func=cmd_init)
     p = sub.add_parser("path"); p.set_defaults(func=cmd_path)
@@ -823,6 +848,14 @@ def main():
     p = sub.add_parser("bridge-claude"); p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_bridge)
     p = sub.add_parser("brief"); p.add_argument("--max-bytes", type=int, default=12000); p.set_defaults(func=cmd_brief)
     args = ap.parse_args()
+    os.umask(0o077)
+    if not os.environ.get("HARNESS_MEMORY_DIR", "").strip():
+        if args.command in ("path", "brief"):
+            return 0
+        if args.command == "list":
+            if args.json:
+                print(json.dumps({"dir": None, "memories": []}))
+            return 0
     try:
         args.func(args)
     except (MemoryError, OSError, subprocess.SubprocessError) as ex:

@@ -81,11 +81,31 @@ def test_endpoint_spawn_failure_is_honest_and_idempotent(tmp_path, monkeypatch):
     assert _row(path)["state"] == "spawn_failed"
 
 
+def test_codex_picker_uses_m29_wire_id_and_retry_does_not_respawn(tmp_path, monkeypatch):
+    path = _db(tmp_path)
+    monkeypatch.setattr(db, "KANBAN_DB", path)
+    calls = []
+
+    def launch(argv):
+        calls.append(argv)
+        return 0, ('{"session":"codex-demo","attach_hint":"g ls 1",'
+                   '"folder":"/tmp/demo","planner":"sol"}'), ""
+
+    monkeypatch.setattr(task_planning, "_run_cli", launch)
+    payload = {"planner": "sol", "request_id": "plan_codex"}
+    assert api.api_plan_task("t_plan", payload)["state"] == "created"
+    retry = api.api_plan_task("t_plan", payload)
+    assert retry["idempotent"] and retry["session"] == "codex-demo"
+    assert [args[1:] for args in calls] == [["t_plan", "--planner", "sol", "--json"]]
+
+
 def test_ui_contract_has_visible_picker_and_never_toasts_failed_spawn_as_created():
     html = (api.BASE_DIR / "templates" / "index.html").read_text()
     assert '>Planear</button>' in html
     for planner in ("fable", "opus1m", "sol"):
         assert f"planner: '{planner}'" in html
+    assert "planner: 'sol', label: 'Astra Max · astraplan'" in html
+    assert "solplan" not in html
     assert "if (body.state !== 'created')" in html
     assert "No se creó sesión" in html
     assert "sesión ${body.session} creada — ábrela: ${body.attach_hint}" in html

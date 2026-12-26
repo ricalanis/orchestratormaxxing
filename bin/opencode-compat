@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Thin V1/V2 CLI adapter; preserve exact models and terminal JSON evidence."""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def scorecard_api():
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().with_name('delegate-ledger')))['scorecard_api']()
+
+
+# V2 AgentConfig properties. Everything else at agent level was folded into the
+# agent's model options by v1; v2 ignores it, so we re-route it (see below).
+_V2_AGENT_KEYS = frozenset({
+    'color', 'description', 'disable', 'hidden', 'maxSteps', 'mode', 'model',
+    'options', 'permission', 'prompt', 'steps', 'temperature', 'tools', 'top_p',
+    'variant',
+})
+
+
+def _v2_route_agent_config(agent, model):
+    """Preserve v1's agent→wire config folding on v2.
+
+    v1 folded unknown agent keys into that agent's model options and the
+    OpenAI-compatible provider spread them into the HTTP body. v2 drops them, so
+    `o delegate --effort` would silently run unbounded. Measured 2026-10-10 on
+    opencode 2.0.26 against a loopback endpoint: the budget reaches the body as
+    `provider.<p>.models.<m>.options.reasoningEffort`, and arbitrary keys as
+    `.options.extraBody.*`; `agent.<n>.reasoningEffort` does not. Rewrite the
+    caller's OPENCODE_CONFIG_CONTENT in place for this process only.
+    """
+    raw = os.environ.get('OPENCODE_CONFIG_CONTENT')
+    if not raw or not raw.strip():
+        return
+    try:
+        merged = json.loads(raw)
+    except ValueError:
+        return  # opencode reports its own config error; never drop the caller's config
+    if not isinstance(merged, dict):
+        return
+    agents = merged.get('agent')
+    cfg = agents.get(agent) if isinstance(agents, dict) else None
+    if not isinstance(cfg, dict):
+        return
+    chosen = model or cfg.get('model')
+    if not isinstance(chosen, str) or '/' not in chosen:
+        return
+    provider, _, model_id = chosen.partition('/')
+    effort = cfg.get('reasoningEffort')
+    if not isinstance(effort, str):
+        opts = cfg.get('options')
+        effort = opts.get('reasoningEffort') if isinstance(opts, dict) else None
+    spread = {k: v for k, v in cfg.items()
+              if k not in _V2_AGENT_KEYS and k != 'reasoningEffort'}
+    if not isinstance(effort, str) and not spread:
+        return
+    provider_cfg = merged.setdefault('provider', {})
+    if not isinstance(provider_cfg, dict):
+        return
+    models = provider_cfg.setdefault(provider, {})
+    if not isinstance(models, dict):
+        return
+    spec = models.setdefault('models', {})
+    if not isinstance(spec, dict):
+        return
+    target = spec.setdefault(model_id, {})
+    if not isinstance(target, dict):
+        return
+    options = target.setdefault('options', {})
+    if not isinstance(options, dict):
+        return
+    if isinstance(effort, str):
+        options['reasoningEffort'] = effort
+    if spread:
+        body = options.setdefault('extraBody', {})
+        if isinstance(body, dict):
+            body.update(spread)
+    os.environ['OPENCODE_CONFIG_CONTENT'] = json.dumps(merged, separators=(',', ':'))
+
+
+def main():
+    binary = os.environ.get('OPENCODE_BIN') or __import__('shutil').which('opencode') or str(Path.home() / '.opencode/bin/opencode')
+    args = sys.argv[1:]
+    # A raw adapter run is still a managed execution boundary. Only the generic
+    # scorecard executor creates attempts; nested o/occ calls reuse its binding.
+    if args[:1] == ['run']:
+        api = scorecard_api()
+        if api.policy() is not None and os.environ.get('DELEGATE_SCORECARD_EXECUTING') != '1':
+            agent = args[args.index('--agent')+1] if '--agent' in args else None
+            chosen = args[args.index('--model')+1] if '--model' in args else None
+            if not chosen and '-m' in args: chosen=args[args.index('-m')+1]
+            if not chosen and agent:
+                cfg_path=Path(os.environ.get('OPENCODE_CONFIG',Path.home()/'.config/opencode/opencode.json'))
+                cfg=json.loads(cfg_path.read_text()) if cfg_path.is_file() else {}
+                chosen=cfg.get('agents',cfg.get('agent',{})).get(agent,{}).get('model')
+                if not chosen:
+                    for folder in ('agents','agent'):
+                        f=cfg_path.parent/folder/(agent+'.md')
+                        if f.is_file():
+                            m=re.search(r'^model:\s*["\']?([^\s"\']+)',f.read_text(),re.M)
+                            if m: chosen=m.group(1);break
+            if not chosen: raise ValueError('scorecard requires an explicit/resolvable model')
+            if '--model' not in args and '-m' not in args: args.extend(['--model',chosen])
+            ns=__import__('argparse').Namespace(lane='o',model=chosen or 'unresolved',run_dir=os.environ.get('DELEGATE_RUN_DIR'),
+                   timeout=600,usage_file=None,command=[str(Path(__file__).resolve()),*args])
+            return api.run_command(ns)
+        if api.policy() is not None:
+            actual = args[args.index('--model')+1] if '--model' in args else (args[args.index('-m')+1] if '-m' in args else None)
+            if not actual: raise ValueError('scored nested run must pin its actual --model')
+            api.check(os.environ.get('DELEGATE_RUN_DIR'), 'o', actual)
+    version = subprocess.run([binary, '--version'], capture_output=True, text=True, timeout=10)
+    if not re.search(r'(?:v|\b)2\.\d+', version.stdout):
+        os.execv(binary, [binary, *args])
+    if '--pure' in args:
+        args.remove('--pure')
+    if '--standalone' not in args:
+        args.append('--standalone')
+    agent = args[args.index('--agent') + 1] if '--agent' in args else None
+    cfg = Path(os.environ.get('OPENCODE_CONFIG', Path.home() / '.config/opencode/opencode.json'))
+    config = json.loads(cfg.read_text()) if cfg.is_file() else {}
+    spec = config.get('agents', config.get('agent', {})).get(agent, {}) if agent else {}
+    model = spec.get('model')
+    if not model and agent:
+        for folder in ('agents', 'agent'):
+            file = cfg.parent / folder / (agent + '.md')
+            if file.is_file():
+                match = re.search(r'^model:\s*[\"\']?([^\s\"\']+)', file.read_text(), re.M)
+                if match:
+                    model = match.group(1)
+                    break
+    if '--model' in args:
+        model = args[args.index('--model') + 1]
+    elif '-m' in args:
+        model = args[args.index('-m') + 1]
+    elif model:
+        args.extend(['--model', model])
+    if agent:
+        _v2_route_agent_config(agent, model)
+    structured = '--format' in args and args[args.index('--format') + 1] == 'json'
+    if not structured:
+        os.execv(binary, [binary, *args])
+    # Forward progress immediately. A finish is withheld until the exact session
+    # export proves it; progress bytes can never certify terminal completion.
+    sessions, seen = set(), set()
+    total = 0
+    error = False
+    child = subprocess.Popen([binary, *args], stdout=subprocess.PIPE)
+    try:
+        while True:
+            line = child.stdout.readline(1024 * 1024 + 1)
+            if not line:
+                break
+            total += len(line)
+            if total > 8 * 1024 * 1024 or len(line) > 1024 * 1024:
+                raise ValueError('stream-too-large')
+            if not line.strip():
+                continue
+            ev = json.loads(line)
+            if not isinstance(ev, dict):
+                raise ValueError('invalid-event')
+            sid = ev.get('sessionID')
+            if not isinstance(sid, str) or not re.fullmatch(r'ses_[A-Za-z0-9]+', sid):
+                raise ValueError('invalid-session')
+            sessions.add(sid)
+            if len(sessions) != 1:
+                raise ValueError('mixed-session')
+            part = ev.get('part')
+            if isinstance(part, dict) and isinstance(part.get('messageID'), str):
+                seen.add(part['messageID'])
+            error |= ev.get('type') == 'error'
+            if ev.get('type') != 'step_finish':
+                sys.stdout.buffer.write(line)
+                sys.stdout.flush()
+        rc = child.wait()
+    finally:
+        child.stdout.close()
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+    if rc:
+        return rc
+    if not sessions or error:
+        raise ValueError('empty-or-error-stream')
+    sid = next(iter(sessions))
+    if not re.fullmatch(r'ses_[A-Za-z0-9]+', sid):
+        raise ValueError('invalid-session')
+    exported = subprocess.run([binary, 'session', 'export', '--standalone', sid], capture_output=True, timeout=30)
+    exported.check_returncode()
+    if len(exported.stdout) > 8 * 1024 * 1024:
+        raise ValueError('export-too-large')
+    data = json.loads(exported.stdout)
+    if data.get('info', {}).get('id') != sid:
+        raise ValueError('wrong-export-session')
+    messages = [m for m in data['messages'] if m.get('type') == 'assistant']
+    terminal = messages[-1] if messages else {}
+    mid = terminal.get('id')
+    if mid not in seen or not terminal.get('time', {}).get('completed') or terminal.get('error'):
+        raise ValueError('unproven-terminal-message')
+    finish = terminal.get('finish')
+    if not isinstance(finish, str):
+        raise ValueError('missing-finish')
+    # Exact-session export proves usage provenance. Only messages observed in
+    # this invocation count; resumed-session history must never be billed twice.
+    usage_messages=[{'id':m['id'],'tokens':m.get('tokens')} for m in messages if m.get('id') in seen]
+    if usage_messages:
+        print(json.dumps({'type':'scorecard_usage','sessionID':sid,'messages':usage_messages}))
+        usage_file=os.environ.get('DELEGATE_USAGE_FILE')
+        if usage_file: scorecard_api().atomic(usage_file,scorecard_api().message_usage(usage_messages))
+    # v2.0.26 omits step_finish from run JSON. Add only an export-proven finish.
+    print(json.dumps({'type': 'step_finish', 'sessionID': sid, 'part': {
+        'type': 'step-finish', 'sessionID': sid, 'messageID': mid, 'reason': finish}}))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print('opencode-compat: ' + str(exc)[:200], file=sys.stderr)
+        sys.exit(65)

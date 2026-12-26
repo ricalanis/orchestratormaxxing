@@ -364,10 +364,10 @@ def horizon(today: Optional[datetime.date] = None) -> dict:
         # over the plan pane counts exactly the cards still to do inside it.
         human_ph = ",".join("?" * len(canvas._HUMAN))
         hoy = conn.execute(
-            f"SELECT COUNT(*) FROM tasks t WHERE t.planned_for = ? "
+            f"SELECT COUNT(*) FROM tasks t WHERE t.planned_for BETWEEN ? AND ? "
             f"AND (t.assignee IS NULL OR t.assignee IN ({human_ph})) "
             f"AND t.project_id != ? AND {_OPEN_TASKS}",
-            (iso, *canvas._HUMAN, canvas._PERSONAL_PROJECT)).fetchone()[0]
+            (*canvas.plan_week_bounds(iso), *canvas._HUMAN, canvas._PERSONAL_PROJECT)).fetchone()[0]
     finally:
         conn.close()
 

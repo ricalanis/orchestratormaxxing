@@ -253,14 +253,14 @@
     return Math.max(1, Math.round(mean / workdays));
   }
 
-  function capacityState(planned, typical) {
+  function capacityState(planned, typical, period) {
     var n = planned || 0;
     var label = n + ' planned';
     if (!typical) return { level: 'unknown', label: label, hint: '' };
     return {
       level: n > typical ? 'over' : 'ok',
       label: label,
-      hint: 'you typically land ' + typical + '/day',
+      hint: 'you typically land ' + typical + '/' + (period || 'day'),
     };
   }
 

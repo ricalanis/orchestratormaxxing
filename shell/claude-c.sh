@@ -174,6 +174,7 @@ c() {
   local role=""
   local feature=""
   local workspace="shared"
+  local container_host="local"
   local claude_args=()
 
   # Warp otherwise replaces OSC titles with its cwd/process-derived title.
@@ -193,7 +194,8 @@ c() {
         [[ $# -ge 2 ]] || { echo "c: --workspace requires shared|worktree|container" >&2; return 2; }
         workspace="$2"; shift 2 ;;
       -wt|--wt|--worktree) workspace="worktree"; shift ;;     # same as -W worktree
-      -c|--container)      workspace="container"; shift ;;    # same as -W container
+      -c|--container)      workspace="container"; container_host="local"; shift ;;   # container on THIS machine
+      -hc|--hosted-container) workspace="container"; container_host="hosted"; shift ;; # container on the GPU box, from anywhere
       *)               claude_args+=("$1"); shift ;;
     esac
   done
@@ -223,7 +225,7 @@ c() {
   # `coder-ws ssh -t <slug> --` so Claude runs inside the Coder workspace named
   # after the project folder, at the same absolute path. Both are resolved
   # BEFORE any tmux session exists, so a failed resolve leaves nothing behind.
-  local launch_dir="$PWD" container_slug=""
+  local launch_dir="$PWD" container_slug="" container_path=""
   if [[ "$workspace" != "shared" ]]; then
     if [[ "$mode" != "interactive" ]]; then
       echo "c: -W $workspace applies to interactive sessions only" >&2
@@ -242,13 +244,28 @@ c() {
         return 2
       }
       container_slug="$(basename "$PWD")"
-      # Readiness BEFORE any session exists: one real round trip into the
-      # workspace. coder-ws exits 2 (server down / agent not connected) with
-      # the fix named, and nothing has been created yet.
-      command coder-ws ssh "$container_slug" -- true >/dev/null 2>&1 || {
-        echo "c: Coder workspace '$container_slug' is not reachable — run: coder-ws status (then coder-ws start $container_slug)" >&2
+      # -c = the container on THIS machine (a Mac gets the -mac workspace on
+      # OrbStack); -hc = the GPU box's container, named after the project and
+      # mounted at ~/dev/<slug> THERE. `coder-ws ensure` creates it if missing,
+      # starts it if stopped, waits for the agent, and prints the in-container
+      # project path — before any session exists.
+      local ws_host="ubuntu" ensure_args=()
+      [[ "$container_host" == "local" && "$(uname -s 2>/dev/null)" == "Darwin" ]] && ws_host="mac"
+      if [[ "$ws_host" == "mac" ]]; then
+        container_slug="$container_slug-mac"
+        ensure_args=(--host mac --project "$PWD")
+        [[ -f "$HOME/.config/orchestratormaxxing/coder/mac-params.yaml" ]] \
+          && ensure_args+=(--parameter-file "$HOME/.config/orchestratormaxxing/coder/mac-params.yaml")
+      elif [[ "$(uname -s 2>/dev/null)" == "Darwin" ]]; then
+        ensure_args=(--project-dev-relative "$(basename "$PWD")")
+      else
+        ensure_args=(--project "$PWD")
+      fi
+      container_path="$(command coder-ws ensure "$container_slug" "${ensure_args[@]}")" || {
+        echo "c: Coder workspace '$container_slug' is not ready — run: coder-ws status" >&2
         return 2
       }
+      [[ -n "$container_path" ]] || container_path="$PWD"
       base="$base-ws"
     fi
   fi
@@ -326,7 +343,7 @@ PY
   if [[ -n "${TMUX:-}" && "$detach" == "0" ]]; then
     if [[ -n "$container_slug" ]]; then
       command coder-ws ssh -t "$container_slug" -- bash -lc \
-        "cd $(printf '%q' "$PWD") && exec claude --dangerously-skip-permissions $(_c_quote_args ${claude_args[@]+"${claude_args[@]}"})"
+        "cd $(printf '%q' "$container_path") && exec claude --dangerously-skip-permissions $(_c_quote_args ${claude_args[@]+"${claude_args[@]}"})"
       return
     fi
     if [[ "$linux_normal_screen" == "1" ]]; then
@@ -374,7 +391,7 @@ PY
   if [[ -n "$container_slug" ]]; then
     # Inside the Coder workspace: same absolute path, the container's own claude.
     launch_cmd=(coder-ws ssh -t "$container_slug" -- bash -lc \
-      "cd $(printf '%q' "$PWD") && exec claude --dangerously-skip-permissions $(_c_quote_args ${claude_args[@]+"${claude_args[@]}"})")
+      "cd $(printf '%q' "$container_path") && exec claude --dangerously-skip-permissions $(_c_quote_args ${claude_args[@]+"${claude_args[@]}"})")
   fi
   if ! tmux new-session -d -s "$sess" -c "$launch_dir" \
     "${env_args[@]}" "${launch_cmd[@]}"; then

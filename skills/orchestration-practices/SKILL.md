@@ -1,6 +1,6 @@
 ---
 name: orchestration-practices
-description: Match agent work to the governed Orchestra-of-One vocabulary and prepare its deterministic preflights, four brakes, failure rescue, and evidence receipt. Use for nontrivial prompting, context handoffs, tool/MCP or verification work, repeated/autonomous loops, delegation, fan-out, multi-agent graphs, recovery after a failed or stalled run, or when the user mentions prompt engineering, context engineering, harness engineering, loop engineering, graph engineering, healthchecks, brakes, rescue, orchestration, or meta-loops.
+description: Match agent work to the Orchestra-of-One vocabulary and prepare its preflights, four brakes, failure rescue and evidence receipt. Use for nontrivial prompting, context handoffs, tool/MCP or verification work, autonomous loops, delegation, fan-out, multi-agent graphs, recovery after a failed or stalled run, or when the user mentions prompt, context, harness, loop or graph engineering, healthchecks, brakes, rescue, orchestration or meta-loops.
 ---
 
 # Orchestration Practices

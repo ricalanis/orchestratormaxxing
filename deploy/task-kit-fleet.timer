@@ -1,0 +1,10 @@
+[Unit]
+Description=Check task kit parity every five minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=task-kit-fleet.service
+
+[Install]
+WantedBy=timers.target

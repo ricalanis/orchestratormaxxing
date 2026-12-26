@@ -43,13 +43,13 @@ def _policy():
 
 
 def recommended_models():
-    return list(_policy()["NORMAL_WORKER_MODELS"])
+    return list(_policy()["OLLAMA_WORKER_MODELS"])
 
 
 def default_model():
     """The harness's canonical default, from bin/oll — the same constant
     `warp-model-pin` reads, so Zed and Warp cannot drift apart."""
-    return _policy()["DEFAULT_MODEL"]
+    return _policy()["OLLAMA_DEFAULT_MODEL"]
 
 
 def load_key():
@@ -479,14 +479,22 @@ def main():
         return 0
     os.makedirs(directory, exist_ok=True)
 
-    if not os.path.exists(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            source = handle.read()
+    except FileNotFoundError:
+        source = None
+    except (OSError, UnicodeDecodeError) as exc:
+        # A directory, a symlink loop (which os.path.exists calls missing), no
+        # permission, or bytes that are not UTF-8.
+        print(f"ERROR: cannot safely parse {path}: {exc}", file=sys.stderr)
+        return 2
+
+    if source is None:
         data = {}
         merge_url(data)
         atomic_write(path, data)
         return 0
-
-    with open(path, encoding="utf-8") as handle:
-        source = handle.read()
 
     try:
         data = json.loads(source)
@@ -518,7 +526,7 @@ def main():
     # Mac's live file. Re-serializing would destroy the comments, so edit the
     # owned values in place by character span, or refuse. lq-95d9477d: refusing
     # every commented file left Zed pinned to a retired model with no way to fix
-    # it, defeating the point of Zed and Warp reading one DEFAULT_MODEL constant.
+    # it, defeating the point of Zed and Warp reading one OLLAMA_DEFAULT_MODEL constant.
     try:
         edits, missing = plan_edits(source)
     except REFUSABLE as exc:

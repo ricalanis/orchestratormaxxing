@@ -48,8 +48,8 @@ FAMILIES = {
 }
 # Order matters: preferred defaults first. Families must end up pairwise
 # distinct and disjoint from builder/reference-author.
-JUDGE_POOL = ("qwen3.5:397b", "mistral-large-3:675b", "deepseek-v4-pro",
-              "kimi-k3", "glm-5.3", "minimax-m3")
+JUDGE_POOL = ("mistral-large-4", "deepseek-v4-pro:0813",
+              "kimi-k3", "glm-5.4", "minimax-m3")
 NULL_ARTIFACT = "N/A"
 LENGTH_RATIO = 1.5
 

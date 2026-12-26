@@ -27,8 +27,10 @@ Token estimate is `words × 1.33`. Over budget, move examples, schemas and backg
 into `references/` or `assets/` and link them. The skill body states *what to do*; the
 reference holds *the detail you need once you're doing it*.
 
-An always-on skill is the most expensive kind — it is charged on every turn of every
-session. It should be the **smallest**, not the largest.
+[Codex](https://learn.chatgpt.com/docs/build-skills) and
+[Claude Code](https://code.claude.com/docs/en/skills) use names and descriptions
+for discovery. The full instructions load when the host selects the skill. Keep
+descriptions specific and frequently activated bodies short.
 
 ## Writing rules
 
@@ -49,7 +51,16 @@ session. It should be the **smallest**, not the largest.
 
 - `name` and `description` are required (already gated by `harness-verify`).
 - `description` MUST be one physical line and YAML-safe.
-- Put trigger words first: `"Trigger: … . {what the skill does}."`
+- Follow the [Agent Skills specification](https://agentskills.io/specification).
+  Match the directory name, use at most 64 characters for the name and 1,024 for
+  the description. Quote YAML values that contain a colon followed by a space.
+- Describe the task and the trigger. Test a nearby request that should skip it.
+- Use string values under `metadata` for portable versions. Keep host-specific
+  settings in their native sidecars. Check the packaged files, including scripts
+  and references, after syncing each target.
+- Bump the plugin release in `plugins/orchestratormaxxing/.codex-plugin/plugin.json`.
+  The [OpenAI packaging guide](https://developers.openai.com/plugins/build/plugins)
+  supports this existing manifest. Refresh selected payload hashes separately.
 
 ## Deliberately NOT adopted
 

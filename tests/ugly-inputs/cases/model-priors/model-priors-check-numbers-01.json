@@ -1,0 +1,36 @@
+{
+ "argv": [
+  "check",
+  "--root",
+  "{SANDBOX}",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  ".claude/agents/a.md": "---\nmodel: glm-5.2\n---\nUses kimi-k2.6, gpt-5.5 and Opus 4.8 for review.\n",
+  "home/.codex/models_cache.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"models\": [{\"slug\": \"gpt-6.2-sol\", \"visibility\": \"list\", \"priority\": 1000000000000000000000000000000}]}",
+  "knowledge/model-catalog.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"source\": \"synthetic\", \"live_ids\": [\"glm-5.4\", \"glm-5.3\", \"kimi-k3\", \"deepseek-v4.1-flash\"], \"models\": {\"glm-5.4\": {\"description\": \"razonamiento\", \"context\": 200000}}, \"unknown\": []}",
+  "knowledge/model-priors.json": "{\"anthropic\": {\"latest\": {\"opus\": \"5.6\", \"sonnet\": \"5.6\"}, \"verified_at\": \"2026-12-24\"}}"
+ },
+ "id": "model-priors-check-numbers-01",
+ "kinds": [
+  "numbers"
+ ],
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/model-priors"
+}

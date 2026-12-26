@@ -3,6 +3,27 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
+# Informational and invalid flags must return before config access or a sync.
+TEMP_HOME="$(mktemp -d)"
+trap 'rm -rf "$TEMP_HOME"' EXIT
+HOME="$TEMP_HOME" "$ROOT/bin/oll-sync" --help >"$TEMP_HOME/help"
+grep -q -- "--dry-run" "$TEMP_HOME/help"
+rc=0
+HOME="$TEMP_HOME" "$ROOT/bin/oll-sync" --dryrun 2>"$TEMP_HOME/error" || rc=$?
+test "$rc" = 2
+grep -q -- "--dryrun" "$TEMP_HOME/error"
+
+# Exercise the copy installed on PATH, with no repository next to it.
+mkdir -p "$TEMP_HOME/.local/bin" "$TEMP_HOME/.config/orchestratormaxxing"
+cp "$ROOT/bin/oll-sync" "$TEMP_HOME/.local/bin/"
+printf '%s\n' '{"models":{"fixture":{"context":456789}}}' > "$TEMP_HOME/.config/orchestratormaxxing/model-catalog.json"
+HOME="$TEMP_HOME" python3 - "$TEMP_HOME/.local/bin/oll-sync" <<'PY'
+import runpy, sys
+sync = runpy.run_path(sys.argv[1])
+assert sync["catalog_limits"]("fixture", sync["load_catalog"]()) == (456789, 32768)
+assert sync["load_catalog"](sys.argv[1] + ".missing") is None
+PY
+
 python3 - "$ROOT/bin/oll-sync" <<'PY'
 import json
 import runpy
@@ -14,6 +35,8 @@ mod = runpy.run_path(sys.argv[1])
 # EMPTY, hardened mechanism on 2026-08-20 instead of deleting it. The
 # invariant that matters is that nothing is excluded, not that the hook is gone.
 assert mod.get("EXCLUDE", set()) == set(), "a catalog exclusion policy is active"
+assert mod["ctx_for"]("kimi-k3.1-pro") == (1_000_000, 32768)
+assert mod["ctx_for"]("minimax-m3.1-flash") == (976_000, 32768)
 assert mod["PRETTY"]["kimi-k3"] == "Kimi K3"
 
 payload = {

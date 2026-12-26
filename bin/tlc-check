@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""Run the pinned TLC model checker with a clean working directory."""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+
+DEFAULT_TIMEOUT = 60
+JAVA_PROBE_TIMEOUT = 10
+SYSTEM_JAR_ROOT = Path("/usr/local/share/tlc-check")
+# TLC v1.7.4's -tool protocol (tlc2.output.EC and MP) frames diagnostics
+# and states separately. Only state frames contain trace steps.
+FRAME = re.compile(r"^@!@!@STARTMSG (\d+):(\d+) @!@!@\r?\n(.*?)^@!@!@ENDMSG \1 @!@!@",
+                   re.MULTILINE | re.DOTALL)
+ASSIGNMENT = re.compile(r"^(?:/\\ )?(\w+) = ", re.MULTILINE)
+CONFIG_TOKEN = re.compile(r'\\\*[^\n]*|\(\*|"(?:\\.|[^"\\])*"|\w+|[^\s]')
+COMMENT_MARKER = re.compile(r"\(\*|\*\)")
+CONFIG_KEYWORDS = frozenset("""
+    CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS
+    INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES VIEW SYMMETRY
+    TYPE TYPE_CONSTRAINT CHECK_DEADLOCK
+""".split())
+
+
+class Unavailable(Exception):
+    """The pinned checker could not be loaded or started."""
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def load_lock():
+    lock = Path(__file__).resolve().parent.parent / "deploy/tlc.lock"
+    if not lock.is_file():
+        lock = Path.home() / ".local/share/orchestratormaxxing/tlc.lock"
+    try:
+        pin = json.loads(lock.read_text(encoding="utf-8"))
+        version = pin["version"]
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", version):
+            raise ValueError("expected a TLC release version")
+        release = "https://github.com/tlaplus/tlaplus/releases/download"
+        if pin["url"] != f"{release}/{version}/tla2tools.jar":
+            raise ValueError("expected the TLA+ GitHub release URL for this version")
+        if not re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]):
+            raise ValueError("expected a lowercase SHA-256 digest")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Unavailable(f"Invalid TLC lock {lock}: {exc}") from exc
+    return pin
+
+
+def cache_jar(version):
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    durable = Path("/data/state")
+    if xdg:
+        cache = Path(xdg).expanduser() / "orchestratormaxxing/tlc"
+    elif os.access(durable, os.W_OK):
+        # The sun's root volume is disposable. Keep this user's cache on /data.
+        cache = durable / "orchestratormaxxing/tlc" / str(os.getuid())
+    else:
+        cache = Path.home() / ".cache/orchestratormaxxing/tlc"
+    return cache / version / "tla2tools.jar"
+
+
+def system_jar(version, *, root=SYSTEM_JAR_ROOT):
+    return root / version / "tla2tools.jar"
+
+
+def locate_jar(version, override):
+    if override is not None:
+        return override
+    configured = os.environ.get("TLA2TOOLS")
+    if configured:
+        return Path(configured)
+    cached = cache_jar(version)
+    if cached.exists():
+        return cached
+    # Override lookup in the contract without touching the real system directory.
+    root = Path(os.environ.get("TLC_CHECK_TEST_SYSTEM_DIR") or SYSTEM_JAR_ROOT)
+    return system_jar(version, root=root)
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def install_system_jar(download, jar):
+    # Stage on the destination filesystem so readers only see complete JARs.
+    script = r"""
+set -eu
+umask 022
+directory=${2%/*}
+mkdir -p "$directory"
+if [ -d "$2" ]; then
+    printf 'TLC JAR destination is a directory: %s\n' "$2" >&2
+    exit 1
+fi
+staged=$(mktemp "$directory/.tla2tools.XXXXXXXX")
+trap 'rm -f "$staged"' EXIT
+install -m 0644 "$1" "$staged"
+mv -f "$staged" "$2"
+"""
+    try:
+        result = subprocess.run(
+            ["sudo", "-n", "sh", "-c", script, "tlc-check", str(download), str(jar)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+        )
+    except OSError as exc:
+        raise Unavailable(f"Could not run sudo -n for the system TLC install: {exc}") from exc
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit {result.returncode}"
+        raise Unavailable(f"System TLC install via sudo -n failed: {detail}")
+
+
+def install_jar(pin, jar, *, system=False):
+    try:
+        if jar.is_file() and sha256(jar) == pin["sha256"]:
+            return
+        if not system:
+            jar.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="download-", dir=None if system else jar.parent) as tmp:
+            download = Path(tmp) / jar.name
+            with urllib.request.urlopen(pin["url"], timeout=DEFAULT_TIMEOUT) as response:
+                with download.open("wb") as stream:
+                    shutil.copyfileobj(response, stream)
+            if sha256(download) != pin["sha256"]:
+                raise Unavailable("SHA-256 mismatch for the downloaded TLC JAR; download refused.")
+            # Leave any existing JAR intact until the new bytes are verified.
+            if system:
+                install_system_jar(download, jar)
+            else:
+                download.replace(jar)
+    except OSError as exc:
+        raise Unavailable(f"Could not install TLC: {exc}") from exc
+
+
+def read_state(body):
+    fields = list(ASSIGNMENT.finditer(body))
+    ends = [field.start() for field in fields[1:]] + [len(body)]
+    # Keep TLC's value text: sets and functions have no direct JSON equivalent.
+    return {field[1]: body[field.end():end].strip() for field, end in zip(fields, ends)}
+
+
+def action_name(label):
+    action = label.strip().removeprefix("<").removesuffix(">")
+    return "Init" if action == "Initial predicate" else action.split(" line ", 1)[0]
+
+
+def config_tokens(config):
+    offset = 0
+    depth = 0
+    while True:
+        pattern = COMMENT_MARKER if depth else CONFIG_TOKEN
+        token = pattern.search(config, offset)
+        if token is None:
+            return
+        offset = token.end()
+        if token[0] == "(*":
+            depth += 1
+        elif depth:
+            depth -= 1
+        elif not token[0].startswith(r"\*"):
+            yield token
+
+
+def model_config(config, deadlock):
+    # TLC also calls a PROPERTY of the form []P an invariant. Keep the explicit
+    # INVARIANT declarations so we can distinguish the two in its report.
+    tokens = list(config_tokens(config))
+    invariants = set()
+    keyword = None
+    for index, token in enumerate(tokens):
+        if token[0] in CONFIG_KEYWORDS:
+            keyword = token[0]
+        elif keyword in ("INVARIANT", "INVARIANTS"):
+            invariants.add(token[0])
+        elif deadlock and keyword == "CHECK_DEADLOCK" and token[0] == "FALSE":
+            if tokens[index - 1][0] == "CHECK_DEADLOCK":
+                # The explicit CLI flag takes precedence, only in the scratch copy.
+                config = config[:token.start()] + "TRUE" + config[token.end():]
+                deadlock = False
+    return config, invariants
+
+
+def trace_from(messages):
+    trace = []
+    for code, _, body in messages:
+        header, _, values = body.partition("\n")
+        if code in (2107, 2108):  # Initial violations embed their state in the error.
+            trace.append({"action": "Init", "state": read_state(values)})
+        elif code in (2216, 2217):
+            label = header.partition(":")[2].strip()
+            action = label or ("Initial predicate" if not trace else "Unknown")
+            trace.append({"action": action_name(action), "state": read_state(values)})
+        elif code == 2218 and trace:
+            trace.append({"action": "Stuttering", "state": trace[-1]["state"]})
+        elif code == 2122:
+            target, _, label = header.partition(": Back to state")
+            index = int(target) - 1
+            action = action_name(label.lstrip(": ")) if label else f"Back to state {target}"
+            if 0 <= index < len(trace):
+                trace.append({"action": action, "state": trace[index]["state"]})
+    return trace
+
+
+def report(status, message, *, rule=None, trace=None, states=0, shortest=False):
+    return {"status": status, "rule": rule, "trace": trace or [], "states": states,
+            "message": message, "shortest": shortest}
+
+
+def result_from(run, invariants):
+    frames = list(FRAME.finditer(run.stdout))
+    messages = [(int(m[1]), int(m[2]), m[3].strip()) for m in frames]
+    states = 0
+    for code, _, body in messages:
+        if code == 2199:  # TLC_STATS
+            count = re.search(r"([\d,]+) distinct states found", body)
+            if count:
+                states = int(count[1].replace(",", ""))
+    if run.returncode == 0 and any(code == 2193 for code, _, _ in messages):
+        return 0, report("ok", "TLC found no violations.", states=states)
+    for code, _, body in messages:
+        if run.returncode == 12 and code in (2107, 2110):
+            match = re.match(r"Invariant (\S+) is violated", body)
+            if match:
+                if match[1] not in invariants:
+                    return 1, report("violation", "TLC reported a property as an invariant; the path is a witness.",
+                                     trace=trace_from(messages), states=states)
+                return 1, report("violation", f"Invariant {match[1]} is violated.", rule=match[1],
+                                 trace=trace_from(messages), states=states, shortest=True)
+        if run.returncode == 13 and code in (2108, 2112, 2116):
+            message = "TLC found a property violation; the path is a witness."
+            if code == 2116:
+                message = "TLC does not name the violated property; the path is a witness."
+            back = next((text for kind, _, text in messages if kind == 2122), None)
+            if back:
+                message += f" The final step loops back to state {back.partition(':')[0]}."
+            return 1, report("violation", message, trace=trace_from(messages), states=states)
+        if run.returncode == 11 and code == 2114:
+            return 1, report("violation", body, rule="Deadlock", trace=trace_from(messages), states=states)
+    errors = [body for _, severity, body in messages if severity in (1, 2)]
+    if not messages and run.returncode == 1:
+        raise Unavailable(f"Java could not start TLC: {run.stdout.strip()}")
+    if run.returncode == 150:  # SANY prints parse diagnostics between tool frames.
+        start = next((frame.end() for frame in frames if frame[1] == "2220"), None)
+        end = next((frame.start() for frame in frames if frame[1] == "2219"), None)
+        if start is not None and end is not None:
+            errors.append(run.stdout[start:end].strip())
+    detail = "\n".join(errors) or run.stdout.strip() or f"TLC exited {run.returncode}."
+    return 2, report("error", detail, states=states)
+
+
+def brew_java_version(java):
+    formula = java.parent.parent
+    # A Homebrew opt symlink points to a keg named for the installed version.
+    match = re.match(r"(\d+(?:\.\d+)*)", formula.resolve().name)
+    if match is None:
+        match = re.fullmatch(r"openjdk@(\d+(?:\.\d+)*)", formula.name)
+    if match is not None:
+        return tuple(map(int, match[1].split(".")))
+    return (float("inf"),) if formula.name == "openjdk" else ()
+
+
+def java_candidates():
+    if "JAVA" in os.environ:
+        yield os.environ["JAVA"]
+        return
+    yield "java"
+
+    # Let the contract exercise the macOS paths without writing under /opt.
+    root = Path(os.environ.get("TLC_CHECK_TEST_JAVA_ROOT", "/"))
+    java_home = root / "usr/libexec/java_home"
+    if java_home.is_file():
+        try:
+            result = subprocess.run(
+                [java_home], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=JAVA_PROBE_TIMEOUT, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        else:
+            home = os.fsdecode(result.stdout).rstrip("\r\n")
+            if result.returncode == 0 and home:
+                yield str(Path(home) / "bin/java")
+
+    brew_javas = [
+        java
+        for prefix in ("opt/homebrew/opt", "usr/local/opt")
+        for java in (root / prefix).glob("openjdk*/bin/java")
+    ]
+    for java in sorted(brew_javas, key=brew_java_version, reverse=True):
+        yield str(java)
+
+
+def java_runtime(java):
+    binary = Path(java).resolve(strict=True)
+    env = os.environ.copy()
+    lib = binary.parent.parent / "lib"
+    if lib.is_dir():
+        # The launcher cannot find libjli.so via /proc in the harness sandbox.
+        previous = env.get("LD_LIBRARY_PATH")
+        env["LD_LIBRARY_PATH"] = os.pathsep.join((str(lib), previous)) if previous else str(lib)
+    return str(binary), env
+
+
+def java_launch():
+    tried = []
+    for candidate in java_candidates():
+        java = shutil.which(candidate)
+        tried.append(repr(java or candidate))
+        if java is None:
+            continue
+        try:
+            binary, env = java_runtime(java)
+            result = subprocess.run(
+                [binary, "-version"], env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=JAVA_PROBE_TIMEOUT, check=False,
+            )
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            return binary, env
+    raise Unavailable(f"Java could not start; tried: {', '.join(tried)}.")
+
+
+def check(spec, config, jar, pin, args):
+    with tempfile.TemporaryDirectory(prefix="tlc-check-") as tmp:
+        scratch = Path(tmp)
+        # Verify the private copy we actually run, even if --install replaces
+        # the source JAR concurrently.
+        runtime = scratch / "tla2tools.jar"
+        try:
+            shutil.copyfile(jar, runtime)
+            actual_hash = sha256(runtime)
+        except OSError as exc:
+            raise Unavailable(f"TLC JAR unavailable at {jar}: {exc}. Run tlc-check --install.") from exc
+        if actual_hash != pin["sha256"]:
+            raise Unavailable(f"SHA-256 mismatch for {jar}; TLC JAR refused.")
+        java, env = java_launch()
+        shutil.copyfile(spec, scratch / spec.name)
+        # TLC looks for local imports alongside the main module.
+        for module in spec.parent.glob("*.tla"):
+            if module != spec:
+                (scratch / module.name).symlink_to(module)
+        config_text, invariants = model_config(config.read_text(encoding="utf-8"), args.deadlock)
+        (scratch / "model.cfg").write_text(config_text, encoding="utf-8")
+        command = [java, f"-Djava.io.tmpdir={tmp}", "-Dfile.encoding=UTF-8",
+                   "-jar", str(runtime), "-tool", "-workers", "1",
+                   "-metadir", str(scratch / "states"), "-config", "model.cfg"]
+        if not args.deadlock:
+            command.append("-deadlock")  # TLC's flag disables deadlock checking.
+        command.append(f"./{spec.name}")
+        try:
+            run = subprocess.run(command, cwd=scratch, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+                                 timeout=args.timeout, check=False)
+        except subprocess.TimeoutExpired:
+            return 2, report("error", f"TLC timed out after {args.timeout:g} seconds.")
+        except OSError as exc:
+            raise Unavailable(f"Could not start Java: {exc}") from exc
+    return result_from(run, invariants)
+
+
+def execute(parser, argv):
+    args = parser.parse_args(argv)
+    if args.install:
+        flags = ["--install", "--system"] if args.system else ["--install"]
+        if sorted(arg for arg in argv if arg != "--json") != flags:
+            parser.error("--install cannot be combined with a spec or check options")
+        pin = load_lock()
+        jar = (system_jar if args.system else cache_jar)(pin["version"])
+        install_jar(pin, jar, system=args.system)
+        return 0, report("ok", f"TLC {pin['version']} ready at {jar}")
+    if args.system:
+        parser.error("--system requires --install")
+    if args.spec is None:
+        parser.error("a .tla spec is required")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be a positive, finite number of seconds")
+    spec = args.spec.expanduser().absolute()
+    if spec.suffix != ".tla" or not spec.is_file():
+        parser.error(f"Spec is not a .tla file: {spec}")
+    config = (args.config or spec.with_suffix(".cfg")).expanduser().absolute()
+    if not config.is_file():
+        parser.error(f"Config file not found: {config}")
+    pin = load_lock()
+    jar = locate_jar(pin["version"], args.jar)
+    return check(spec, config, jar.expanduser(), pin, args)
+
+
+def main(argv):
+    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("spec", metavar="SPEC.tla", type=Path, nargs="?")
+    parser.add_argument("--config", metavar="FILE", type=Path)
+    parser.add_argument("--json", action="store_true", help="emit one JSON result")
+    parser.add_argument("--timeout", metavar="SECONDS", type=float, default=DEFAULT_TIMEOUT,
+                        help=f"wall-clock limit for TLC (default: {DEFAULT_TIMEOUT}s)")
+    parser.add_argument("--deadlock", action="store_true", help="check for deadlock")
+    parser.add_argument("--jar", metavar="FILE", type=Path, help="override the JAR lookup")
+    parser.add_argument("--install", action="store_true", help="download and verify the pinned JAR")
+    parser.add_argument("--system", action="store_true", help="with --install, install system-wide using sudo -n")
+    try:
+        code, result = execute(parser, argv)
+    except Unavailable as exc:
+        code, result = 3, report("unavailable", str(exc))
+    except (OSError, ValueError) as exc:
+        code, result = 2, report("error", str(exc))
+    options_end = argv.index("--") if "--" in argv else len(argv)
+    if "--json" in argv[:options_end]:
+        print(json.dumps(result))
+    else:
+        stream = sys.stderr if code >= 2 else sys.stdout
+        print(result["message"], file=stream)
+        for index, step in enumerate(result["trace"], start=1):
+            state = ", ".join(f"{name} = {value}" for name, value in step["state"].items())
+            print(f"{index}. {step['action']}: {state}", file=stream)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

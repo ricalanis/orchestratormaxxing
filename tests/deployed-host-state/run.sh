@@ -13,10 +13,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
 python3 - "$ROOT" <<'PY'
+import inspect
 import json
 import os
 import pathlib
+import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,6 +32,16 @@ SENTINELS = mod["DOCTRINE_SENTINELS"]
 assert callable(check), "deployed-host-state: guard missing"
 
 failures = []
+
+# The overflow cap is read from the tool, never restated here: the defect these cases
+# guard is the ASYMMETRY between the two name lists, not the value 8, and a contract that
+# pins the number makes a cosmetic constant load-bearing (raised by a cross-family critic).
+cap_fn = mod.get("_capped_names")
+if not callable(cap_fn):
+    failures.append("C46: _capped_names missing — the shared cap formatter is the fix")
+    CAP = 8
+else:
+    CAP = inspect.signature(cap_fn).parameters["limit"].default
 
 # The measured-legit source for claude-hud (frozen 2026-07-26); reused across fixtures.
 HUD_SRC = {"source": {"source": "github", "repo": "jarrodwatts/claude-hud"}}
@@ -420,8 +433,14 @@ with tempfile.TemporaryDirectory() as t:
     home = build(t)
     lb = pathlib.Path(home, ".local", "bin")
     lb.mkdir(parents=True)
+    # Byte-IDENTICAL copies, not stubs. The fixture claims to be "the normal installed
+    # state on every machine", and since 2026-09-12 the guard also compares deployed bytes
+    # with bin/ (P6), so a stub would be a genuinely drifted bridge and this case would
+    # have been asserting silence on a state the machine should report. The stub content
+    # was incidental to what C32 requires (no per-bridge orphan warn); copying makes the
+    # fixture match its own stated intent and pins the drift false-positive too.
     for shipped in ("oll", "harness-verify", "loop-tick"):
-        (lb / shipped).write_text("#!/bin/sh\nexit 0\n")
+        shutil.copy(root / "bin" / shipped, lb / shipped)
     expect("C32 shipped bridges quiet", check(str(root), home), empty=True)
 
 # C33 — unreadable git history reports NO SIGNAL, not a clean machine. A failed
@@ -590,6 +609,316 @@ with tempfile.TemporaryDirectory() as t:
     if "toptool" not in retired_moved:
         failures.append(f"C39 rename: the stranded old name is invisible "
                         f"({sorted(retired_moved)})")
+
+# --- P6: deployed bridges whose bytes no longer match this checkout's bin/ ----------
+# install.sh COPIES bin/ to ~/.local/bin, so the artifact that runs at SessionStart can
+# lag a committed fix forever. Measured cause of lq-c9ced18f RECURRING: the 2026-09-10
+# round raised loop-tick's verifier budget 300->900s, the deployed copy stayed at 300,
+# and every watch kept timing out. bin/loop-tick's own _deploy_state() cannot report this
+# — it ships inside the stale copy — so the check has to run from the repo side.
+drift_fn = mod.get("deployed_bridge_drift")
+if not callable(drift_fn):
+    failures.append("C40: deployed_bridge_drift missing")
+else:
+    # C40 — a bridge deployed with different bytes is reported; an identical one is not.
+    # Both halves in one fixture, because a guard that flags everything and a guard that
+    # flags nothing each pass half of this on their own.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        shutil.copy(root / "bin" / "oll", lb / "oll")
+        (lb / "loop-tick").write_bytes(
+            (root / "bin" / "loop-tick").read_bytes() + b"\n# deployed copy lags\n")
+        differing, unreadable, src_ok, dst_ok = drift_fn(str(root), str(lb))
+        if not (src_ok and dst_ok):
+            failures.append("C40 drift set: scan reported no signal on a readable pair")
+        if differing != ["loop-tick"]:
+            failures.append(f"C40 drift set: expected ['loop-tick'], got {differing}")
+        if unreadable:
+            failures.append(f"C40 drift set: unexpected unreadable {unreadable}")
+        expect("C40 drift reported", check(str(root), home), severity="warn",
+               needle="loop-tick")
+
+    # C41 — a tool the repo ships that is NOT deployed is silent here. "Never deployed"
+    # is the deploy-coverage check's finding; reporting it as drift would double-report
+    # every machine that legitimately lacks a bridge.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        shutil.copy(root / "bin" / "oll", lb / "oll")
+        differing, unreadable, src_ok, dst_ok = drift_fn(str(root), str(lb))
+        if differing or unreadable or not (src_ok and dst_ok):
+            failures.append(f"C41 absent bridge: expected silence, got "
+                            f"{differing} / {unreadable} / {src_ok}/{dst_ok}")
+        expect("C41 absent bridge quiet", check(str(root), home), empty=True)
+
+    # C42 — a deployed path that EXISTS but cannot be read as bytes is UNREADABLE, never
+    # "same". A failed measurement rendering as a clean machine is the artifact-as-signal
+    # failure knowledge/signal-vs-artifact-2026-07-19.md exists to prevent. A directory is
+    # used rather than chmod 000 so the case is uid-independent — as root, an unreadable
+    # mode still reads and the case would pass for the wrong reason.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        (lb / "oll").mkdir()
+        differing, unreadable, src_ok, dst_ok = drift_fn(str(root), str(lb))
+        if not (src_ok and dst_ok):
+            failures.append("C42 unreadable: a readable pair reported no signal")
+        if unreadable != ["oll"]:
+            failures.append(f"C42 unreadable: expected ['oll'], got {unreadable}")
+        if differing:
+            failures.append(f"C42 unreadable: counted as drift instead {differing}")
+        expect("C42 unreadable reported", check(str(root), home), severity="warn",
+               needle="no signal")
+
+    # C43 — N drifted bridges produce ONE aggregated finding, not N. The 2026-09-10 fix
+    # drifted four at once on the live machine; one row per bridge is the flood that makes
+    # a warn channel unreadable.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        for shipped in ("oll", "harness-verify", "loop-tick"):
+            (lb / shipped).write_bytes(
+                (root / "bin" / shipped).read_bytes() + b"\n# lags\n")
+        hits = [i for i in check(str(root), home)
+                if "differ from this checkout" in i[2]]
+        if len(hits) != 1:
+            failures.append(f"C43 aggregation: expected 1 finding for 3 drifted, got "
+                            f"{len(hits)}: {hits}")
+        elif not all(n in hits[0][2] for n in ("oll", "harness-verify", "loop-tick")):
+            failures.append(f"C43 aggregation: finding does not name all three: {hits[0]}")
+
+    # C44 — an UNLISTABLE repo bin/ is no signal, not a clean machine. The symmetric twin
+    # of C42, and the defect a cross-family critic found in the first draft of this guard:
+    # it applied the signal-vs-artifact rule to the destination side only, and returned an
+    # empty (= clean) result when the SOURCE could not be listed. A missing directory is
+    # used because it is uid-independent, where a chmod 000 directory still lists as root.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        shutil.copy(root / "bin" / "oll", lb / "oll")
+        norepo = pathlib.Path(t, "no-such-checkout")
+        norepo.mkdir()
+        differing, unreadable, src_ok, dst_ok = drift_fn(str(norepo), str(lb))
+        if src_ok:
+            failures.append("C44 unlistable src: reported a MEASURED scan against a "
+                            "checkout with no bin/ at all")
+        if differing or unreadable:
+            failures.append(f"C44 unlistable src: invented findings {differing}/{unreadable}")
+        expect("C44 unlistable src reported", check(str(norepo), home), severity="warn",
+               needle="bridge-drift scan did not run")
+
+    # C45 — a $BIN_DST that EXISTS but cannot be ENUMERATED is no signal, not a clean
+    # machine. C42's twin one level up, and the residual kimi-k3 raised against the
+    # 2026-09-12 diff (lq-c4c5db5b): the per-FILE rule was enforced while the destination
+    # DIRECTORY was consulted only through os.path.exists() per name, which answers False
+    # for every name on an unsearchable directory — so the whole scan rendered as "nothing
+    # deployed" = clean. Run TWICE on purpose, because neither half suffices:
+    #   (a) REAL boundary — a real chmod on a real directory, exercising the real OSError.
+    #       Whether it actually blinds is PROBED, never assumed: as root mode 000 still
+    #       lists, and a case that passes because the fixture blinded nothing proves
+    #       nothing (the uid trap C42/C44 chose their fixtures to dodge).
+    #   (b) PATCHED os.listdir — uid-independent, so the assertion runs on every machine
+    #       including a root CI. It raises the same OSError the real boundary raises, for
+    #       that one path only.
+    # (b) also pins the one NARROWING this design accepts, stated rather than hidden: a
+    # destination that is searchable but not readable (mode --x) was measurable by the old
+    # exists()+open() path and is now reported as no signal. That mode is not a real
+    # ~/.local/bin, and the trade buys the two that are — 000 and r-- both used to render
+    # as a clean machine. The alternative (probe with listdir, decide with exists) keeps
+    # two predicates that can disagree, which is the defect itself.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        # A bridge that DOES differ, so "clean" here would be a measurable lie rather than
+        # a vacuous truth: with the destination readable this fixture reports drift.
+        (lb / "loop-tick").write_bytes(
+            (root / "bin" / "loop-tick").read_bytes() + b"\n# deployed copy lags\n")
+        pre_d, pre_u, pre_s, pre_dst = drift_fn(str(root), str(lb))
+        if pre_d != ["loop-tick"] or not (pre_s and pre_dst):
+            failures.append(f"C45 precondition: readable fixture must report drift, got "
+                            f"{pre_d} / {pre_u} / {pre_s}/{pre_dst}")
+
+        os.chmod(lb, 0o000)
+        try:
+            try:
+                os.listdir(lb)
+                really_blind = False
+            except OSError:
+                really_blind = True
+            if really_blind:
+                d, u, src_ok, dst_ok = drift_fn(str(root), str(lb))
+                if dst_ok:
+                    failures.append("C45a real chmod: reported a MEASURED scan against an "
+                                    "unlistable $BIN_DST")
+                if d or u:
+                    failures.append(f"C45a real chmod: invented findings {d}/{u}")
+                expect("C45a real chmod reported", check(str(root), home), severity="warn",
+                       needle="bridge-drift scan did not run")
+            else:
+                # Not a skip: the reason is asserted. Running as root, mode 000 does not
+                # blind listdir, so (b) below carries the case on this machine.
+                if os.geteuid() != 0:
+                    failures.append("C45a real chmod: mode 000 did not blind listdir for "
+                                    "a non-root euid — the fixture is not doing its job")
+        finally:
+            os.chmod(lb, 0o700)
+
+        real_listdir = os.listdir
+        target = os.path.realpath(str(lb))
+
+        def blinded(path, *a, **kw):
+            if os.path.realpath(path) == target:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_listdir(path, *a, **kw)
+
+        os.listdir = blinded
+        try:
+            d, u, src_ok, dst_ok = drift_fn(str(root), str(lb))
+            if dst_ok:
+                failures.append("C45b patched listdir: reported a MEASURED scan against an "
+                                "unlistable $BIN_DST")
+            if not src_ok:
+                failures.append("C45b patched listdir: blamed the repo side for a "
+                                "destination failure")
+            if d or u:
+                failures.append(f"C45b patched listdir: invented findings {d}/{u}")
+            issues = check(str(root), home)
+            expect("C45b patched listdir reported", issues, severity="warn",
+                   needle="bridge-drift scan did not run")
+            if any("differ from this checkout" in i[2] for i in issues):
+                failures.append("C45b patched listdir: reported DRIFT from a scan that "
+                                "could not enumerate the destination")
+        finally:
+            os.listdir = real_listdir
+
+    # C45c — a destination that LISTS but cannot be SEARCHED (mode r--) reports its names
+    # as unreadable, never as absent. This is the half of the trade the docstring argues
+    # for and nothing pinned until a cross-family critic said so: under the pre-fix
+    # os.path.exists() predicate r-- answered False for every name and the machine read
+    # CLEAN, and a future refactor back to probe-with-listdir/decide-with-exists would keep
+    # C45a and C45b green while silently restoring exactly that. Probed, not assumed, for
+    # the same uid reason as C45a.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        shutil.copy(root / "bin" / "oll", lb / "oll")
+        shutil.copy(root / "bin" / "loop-tick", lb / "loop-tick")
+        os.chmod(lb, 0o400)
+        try:
+            listable = searchable = None
+            try:
+                os.listdir(lb)
+                listable = True
+            except OSError:
+                listable = False
+            try:
+                open(lb / "oll", "rb").close()
+                searchable = True
+            except OSError:
+                searchable = False
+            if listable and not searchable:
+                d, u, src_ok, dst_ok = drift_fn(str(root), str(lb))
+                if not (src_ok and dst_ok):
+                    failures.append("C45c r--: a LISTABLE destination reported no signal "
+                                    "for the directory — only its files are unreadable")
+                if u != ["loop-tick", "oll"]:
+                    failures.append(f"C45c r--: expected both names unreadable, got {u}")
+                if d:
+                    failures.append(f"C45c r--: invented drift {d}")
+                expect("C45c r-- reported", check(str(root), home), severity="warn",
+                       needle="could not be compared")
+            elif os.geteuid() != 0:
+                failures.append(f"C45c r--: fixture did not produce the r-- shape for a "
+                                f"non-root euid (listable={listable}, "
+                                f"searchable={searchable}) — it is not doing its job")
+        finally:
+            os.chmod(lb, 0o700)
+
+    # C46 — the unreadable list announces its own overflow. It shipped truncating at 8 with
+    # no suffix while the drift warn beside it said "+N more", so a wide unreadable set
+    # under-reported its size — a finding that hides how much it could not measure is the
+    # same silence-reads-as-calm failure in miniature. Directories are used as the
+    # unreadable shape for the uid-independence reason C42 documents.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        shipped = sorted(n for n in os.listdir(str(root / "bin"))
+                         if (root / "bin" / n).is_file())[:CAP + 3]
+        if len(shipped) < CAP + 3:
+            failures.append(f"C46 overflow: fixture needs >={CAP + 3} shipped bridges")
+        for name in shipped:
+            (lb / name).mkdir()
+        d, u, src_ok, dst_ok = drift_fn(str(root), str(lb))
+        if len(u) != len(shipped):
+            failures.append(f"C46 overflow: expected {len(shipped)} unreadable, got {u}")
+        hits = [i for i in check(str(root), home) if "could not be compared" in i[2]]
+        if len(hits) != 1:
+            failures.append(f"C46 overflow: expected 1 finding, got {len(hits)}")
+        else:
+            text = hits[0][2]
+            if f"+{len(shipped) - CAP} more" not in text:
+                failures.append(f"C46 overflow: no '+N more' suffix — the finding hides "
+                                f"how many it elided: {text}")
+            if f"{len(shipped)} deployed bridge(s)" not in text:
+                failures.append(f"C46 overflow: true count not reported: {text}")
+
+    # C46b — EXACTLY at the cap announces nothing. The boundary half of C46, added because
+    # bin/mut survived `len(names) > limit` -> `>=` against C46 alone: an off-by-one there
+    # prints "+0 more", a finding claiming it elided names it did not elide. A cap that
+    # lies in the harmless direction is still a finding that cannot be trusted about its
+    # own completeness, which is the whole point of the suffix.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        exactly = sorted(n for n in os.listdir(str(root / "bin"))
+                         if (root / "bin" / n).is_file())[:CAP]
+        if len(exactly) != CAP:
+            failures.append(f"C46b boundary: fixture needs >={CAP} shipped bridges")
+        for name in exactly:
+            (lb / name).mkdir()
+        hits = [i for i in check(str(root), home) if "could not be compared" in i[2]]
+        if len(hits) != 1:
+            failures.append(f"C46b boundary: expected 1 finding, got {len(hits)}")
+        elif re.search(r"\+\d+ more", hits[0][2].split("could not be compared")[1]):
+            failures.append(f"C46b boundary: announced an overflow at exactly the cap: "
+                            f"{hits[0][2]}")
+        elif not all(n in hits[0][2] for n in exactly):
+            failures.append(f"C46b boundary: elided a name at exactly the cap: {hits[0][2]}")
+
+    # C46c — the DRIFT list announces its overflow too. Raised by a cross-family critic
+    # that rejected the revision above: the two lists now share one formatter, but only
+    # the unreadable caller was exercised through it, so a drift warn that stopped calling
+    # it (or called it wrong) stayed green. C43 covers aggregation BELOW the cap; this
+    # covers above it. Both callers of a shared formatter, or the sharing proves nothing.
+    with tempfile.TemporaryDirectory() as t:
+        home = build(t)
+        lb = pathlib.Path(home, ".local", "bin")
+        lb.mkdir(parents=True)
+        many = sorted(n for n in os.listdir(str(root / "bin"))
+                      if (root / "bin" / n).is_file())[:CAP + 3]
+        for name in many:
+            (lb / name).write_bytes((root / "bin" / name).read_bytes() + b"\n# lags\n")
+        hits = [i for i in check(str(root), home)
+                if "differ from this checkout" in i[2]]
+        if len(hits) != 1:
+            failures.append(f"C46c drift overflow: expected 1 finding, got {len(hits)}")
+        else:
+            text = hits[0][2]
+            if f"+{len(many) - CAP} more" not in text:
+                failures.append(f"C46c drift overflow: no '+N more' suffix — the drift "
+                                f"finding hides how many it elided: {text}")
+            if f"{len(many)} deployed bridge(s)" not in text:
+                failures.append(f"C46c drift overflow: true count not reported: {text}")
 
 if failures:
     for f in failures:

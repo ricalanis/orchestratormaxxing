@@ -403,7 +403,8 @@ def report_ledger(task_id: Optional[str], summary: str, files_modified=None, ris
             try:
                 from . import loop
                 routing = loop.report_result(task_id, summary, passed=True,
-                                             artifacts=files_modified, agent=None)
+                                             artifacts=files_modified, agent=None,
+                                             on_behalf_of_holder=True)
             except Exception as e:
                 routing = {"status": "error", "error": str(e)}
         elif status in ("failed", "blocked"):

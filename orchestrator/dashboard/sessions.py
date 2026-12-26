@@ -166,38 +166,6 @@ def _get_running_claude_pids() -> set:
     return set()
 
 
-def _get_running_opencode_pids() -> set:
-    """Get PIDs of all running opencode processes."""
-    try:
-        r = subprocess.run(["pgrep", "-f", "opencode"], 
-                          capture_output=True, text=True, timeout=3)
-        if r.returncode == 0:
-            return {int(pid) for pid in r.stdout.strip().split("\n") if pid.strip().isdigit()}
-    except Exception:
-        pass
-    return set()
-
-
-def _is_process_alive(session_file: str, agent: str = "claude-code") -> bool:
-    """Check if there's a running process for this session by checking
-    if the jsonl file is still being written to (modified in last 30s)
-    AND there's a running process matching the project path."""
-    try:
-        stat = Path(session_file).stat()
-        age = time.time() - stat.st_mtime
-        # A file modified in the last 30 seconds is likely being actively written
-        if age < 30:
-            return True
-        # Also check if the file is currently open by any process
-        r = subprocess.run(["fuser", session_file], 
-                          capture_output=True, text=True, timeout=3)
-        if r.returncode == 0 and r.stdout.strip():
-            return True
-    except Exception:
-        pass
-    return False
-
-
 def _extract_cwd_from_jsonl(session_file: Path) -> Optional[str]:
     """Extract the cwd field from the early metadata lines of a .jsonl transcript."""
     try:
@@ -1248,17 +1216,6 @@ def resolve_tmux_target(host: str, session_name: str) -> Optional[str]:
     return None
 
 
-def _find_local_tmux_for_cwd(cwd: str) -> Optional[str]:
-    """Legacy-named helper (kept for callers): un-gated cwd match, unstamped
-    preferred."""
-    if not cwd:
-        return None
-    cands = [r for r in _tmux_registry("local") if r["path"] == cwd]
-    unstamped = [r for r in cands if not r["uuid"]]
-    pick = unstamped or cands
-    return pick[0]["name"] if pick else None
-
-
 def _resolve_session_source(host: str, session_name: str, lines: int = 50) -> tuple:
     """Route a session id to its best readable source.
 
@@ -1330,15 +1287,6 @@ def get_session_view(host: str, session_name: str, lines: int = 50) -> dict:
 def get_session_output(host: str, session_name: str, lines: int = 50) -> str:
     """Flat-text session output (kept for callers that only need a string)."""
     return get_session_view(host, session_name, lines)["output"]
-
-
-def _read_jsonl_transcript(session_file: Path, lines: int = 50) -> str:
-    """Read the last N meaningful messages from a Claude Code .jsonl transcript."""
-    try:
-        text = session_file.read_text()
-    except Exception as e:
-        return f"Error reading transcript: {e}"
-    return _format_jsonl_transcript(text, lines)
 
 
 def _structured_transcript(text: str, lines: int = 50) -> list:

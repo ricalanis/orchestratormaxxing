@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""Benchmark coding fixes from model-generated diffs.
+
+Usage: coding-mini-bench selftest
+       coding-mini-bench setup --base REPO --dir WORKDIR
+       coding-mini-bench run --dir WORKDIR --models M1,M2 --out DIR
+                             [--transport PATH] [--repair | --no-repair]
+Exit codes: 0 success (run reports failures in its results), 1 setup/selftest
+failure, 2 invalid usage.
+"""
+
+import argparse
+import ast
+import io
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+import time
+from typing import NamedTuple
+from urllib.parse import quote
+
+
+class Task(NamedTuple):
+    name: str
+    revision: str
+    sources: tuple[str, ...]
+    test: str
+    bug: str
+
+
+TASKS = (
+    Task(
+        "mut-isolate-devnull", "2e84834", ("bin/mut",),
+        "tests/mut-isolate/run.sh",
+        "Under --isolate, a contract whose only 'sin' is redirecting output to /dev/null "
+        "(e.g. `cmd >/dev/null 2>&1`) is refused as 'needs repo writes', and the UNMUTATED "
+        "contract is reported as killed. Repro: tests/mut-isolate/run.sh, case C10. Fix "
+        "bin/mut so /dev/null stays writable inside the sandbox, without widening the "
+        "isolation guarantees (repo root, git dir and git common dir must stay read-only; "
+        "host devices may stay visible).",
+    ),
+    Task(
+        "loop-queue-threshold-fallback", "90cc30c", ("bin/loop-queue",),
+        "tests/loop-queue-thresholds/run.sh",
+        "LOOP_QUEUE_DORMANT_DAYS and LOOP_QUEUE_STALE_CLAIM_DAYS are parsed with max(0, int(...)). "
+        "A negative value therefore silently becomes 0, which is the documented off-switch. Fix "
+        "bin/loop-queue so that 0 is the ONLY value that disables; every other unusable "
+        "value falls back to the documented default — identically for both knobs. Read "
+        "tests/loop-queue-thresholds/run.sh for the exact contract.",
+    ),
+    Task(
+        "loop-queue-dormancy-gate", "78607db", ("bin/loop-queue", "bin/loop-tick"),
+        "tests/loop-queue-dormancy/run.sh",
+        "Open flaws older than the dormancy window "
+        "still count toward the loop's action gate. Fix bin/loop-queue and bin/loop-tick "
+        "so a dormant flaw stops holding the gate open but stays fully visible (listed "
+        "with its age, counted in its own field, named in the tick line). Rules: an absent "
+        "or unparseable age stamp is NEVER dormant; a reopened/retouched item restarts "
+        "the clock; an item claimed by an in-flight round is neither dormant nor stale; "
+        "LOOP_QUEUE_DORMANT_DAYS=0 disables the notion. Read "
+        "tests/loop-queue-dormancy/run.sh for the exact contract.",
+    ),
+)
+SYSTEM = (
+    "You are a precise software engineer fixing a bug in a shell/Python harness. Reply "
+    "with ONE unified diff inside a single ```diff fence and nothing else. Paths must be "
+    "repo-relative in a/<path> b/<path> form. Do NOT modify tests. Do not add prose, "
+    "bullet points, or explanations."
+)
+MAX_TOKENS = "24000"
+TEMPERATURE = "0"
+FENCE = re.compile(r"^[ \t]*```diff[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$", re.M | re.S)
+DIFF_START = re.compile(r'^diff --git |^--- (?:"a/|a/)', re.M)
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@([^\r\n]*)(\r?\n)?$")
+GIT_PATHS = re.compile(r'^diff --git ("(?:[^"\\]|\\.)*"|a/.*?) ("(?:[^"\\]|\\.)*"|b/.*)$')
+QUOTED_PATH = re.compile(r'"(?:[^"\\]|\\(?:[abfnrtv"\\]|[0-3][0-7]{2}))*"')
+PATH_HEADERS = ("--- ", "+++ ", "rename from ", "rename to ", "copy from ", "copy to ")
+IGNORED_FILE_HEADERS = ("index ", "\\ No newline")
+HUNK_LINE_PREFIXES = (" ", "+", "-")
+NO_NEWLINE = "\\ No newline at end of file"
+
+
+def decode(data):
+    return data.decode("utf-8", errors="surrogateescape")
+
+
+def command(*args, cwd, check=False, input=None, timeout=None, env=None):
+    return subprocess.run(
+        args, cwd=cwd, check=check, input=input, capture_output=True,
+        timeout=timeout, env=env,
+    )
+
+
+def patch_path(value, prefix=""):
+    if value.startswith('"'):
+        if not QUOTED_PATH.fullmatch(value):
+            raise ValueError("invalid quoted patch path")
+        value = ast.literal_eval(value)
+    path = value.removeprefix(prefix)
+    if (
+        not path or "\0" in path or PureWindowsPath(path).anchor
+        or ".." in re.split(r"[/\\]", path)
+    ):
+        raise ValueError(f"unsafe patch path: {value!r}")
+    if not value.startswith(prefix):
+        raise ValueError(f"expected a {prefix!r} patch path: {value!r}")
+    return path
+
+
+def check_header(line, sources):
+    header = line.rstrip("\r\n")
+    if header.startswith("diff --git "):
+        match = GIT_PATHS.fullmatch(header)
+        if not match:
+            raise ValueError("invalid diff --git header")
+        paths = (patch_path(match[1], "a/"), patch_path(match[2], "b/"))
+        if sources is not None and paths[0] != paths[1]:
+            raise ValueError("the patch must edit files in place")
+    else:
+        prefix = next((item for item in PATH_HEADERS if header.startswith(item)), "")
+        if sources is not None and prefix not in ("--- ", "+++ "):
+            raise ValueError(f"unsupported patch header: {header!r}")
+        if not prefix:
+            return
+        side = {"--- ": "a/", "+++ ": "b/"}.get(prefix, "")
+        paths = (patch_path(header[len(prefix):].split("\t", 1)[0], side),)
+    if sources is not None and any(path not in sources for path in paths):
+        raise ValueError(f"patch touches a file outside the task sources: {header!r}")
+
+
+def normalize_hunk(header, lines):
+    match = HUNK.fullmatch(header)
+    if not match:
+        raise ValueError(f"invalid hunk header: {header.rstrip()!r}")
+    old_start, old_size, new_start, new_size, trailer, newline = match.groups()
+    expected = int(old_size or "1"), int(new_size or "1")
+    last_marked = max(
+        (index for index, line in enumerate(lines) if line.startswith(HUNK_LINE_PREFIXES)),
+        default=-1,
+    )
+    old_count = new_count = 0
+    body = []
+    repaired_context = False
+    for index, line in enumerate(lines):
+        line = line.removesuffix("\n")
+        if line == NO_NEWLINE:
+            body.append(line + "\n")
+            continue
+        if not line.startswith(HUNK_LINE_PREFIXES):
+            old_remaining = expected[0] - old_count
+            new_remaining = expected[1] - new_count
+            if min(old_remaining, new_remaining) <= 0:
+                break
+            if index == last_marked + 1:
+                # Recover a bare suffix only when this hunk already lost context
+                # prefixes and its tail fills both ranges up to EOF or a blank line.
+                end = index + old_remaining
+                if (not repaired_context or old_remaining != new_remaining or end > len(lines)
+                        or (end < len(lines) and lines[end] != "\n")):
+                    break
+            line = " " + line
+            repaired_context = True
+        # Explicitly marked lines can prove the header understated the body.
+        old_count += line.startswith((" ", "-"))
+        new_count += line.startswith((" ", "+"))
+        body.append(line + "\n")
+
+    if expected != (old_count, new_count) or newline is None:
+        newline = newline or "\n"
+        header = f"@@ -{old_start},{old_count} +{new_start},{new_count} @@{trailer}{newline}"
+    return [header, *body]
+
+
+def normalize_diff(text, *, sources=None):
+    """Extract a unified diff, repair its context and check its paths."""
+    text = text.replace("\r\n", "\n").removesuffix("\r")
+    fence = FENCE.search(text)
+    blob = fence[1] if fence else text
+    start = DIFF_START.search(blob)
+    if not start:
+        raise ValueError("no unified diff found")
+    lines = list(io.StringIO(blob[start.start():]))
+    output = []
+    hunk_header = None
+    hunk_lines = []
+    found_hunk = False
+    for index, line in enumerate(lines):
+        if re.fullmatch(r"[ \t]*```[ \t]*(?:\r?\n)?", line):
+            break
+        file_header = (
+            line.startswith("--- ") and index + 2 < len(lines)
+            and lines[index + 1].startswith("+++ ")
+            and lines[index + 2].startswith("@@ ")
+        )
+        if hunk_header and (line.startswith(("diff --git ", "@@ ")) or file_header):
+            output.extend(normalize_hunk(hunk_header, hunk_lines))
+            hunk_header = None
+            hunk_lines = []
+        if line.startswith("@@ "):
+            hunk_header = line
+            found_hunk = True
+        elif hunk_header:
+            hunk_lines.append(line)
+        elif not line.startswith(IGNORED_FILE_HEADERS):
+            check_header(line, sources)
+            output.append(line)
+    if hunk_header:
+        output.extend(normalize_hunk(hunk_header, hunk_lines))
+    if not found_hunk:
+        raise ValueError("no unified diff hunks found")
+    return "".join(output)
+
+
+def setup(base, workdir):
+    command("git", "worktree", "prune", cwd=base, check=True)
+    common_dir = command("git", "rev-parse", "--path-format=absolute", "--git-common-dir",
+                         cwd=base, check=True).stdout.rstrip(b"\n")
+    workdir.mkdir(parents=True, exist_ok=True)
+    for number, task in enumerate(TASKS, 1):
+        repo = workdir / str(number)
+        parent = command("git", "rev-parse", task.revision + "^", cwd=base, check=True).stdout
+        if repo.is_dir() and any(repo.iterdir()):
+            root = decode(command("git", "rev-parse", "--show-toplevel",
+                                  cwd=repo, check=True).stdout).rstrip("\n")
+            existing_common_dir = command(
+                "git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo, check=True,
+            ).stdout.rstrip(b"\n")
+            branch = command("git", "symbolic-ref", "-q", "HEAD", cwd=repo)
+            if Path(root) != repo or existing_common_dir != common_dir or branch.returncode != 1:
+                raise ValueError(f"{repo} is not a detached worktree of {base}")
+            command("git", "checkout", "--detach", decode(parent).strip(), cwd=repo, check=True)
+        else:
+            command("git", "worktree", "add", "--detach", repo, decode(parent).strip(),
+                    cwd=base, check=True)
+        command("git", "restore", "--source=HEAD", "--staged", "--worktree", "--", *task.sources,
+                cwd=repo, check=True)
+        content = command("git", "show", f"{task.revision}:{task.test}", cwd=base, check=True).stdout
+        test = repo / task.test
+        test.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=test.parent, delete=False) as temporary:
+            temporary.write(content)
+        staged_test = Path(temporary.name)
+        try:
+            staged_test.chmod(0o755)
+            staged_test.replace(test)
+        finally:
+            staged_test.unlink(missing_ok=True)
+        print(f"{number}  {task.name}  {repo}")
+
+
+def model_command(transport, model, prompt):
+    custom = os.environ.get("MINI_BENCH_TRANSPORT") or transport
+    if custom:
+        custom = os.path.abspath(custom) if "/" in custom else custom
+        return (custom, "--model", model, f"{SYSTEM}\n\n{prompt}")
+    plain = Path("/tmp/oll-plain")
+    if plain.is_file() and os.access(plain, os.X_OK):
+        return (plain, "--model", model, "--max-tokens", MAX_TOKENS, f"{SYSTEM}\n\n{prompt}")
+    oll = Path(__file__).resolve().with_name("oll")
+    return (
+        oll, "--model", model, "--system", SYSTEM, "--max-tokens", MAX_TOKENS,
+        "--temperature", TEMPERATURE, "--effort", "default", "--allow-legacy-model", prompt,
+    )
+
+
+def call_model(repo, transport, model, prompt):
+    result = command(
+        *model_command(transport, model, prompt), cwd=repo, timeout=600,
+        env={**os.environ, "MINI_BENCH_MAX_TOKENS": MAX_TOKENS,
+             "MINI_BENCH_TEMPERATURE": TEMPERATURE},
+    )
+    if result.returncode:
+        raise ValueError(decode(result.stderr).strip() or f"transport exit {result.returncode}")
+    return decode(result.stdout)
+
+
+def apply_answer(repo, sources, answer):
+    try:
+        diff = normalize_diff(answer, sources=sources)
+    except ValueError as error:
+        return None, str(error)
+    patch = diff.encode("utf-8", errors="surrogateescape")
+    errors = []
+    for argv in (
+        ("git", "apply", "--whitespace=nowarn"),
+        ("git", "apply", "--whitespace=nowarn", "--recount"),
+        ("patch", "-p1", "--fuzz=3", "--batch", "--forward", "--no-backup-if-mismatch", "-r", "-"),
+    ):
+        try:
+            result = command(*argv, cwd=repo, input=patch, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            errors.append(str(error))
+            continue
+        if result.returncode == 0:
+            return diff, ""
+        errors.append(decode(result.stderr or result.stdout).strip() or f"exit {result.returncode}")
+    return diff, "\n".join(errors)
+
+
+def restore(repo, task):
+    command("git", "checkout", "--", *task.sources, cwd=repo, check=True)
+
+
+def task_prompt(repo, task):
+    test = (repo / task.test).read_text()
+    sources = "".join(f"\n--- {path} ---\n{(repo / path).read_text()}" for path in task.sources)
+    return (
+        f"BUG REPORT:\n{task.bug}\n\nFAILING TEST ({task.test}):\n```\n{test}\n```\n\n"
+        f"SOURCE FILES:\n{sources}\n\nProduce the fix as one unified diff."
+    )
+
+
+def run_task(repo, task, model, transport, repair):
+    log = {"model": model, "task": task.name}
+    started = time.monotonic()
+    should_restore = False
+    phase = "setup"
+    try:
+        root = command("git", "rev-parse", "--show-toplevel", cwd=repo, check=True)
+        if Path(decode(root.stdout).rstrip("\n")) != repo:
+            raise ValueError(f"{repo} is not a worktree root")
+        should_restore = True
+        restore(repo, task)
+        prompt = task_prompt(repo, task)
+        phase = "transport"
+        answer = call_model(repo, transport, model, prompt)
+        phase = "patch"
+        diff, error = apply_answer(repo, task.sources, answer)
+        log.update(diff=diff, diff_found=diff is not None, repair_attempted=False)
+        if error and repair:
+            log.update(repair_attempted=True, apply_error=error)
+            restore(repo, task)
+            retry = (
+                f"{prompt}\n\nYour patch did not apply.\nERROR:\n{error}\n\n"
+                f"Reply with a corrected unified diff only.\n\nYour previous patch:\n{diff or answer}"
+            )
+            try:
+                answer = call_model(repo, transport, model, retry)
+                log["repair_diff"], error = apply_answer(repo, task.sources, answer)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                log["repair_error"] = describe_error(exc)
+        if error:
+            log.update(verdict="patch-rejected" if diff or log.get("repair_diff") else "no-diff",
+                       error=error)
+        else:
+            phase = "test"
+            try:
+                result = command("bash", task.test, cwd=repo, timeout=420)
+                code = result.returncode
+                output = decode(result.stdout + result.stderr).strip().splitlines()
+                tail = output[-1][:200] if output else ""
+            except subprocess.TimeoutExpired:
+                code, tail = 124, "TEST TIMEOUT"
+            log.update(verdict="PASS" if code == 0 else "FAIL", test_exit=code, test_tail=tail)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        log.update(verdict=f"{phase}-error", error=describe_error(error))
+    finally:
+        if should_restore:
+            try:
+                restore(repo, task)
+            except (OSError, subprocess.SubprocessError) as error:
+                log.update(verdict="restore-error", restore_error=describe_error(error))
+        log["seconds"] = round(time.monotonic() - started, 1)
+    return log
+
+
+def run(args):
+    rows = []
+    args.out.mkdir(parents=True, exist_ok=True)
+    for model in args.models.split(","):
+        for number, task in enumerate(TASKS, 1):
+            print(f"[{model}] {task.name}", flush=True)
+            row = run_task(args.dir / str(number), task, model, args.transport, args.repair)
+            result = args.out / f"{quote(model, safe='')}-{task.name}.json"
+            result.write_text(json.dumps(row, indent=2) + "\n")
+            rows.append(row)
+    model_width = max(len(row["model"]) for row in rows + [{"model": "MODEL"}])
+    task_width = max(len(task.name) for task in TASKS)
+    print(f"\n{'MODEL':<{model_width}}  {'TASK':<{task_width}}  VERDICT")
+    for row in rows:
+        print(f"{row['model']:<{model_width}}  {row['task']:<{task_width}}  {row['verdict']}")
+
+
+def selftest():
+    valid = "--- a/sample\n+++ b/sample\n@@ -1,3 +1,3 @@ example\n before\n-old\n+new\n after\n"
+    malformed = valid.replace("\n before", "\nbefore").replace("\n after", "\nafter")
+    index_context = "--- a/sample\n+++ b/sample\n@@ -1,3 +1,3 @@\n before\nindex line\n+new\n after\n"
+    normalized_index = index_context.replace("+1,3", "+1,4").replace("\nindex line", "\n index line")
+    no_newline = (
+        "--- a/sample\n+++ b/sample\n@@ -1,2 +1,2 @@\n before\n"
+        "-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n"
+    )
+    cases = (
+        ("malformed-diff", malformed, valid),
+        ("valid-byte-identical", valid, valid),
+        ("recount", valid.replace("-1,3 +1,3", "-1,77 +1,1"), valid),
+        ("drop-index", "diff --git a/sample b/sample\nindex 0000000..1111111\n" + valid,
+         "diff --git a/sample b/sample\n" + valid),
+        ("reject-traversal", valid.replace("a/sample", "a/../outside"), None),
+        ("reject-absolute", valid.replace("b/sample", "/outside"), None),
+        ("ignore-prose-and-fences", f"Ignore this.\n```diff\n{valid}```\nIgnore that.", valid),
+        ("ignore-unfenced-prose", f"Ignore this.\n{malformed}\nIgnore that.", valid),
+        ("drop-no-newline-header", valid.replace("@@ -", "\\ No newline at end of file\n@@ -"), valid),
+        ("context-starts-with-index", index_context, normalized_index,
+         b"before\nindex line\nafter\n", b"before\nindex line\nnew\nafter\n"),
+        ("context-starts-with-no-newline", index_context.replace("index line", "\\ No newline here"),
+         normalized_index.replace("index line", "\\ No newline here"),
+         b"before\n\\ No newline here\nafter\n", b"before\n\\ No newline here\nnew\nafter\n"),
+        ("preserve-no-newline-marker", no_newline, no_newline, b"before\nold", b"before\nnew"),
+        ("no-prose-smuggling", valid.replace("-1,3 +1,3", "-1,5 +1,5") + "INJECTED PROSE\n", valid),
+        ("hunk-ends-at-counts", valid + "trailing prose\n+another line\n", valid),
+        ("crlf-normalized", malformed.replace("\n", "\r\n"), valid),
+        ("mixed-endings-normalized", malformed.replace("\n", "\r\n", 5), valid),
+    )
+    failures = False
+    with TemporaryDirectory(prefix="coding-mini-bench-") as directory:
+        for name, answer, expected, *contents in cases:
+            original, patched = contents or (b"before\nold\nafter\n", b"before\nnew\nafter\n")
+            repo = Path(directory) / name
+            repo.mkdir()
+            try:
+                command("git", "init", "-q", cwd=repo, check=True)
+                (repo / "sample").write_bytes(original)
+                try:
+                    normalized = normalize_diff(answer)
+                except ValueError:
+                    if expected is not None:
+                        raise
+                else:
+                    if normalized != expected:
+                        raise ValueError("unexpected normalized diff")
+                    command("git", "apply", cwd=repo, check=True, input=normalized.encode())
+                    if (repo / "sample").read_bytes() != patched:
+                        raise ValueError("patch did not produce the expected file")
+                print(f"{name}: ok")
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                failures = True
+                print(f"{name}: FAIL ({describe_error(error)})")
+    return int(failures)
+
+
+def describe_error(error):
+    if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+        return decode(error.stderr).strip()
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"{error.cmd[0]} timed out after {error.timeout} seconds"
+    return str(error)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    subcommands = parser.add_subparsers(dest="command", required=True)
+    subcommands.add_parser("selftest")
+    setup_parser = subcommands.add_parser("setup")
+    setup_parser.add_argument("--base", required=True, type=Path)
+    setup_parser.add_argument("--dir", required=True, type=Path)
+    run_parser = subcommands.add_parser("run")
+    run_parser.add_argument("--dir", required=True, type=Path)
+    run_parser.add_argument("--models", required=True)
+    run_parser.add_argument("--out", required=True, type=Path)
+    run_parser.add_argument("--transport")
+    run_parser.add_argument("--repair", action=argparse.BooleanOptionalAction, default=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "selftest":
+            return selftest()
+        if args.command == "setup":
+            setup(args.base.resolve(), args.dir.resolve())
+        if args.command == "run":
+            args.dir = args.dir.resolve()
+            run(args)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"coding-mini-bench: {describe_error(error)}", file=sys.stderr)
+        return 0 if args.command == "run" else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

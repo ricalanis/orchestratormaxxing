@@ -1,0 +1,30 @@
+{
+ "argv": [
+  "status",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_has": [
+   "\"reopen_events\": 1,"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/loop-queue.jsonl": "{\"id\": \"lq-8321255d\", \"ts\": \"2026-12-24T12:00:00Z\", \"inc\": 0, \"layer\": \"V\", \"source\": \"manual\", \"flaw\": \"contract misses the empty case\", \"status\": \"open\", \"round\": null, \"host\": \"ugly-host\", \"diag\": \"rc=1\", \"reopen_count\": \"1,500.00\"}\n{\"id\": \"lq-bf25660d\", \"ts\": \"2026-12-24T12:00:00Z\", \"inc\": 0, \"layer\": \"T\", \"source\": \"harness-verify\", \"flaw\": \"tool times out on long input\", \"status\": \"claimed\", \"round\": null, \"host\": \"ugly-host\", \"claimed_at\": \"2026-12-24T12:00:00Z\", \"claimed_by\": \"ugly@test\"}\n{\"id\": \"lq-0a1b2c3d\", \"ts\": \"2026-10-01T08:00:00Z\", \"inc\": 1, \"layer\": \"O\", \"source\": \"research\", \"flaw\": \"paper says do X\", \"status\": \"resolved\", \"round\": \"2026-10-02\", \"host\": \"ugly-host\", \"reopen_count\": 1}\n"
+ },
+ "id": "loop-queue-counts-amount-formats-01",
+ "kinds": [
+  "amount-formats"
+ ],
+ "note": "one counter is a formatted amount, one row has none, one holds 1: the total is 1",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/loop-queue"
+}

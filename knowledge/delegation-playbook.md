@@ -28,49 +28,39 @@ Choose the topology before the model; model strength never changes the shape:
 
 | Need | Route | Boundary |
 |---|---|---|
-| Design one nontrivial task | Claude → Fable · Codex → Sol Ultra · OpenCode → Kimi K3 (`/kimiplan`; `/oplan` is an alias) | Planner is read-only; Root reviews and executes |
+| Design one nontrivial task | Claude `/fableplan` or Codex `$orchestratormaxxing:astraplan` (GPT-6.3 Astra Max) | Root reviews the read-only plan before execution |
 | Execute one bounded task | `/cheap-delegate` · `$orchestratormaxxing:cheap-delegate` | One bounded execution task, never planning or decomposition |
 | Execute independent chunks | `/fanout` · `$orchestratormaxxing:fanout` | Only after planning (or when design is clearly unnecessary) and with at least two disjoint chunks |
 | Divide a broad multi-deliverable goal | `/gauntlet` · `$orchestratormaxxing:gauntlet` | Divides WHAT before each increment enters its host-native planner |
 
-Model selection is orthogonal: DeepSeek V4 Pro handles dialogue, volume and
-first passes; GLM 5.3 is the explicit complex-reasoning escalation (bin/oll's
-MODEL_EFFORT_POLICY carries its measured `low` — see [R-glm53-adoption]); Kimi K2.7
-Code handles bounded code-focused work; Kimi K3 handles planning and
-long-horizon/multi-phase chains. K3 is included-first but higher-consumption,
-so capability selects it. An HTTP 500 from GLM is `infra`, not a content
-failure: retry the same lane once, then change runtime/family without a content
-repair or a capability demotion.
+`bin/oll` resolves execution profiles for `o` and `o-ubuntu`. Use `opencode-go/muse-ember-1.1` for `volume` and its `general` alias. Use `deepseek-v4.1-flash:1214` for `reasoning`, `bounded-code`, `long-context` and `long-horizon`.
+`ember-coder` uses the OpenCode Go login. `deepseekv4-coder` uses Ollama Cloud.
+Receipts retain the requested profile. A custom `--agent` is a caller override.
 
-For stateful OpenCode work, `bin/oll` is also the executable route authority:
-`volume`→`deepseekv4-coder`/V4 Pro, `reasoning`→`glm-coder`/GLM 5.3,
-`bounded-code`→`kimi-coder`/K2.7, `long-horizon`→`kimi-k3-coder`/K3,
-`general`→`qwen-coder`/Qwen 3.5, `long-context`→MiniMax, and
-`planning`→`kimiplan`/K3 read-only. `o` and `o-ubuntu` consume these profiles;
-an explicit custom `--agent` is recorded as a caller override.
+Treat HTTP 500 as `infra`. Retry the same lane once, then change runtime
+or family without a content repair or a capability demotion.
 
 ## The lanes (cheapest adequate first)
 
 | # | Lane | Invocation | Cost profile | Best for |
 |---|---|---|---|---|
-| 1 | Ollama worker (one-shot) | `oll "<task>"` / `cat f \| oll ...` | Included quota; V4 Pro default | Response-only summarize/classify/draft/review over supplied context; `--reasoning` selects GLM 5.3 |
+| 1 | Response-only worker | `oll "<task>"` / `cat f \| oll ...` | OpenCode Go for volume | Response-only summarize/classify/draft/review over supplied context; `--reasoning` selects Flash 1214 on Ollama Cloud |
 | 2 | OpenCode worker session | `o delegate <run-id> --profile <profile> --run-dir .results/delegation/<run-id> --json` · continue with `o send` · observe with `o output` · terminate with `o close` | Included quota; stateful and human-attachable | Workspace work; profile resolves the exact agent/model before launch |
-| 3 | OpenCode specialist | `o delegate` with explicit `--agent deep-researcher` · `--profile planning` (`oplanner` compatibility alias) | Included quota | Cited research digests; read-only K3 implementation plans |
-| 4 | Codex **Luna** | `MODEL=gpt-5.6-luna provider-ask openai "<q>"` (Codex-native: `codex exec -m gpt-5.6-luna -c model_reasoning_effort=low`) | ChatGPT Plus sub, fastest/cheapest tier | The default Codex rung: bounded cross-family second opinion, review, or code on a stated contract |
-| 5 | Codex **Terra** | `MODEL=gpt-5.6-terra provider-ask openai "<q>"` (Codex-native: `-m gpt-5.6-terra -c model_reasoning_effort=medium`) | ChatGPT Plus sub, balanced | Balanced everyday coding or reasoning when Luna's answer is thin |
-| 6 | Codex **Sol** | `MODEL=gpt-5.6-sol provider-ask openai "<q>"` (Codex-native: `-m gpt-5.6-sol -c model_reasoning_effort=high`) | ChatGPT Plus sub, slowest/most expensive tier | Hard bounded reasoning after the cheaper Codex tiers are inadequate |
-| 7 | Claude Sonnet | `provider-ask anthropic "<q>"` | Claude sub (cheap frontier) | Frontier judgment on a bounded question when Ollama output needs a stronger check |
+| 3 | OpenCode specialist | `o delegate` with explicit `--agent deep-researcher` | Included quota | Cited research digests |
+| 4 | Codex **Luna** | `MODEL=gpt-6-luna provider-ask openai "<q>"` (Codex-native: `codex exec -m gpt-6-luna -c model_reasoning_effort=low`) | ChatGPT Plus sub, fastest/cheapest tier | The default Codex rung: bounded cross-family second opinion, review, or code on a stated contract |
+| 5 | Codex **Terra** | `MODEL=gpt-6.1-terra provider-ask openai "<q>"` (Codex-native: `-m gpt-6.1-terra -c model_reasoning_effort=medium`) | ChatGPT Plus sub, balanced | Balanced everyday coding or reasoning when Luna's answer is thin |
+| 6 | Codex **Sol** | `MODEL=gpt-6.2-sol provider-ask openai "<q>"` (Codex-native: `-m gpt-6.2-sol -c model_reasoning_effort=high`) | ChatGPT Plus sub, slowest/most expensive tier | Hard bounded reasoning after the cheaper Codex tiers are inadequate |
+| 7 | Claude Sonnet | `provider-ask anthropic "<q>"` (sees only the brief: no tools, no `CLAUDE.md`; medium effort, `EFFORT=` overrides) | Claude sub (cheap frontier) | Frontier judgment on a bounded question when Ollama output needs a stronger check |
 | 8 | Claude Opus | `MODEL=opus provider-ask anthropic "<q>"` | Claude sub (expensive) | Highest-stakes bounded second opinion — rare by design |
 | — | **Keep in session** | (no delegation) | Orchestrator tokens | Cross-file architecture, risky edits, final sign-off/merge, anything needing full repo context |
 
-**Kimi K3 boundaries:** `oll --model kimi-k3` is response-only over supplied
-context; `o delegate <run-id> --profile long-horizon --run-dir
-.results/delegation/<run-id> --json` is the stateful workspace lane; `o
-delegate <run-id> --profile planning --run-dir
-.results/delegation/<run-id> --json` is the read-only planning lane. Ollama
-consumes included plan capacity first. K3 is included-first but
-higher-consumption; route it for capability or 1M context, not as the universal
-cheapest lane. Kimi K2.7 Code remains the bounded code-focused worker.
+**Codex default for stateful workspace work (updated 2026-12-13):** Codex worker lanes — builds, repairs and fixes run with `codex exec -s danger-full-access -C <isolated copy>` — default to **`gpt-6.2-sol`** (`-c model_reasoning_effort=high`). The December catalog lists `gpt-6.2-sol` as the newest Sol version. Luna/Terra stay as cheap read-only rungs for response-only questions. Live probe 2026-10-02: `codex exec -m gpt-6.1-sol` → OK. Evidence: the Atlas r12 run had 3 gpt-6-luna fails out of 6 on frontend-js-feature (minifying to meet the budget, moving the toolbar outside the lane's scope) and gpt-6-sol failed frontend-perf; Ricardo asked for 6.1 Sol in round r13.
+
+**Worker access.** Bare `oll` sends only the supplied context to Ember with tools
+disabled. [OpenCode Go retains Ember prompts and completions for 30 days](https://opencode.ai/docs/console/go/#privacy).
+`oll --reasoning` uses DeepSeek for a response-only task. Use
+`o delegate <run-id> --profile long-horizon --run-dir .results/delegation/<run-id> --json`
+for multi-phase work with workspace tools on DeepSeek.
 
 **Escalation ladder.** Start at the cheapest lane whose failure is cheap to detect
 (iron rule: the contract, not re-reading, is the check). On contract failure: up to
@@ -94,6 +84,10 @@ named rungs here and on both host surfaces. All three slugs — `gpt-5.6-luna`,
 `gpt-5.6-terra`, `gpt-5.6-sol` — returned `ok` with exit `0` through both
 `codex exec` and `provider-ask openai` on 2026-08-12; measurements and the
 catalog's effort sets are in `knowledge/codex-model-levels-2026-08-12.md`.
+On 2026-10-31 the Luna and Terra rungs moved to `gpt-6-luna` and `gpt-6.1-terra` (both listed in
+Codex's model cache; both answered `ok`, exit `0` via `codex exec`); `gpt-5.6-*` remain listed but are
+superseded. Delegate-ledger rows recorded as `gpt-5.6-luna` stay valid history; the new slug starts at
+zero decided attempts, so `authority` is `advisory` until it accrues evidence.
 Price/latency *ratios* between the tiers are `[unverified]`, so route on the
 qualitative order (Luna cheapest → Sol strongest), not on a claimed multiplier.
 
@@ -150,13 +144,76 @@ cross-machine, long-horizon evidence. And the receipts drifted: measured 2026-08
 against the receipt when `--run-dir` is passed; `delegate-ledger import` backfills the
 old receipts best-effort and **skips loudly** rather than guessing a class.
 
+## Prospective efficiency scorecards
+
+On a host with an active cohort, managed `oll`, `oll-council`, `provider-ask`,
+`o delegate/send`, internal `occ` and `opencode-compat run` require a frozen
+Root-authored scorecard **before execution**. The harness-child marker does not
+exempt real work. Unconfigured installations remain compatible. Native raw
+CLIs/HTTP and other hosts are outside this enforcement; it is an accident barrier,
+not a sandbox against a process running as the same user.
+
+Root prepares the existing immutable contract and brief, then preregisters the
+whole deliverable's identity and budgets. Use the **same task ID and contract**
+across repairs, lanes and escalation run directories; each new brief is hashed.
+Do not split one deliverable into fresh IDs to evade costs. Standalone smoke, health and planning-only requests use `--kind internal`;
+classification is Root's responsibility, never the worker's. Planning that serves
+a production deliverable shares that production task's ID, contract and costs;
+it is not an internal exclusion. Councils predeclare their member count with
+`--planned-attempts N`; retries are additional attempts beyond that first pass.
+
+```sh
+delegate-ledger scorecard prepare --run-dir "$run" --task-id project:task-id \
+  --class bounded-code --kind production --max-wall-s 600 --max-root-s 120 \
+  --max-tokens 100000 --max-attempts 3 --planned-attempts 1
+export DELEGATE_RUN_DIR="$run"
+# Dispatch with the existing managed tool; Root runs its acceptance contract.
+delegate-ledger scorecard finalize --run-dir "$run" --outcome accepted \
+  --root-supervision-s 45 --root-rewrite-s 0 \
+  --evidence "$run/gate.txt" --artifact "$run/output.md"
+delegate-ledger scorecard report
+```
+
+These numbers are examples, not evidence-based defaults. Choose budgets before
+dispatch. `finalize` supports accepted/rejected/infra/abandoned; record every
+outcome, then close workers. Both Root effort fields are mandatory declarations
+(seconds or explicit `unknown`); they are not an attention sensor. Root effort
+includes contract preparation, supervision, verification and rescue/rewrite.
+Artifact acceptance and efficiency are separate results. Existing schema-1
+receipts and routing-ledger writes remain required and compatible; the separate
+`scorecard-result.json` binds outcome, artifact and gate evidence hashes.
+
+Attempt count, selected model, worker duration, wall time and available provider
+usage are automatic. Ollama HTTP, OpenCode export-proven per-turn messages,
+Codex JSON events and Claude JSON results supply usage; an unavailable field is
+**unknown, never zero**. Provider tokens are a **quota proxy**, not actual billed
+credits, remaining subscription quota or comparable model costs. Missing usage
+blocks further retries after the planned first pass. Attempt/wall limits stop
+new launches and bound running subprocesses; token limits stop subsequent
+launches, but an in-flight provider call can overshoot. Root effort is assessed
+at finalization, not enforced by a live sensor. Cleanup remains available when
+cards are damaged or measurements incomplete.
+
+`delegate-ledger scorecard init --id <id> --registry <private-path>` activates
+one local user/host cohort across projects. Its manifest is hashed and frozen;
+the next **20 distinct admitted production tasks** enter automatically, with no
+replacement/reset command. Repairs and escalations count once as a task, with
+all attempts retained. Failed, abandoned and pending tasks remain in the report;
+**all enrolled expenditure / accepted deliverables** is the cost measure.
+No accepted deliveries means an undefined ratio. Missing measurements prevent
+a complete assessment; they never make the sample green. `sample_ready_for_review`
+requires all 20 outcomes and measurements. Budget success requires all observed
+tasks accepted within their preregistered budgets. This observational sample
+cannot prove future nonrecurrence, causality, savings versus Root alone or model
+superiority. Live production work supplies the sample; fixtures and smokes do not.
+
 <!-- durable-delegation-gate:begin -->
 **Physical dispatch gate (all lanes).** Before dispatch, Root creates
 `.results/delegation/<run-id>/contract.md` and sibling `brief.md`, marks both read-only,
 and checks both are regular and non-empty. The worker never authors, alters, grades, or certifies
 the contract. OpenCode starts with `o delegate`; repairs use `o send`; `o handoff`
 writes `output.tmp`, published as `output.md` only after exit 0; `o output` is diagnostic;
-`o close` ends every path. After acceptance, write `receipt.json` with
+`o close` ends every path. For every outcome (pass, fail or infra), write `receipt.json` before close with
 `delegate-ledger receipt` (closed fields, measured SHA-256s).
 Every newly authored OpenCode `brief.md` contains exactly one non-empty
 `<!-- o-delegate-turn-1:begin -->` … `<!-- o-delegate-turn-1:end -->` block with
@@ -168,7 +225,49 @@ Keep prompts, credentials, and sensitive context out of receipts and `/tmp`.
 `oll` is allowed only for response-only work over supplied context; Root captures
 stdout. Stateful workspace work and repairs require the public `o` worker runtime;
 `occ` remains an internal one-shot transport behind `o`.
+On an active cohort, prepare immutable `scorecard.json` with `delegate-ledger scorecard
+prepare`; export `DELEGATE_RUN_DIR`. Keep one task ID across repairs/escalations.
+Declare budgets before dispatch; finalize every outcome with Root effort and evidence.
+Read `## Prospective efficiency scorecards` in the playbook; unknown usage stays unknown.
 <!-- durable-delegation-gate:end -->
+
+**Acceptance before cost [R-perceptual-20261031].** Keep perceptual, artistic,
+likeness and taste decisions in Root. Delegate only a bounded mechanical component
+whose correctness is cheap to specify. Visible-test GREEN is necessary, never
+perceptual acceptance. If input fidelity matters, require direct fidelity checks
+and Root-owned challenge scenes unused during tuning; a second metric on the same
+fixture is not an independent challenge. A file beside the worker is not hidden.
+The worker must view every listed reference before its first write, compare the
+result against those references and report differences. Code whose only purpose
+is to move a grader metric is a failure: disclose it and stop. Reading tests and
+fixing real boundary cases are normal; metric-specific behavior without a product
+requirement is the defect. Cap internal grader attempts in the brief (default 3);
+stop earlier when the failure diff repeats or stops shrinking. Do not repeatedly
+rewrite thresholds to rescue an attempt. Root owns final acceptance.
+
+New briefs use `<!-- delegation-acceptance: deterministic -->` for checkable
+work. Use `<!-- delegation-acceptance: root-judgment -->` to identify work that
+must stay with Root; `o delegate` refuses that marker before creating a worker.
+Copy this bounded assignment shape into the turn-1 block:
+
+```text
+Scope: <owned files and one mechanical outcome>
+References: <all required paths>; view every reference before the first write.
+Checks: <product behavior, fidelity cases, independent challenge plan>
+Budget: at most 3 grader attempts; stop on repeated/nonshrinking failures.
+Ready for Root review when: checks pass, outputs are compared with all named
+references, every difference and metric-targeted workaround is disclosed.
+A passing grader is not acceptance. Root decides acceptance.
+```
+
+Observe with `o output SESSION --json`; retrieve with
+`o handoff SESSION --no-wait --json`. `pending` (exit 4) is still running;
+continue independent work and inspect again, without starting another worker.
+An explicit `--timeout N` waits; the legacy default remains 600 seconds.
+Write failure/infra receipts too, then `o close` on every path. Raw per-turn events
+remain private in the project run until close; preserve needed diagnostics there
+before closing. Never put a rejected attempt in `win-log`.
+
 
 An unclosed OpenCode worker is a leak, not a pause: its tmux session holds a live
 OpenCode process plus the MCP servers it spawned, and nothing else reclaims them.
@@ -180,7 +279,7 @@ so a forgotten close costs one idle worker rather than an unbounded pile of them
 
 Every dispatch announces, and every report attributes, **which model ran which
 task**. A lane is not a model: `o delegate --profile reasoning` is a lane,
-`glm-coder` is an agent, and `glm-5.3` is the model. Without the slug a run is
+`deepseekv4-coder` is an agent, and `deepseek-v4.1-flash:1214` is the model. Without the slug a run is
 unreadable after the fact — measured 2026-08-30, 4 of 31 ledger rows carried no
 `model` at all and 3 more recorded the *agent* `kimi-coder` in that field, so the
 ledger could not answer "what actually ran" for a fifth of its own corpus.
@@ -208,6 +307,14 @@ A single-lane single-attempt run is one line — the shape does not scale down t
 zero. Surfaces: the Claude command and the Codex skill each mirror this rule at
 dispatch and at report; `tests/cheap-delegate/run.sh` V15 enforces it.
 
+## Provider availability
+
+Use `oll --route-profile volume --json` to inspect a route offline. Before
+dispatch, `oll --check-available-model MODEL --json` checks OpenCode Go against
+the native OpenCode model list and Ollama Cloud against the cached live IDs
+from `model-catalog refresh`. A missing model or unreadable catalog stops
+the worker before it claims a run. Never switch providers on failure.
+
 ## Codex lanes
 
 - **2026-09-06 · Warp parity local measurements · in-session Codex root (GPT-6 family; exact runtime slug unavailable) · INFRA, partial.** A/B retained in root for local environment/desktop observations; C reserved `o / kimi-k2.7-code` but not dispatched because the real quit/relaunch gate was unavailable. Both harness probes returned403 `valid workload token required`; rules CLI returned out-of-credits; desktop unmeasured; AppleScript quit returned user-canceled(-128). Config values on preparation descendants do not prove a running harness session; a blocked generation is not a negative rules/hook tracer. No lane demotion or win. Included/subscription cost unmeasured. Evidence: `.results/delegation/warp-parity-exec-20260906/`.
@@ -233,11 +340,11 @@ outranks this prose.
 
 | Order | Lane | Invocation | Route when |
 |---|---|---|---|
-| 1 | Ollama one-shot | `oll "<brief + contract>" --model glm-5.3` | Included-quota response-only text, transforms, triage, or review over supplied context (its measured effort `low` is applied by MODEL_EFFORT_POLICY) |
+| 1 | One-shot worker | `oll "<brief + contract>"` | Included-quota response-only text, transforms, triage, or review over supplied context (provider-default effort until measured) |
 | 2 | OpenCode worker | `o delegate <run-id> --profile volume\|reasoning\|bounded-code\|long-horizon\|general\|long-context --run-dir .results/delegation/<run-id> --json` | Workspace work; repair via `o send`, retrieve the typed turn with `o handoff`, then `o close`; `o output` is diagnostics |
-| 3 | Codex Luna | `codex exec --ephemeral --skip-git-repo-check -s read-only -m gpt-5.6-luna -c model_reasoning_effort=low '<brief + contract>'` | Fastest/cheapest bounded Codex task (live-probed 2026-08-12 from the orchestrator shell) |
-| 4 | Codex Terra | `codex exec --ephemeral --skip-git-repo-check -s read-only -m gpt-5.6-terra -c model_reasoning_effort=medium '<brief + contract>'` | Balanced everyday code or reasoning (live-probed 2026-08-12 from the orchestrator shell) |
-| 5 | Codex Sol | `codex exec --ephemeral --skip-git-repo-check -s read-only -m gpt-5.6-sol -c model_reasoning_effort=high '<brief + contract>'` | Hard bounded reasoning after cheaper lanes are inadequate (live-probed 2026-08-12 from the orchestrator shell) |
+| 3 | Codex Luna | `codex exec --ephemeral --skip-git-repo-check -s read-only -m gpt-6-luna -c model_reasoning_effort=low '<brief + contract>'` | Fastest/cheapest bounded Codex task (live-probed 2026-08-12 from the orchestrator shell) |
+| 4 | Codex Terra | `codex exec --ephemeral --skip-git-repo-check -s read-only -m gpt-6.1-terra -c model_reasoning_effort=medium '<brief + contract>'` | Balanced everyday code or reasoning (live-probed 2026-08-12 from the orchestrator shell) |
+| 5 | Codex Sol | `codex exec --ephemeral --skip-git-repo-check -s read-only -m gpt-6.2-sol -c model_reasoning_effort=high '<brief + contract>'` | Hard bounded reasoning after cheaper lanes are inadequate (live-probed 2026-08-12 from the orchestrator shell) |
 | 6 | Claude | `provider-ask anthropic "<brief + contract>"` | Cross-family opinion or refutation |
 | — | Keep in root | no dispatch | Final sign-off, merges, doctrine/`install.sh`, credentials, cross-file architecture, or an acceptance contract that is not cheap to state |
 
@@ -349,15 +456,13 @@ evidence log).
 ## Interactive surfaces (not lanes)
 
 Zed (editor agent, `bin/zed-setup`) and Warp (terminal agent, `bin/warp-ollama`)
-are first-class **human surfaces** on the same Ollama Cloud subscription lanes
-1–3 bill against — they are deliberately NOT dispatch lanes and no `/cheap-delegate`
+are first-class **human surfaces** on Ollama Cloud. No `/cheap-delegate`
 route may target them. Verified interactive-only 2026-08-24 [E21]: Zed ships no
 public headless agent CLI (its `crates/eval_cli` is eval-harness-scoped and
 feature request #59146 remains open), and Warp's only scriptable surface (Oz
 cloud agents) is non-BYOK, Warp-credit-billed, and incompatible with the
 custom-endpoint config. When Ricardo is *sitting at* Zed or Warp, their agents
-spend included Ollama quota — the cost profile of lane 1 with a human in the
-loop. Nothing here changes routing: dispatch stays `oll` → `o` → Codex → Sonnet/
+spend included Ollama quota. Nothing here changes routing: dispatch stays `oll` → `o` → Codex → Sonnet/
 Opus per the table above. Re-litigating these into lanes requires new upstream
 evidence (a shipped public headless CLI or BYOK Oz), logged first.
 
@@ -369,13 +474,12 @@ evidence (a shipped public headless CLI or BYOK Oz), logged first.
   third `not_ready` record ONE `infra` row and fall back (Claude subagent for workspace work).
   Do not spend content-repair rounds on transport, and do not demote the lane's capability.
 
-- **Bulk text (summarize/classify/draft ×N):** lane 1, V4 Pro default; use
-  `glm-5.3` only for explicit complex reasoning and parallelize via
-  `/fanout` when chunks are independent. [E1, R-glm53-adoption]
+- **Bulk text (summarize/classify/draft ×N):** lane 1, `opencode-go/muse-ember-1.1`.
+  Use `/fanout` when chunks are independent. [E1]
 - **First-pass code w/ tools, single file/module:** lane 2 `--profile bounded-code`;
   use `reasoning` for a hard bounded problem, `long-horizon` for
-  a long/multi-phase chain, and `long-context` for multimodal or as a
-  cross-family third opinion. [E1]
+  a long/multi-phase chain, and `long-context` for large inputs. For independent
+  feedback, check the resolved model family before dispatch. [E1]
 - **Research with citations:** lane 3 `deep-researcher`. Expect ~5–8 min for real
   web digests — set timeouts ≥ 600s; it concludes under its 30-step cap. [E2]
   Always open the brief with the anti-bleed prefix ("ignore any ambient project context,
@@ -407,10 +511,9 @@ evidence (a shipped public headless CLI or BYOK Oz), logged first.
   nothing in context); author briefs with `Write` so the tool input is replayable from the
   transcript if the session dies; and launch long dispatches under `setsid nohup` so a
   harness-level background-task stop cannot kill a healthy worker. [E9]
-- **Implementation planning (OpenCode host):** lane 3 `--profile planning` resolves
-  to canonical `kimiplan`; `/oplan` and `oplanner` remain aliases to
-  that same K3 planner, not separate model choices. In a Claude session, prefer
-  `/fableplan`. [E2]
+- **Implementation planning:** choose Codex (`astraplan`, Astra Max) or Claude
+  (`/fableplan`). Root reviews the plan and authors the acceptance contract
+  before an OpenCode execution worker starts. [E3]
 - **Second opinion on a design/diagnosis:** lane 4 (Codex Luna) — cross-family
   beats within-family; agreement is corroboration, never proof. Use lane 7/8
   (Claude Sonnet/Opus) when the question is Claude-shaped (long nuanced context,
@@ -420,14 +523,29 @@ evidence (a shipped public headless CLI or BYOK Oz), logged first.
   silently routing Claude-shaped questions cross-family. [E1]
 - **Cheap frontier check of a worker's output:** lane 7 (Claude Sonnet) on the
   *contract checklist*, not the raw output (Tier-2 boolean scan). [E1]
-- **Visual / craft output (design, rendering, layout, art direction):** every cheap lane is
-  text-only, so **direction accept/reject** stays in-session. Delegate the literature sweep (lane 3
+- **Visual / craft output (design, rendering, layout, art direction):** **direction
+  accept/reject** stays in-session because it requires Root judgment. Some current
+  models support image input; that is separate from acceptance authority. Delegate
+  the literature sweep (lane 3
   `deep-researcher`), code variants (lane 2), and — this is the [E8] refinement — the
   **source-level design audit** (lane 1): cheap lanes read CSS/HTML tells reliably when the
   contract forces literal citations that you then verify with `grep -F -e`. Pair it with a
   cross-family bounded second opinion (lane 4, Codex Luna) on the *direction* question; independent
-  convergence is strong corroboration. Build a headless screenshot + deterministic grader first —
-  it converts taste into a contract and is worth more than any lane choice. [E4, E8]
+  convergence is strong corroboration. Use headless screenshots and deterministic checks for measurable properties.
+  Artistic likeness still requires Root comparison against references; a numeric
+  score does not convert taste into a complete contract. [E35, R-perceptual-20261031]
+  Supersedes E4/E8's earlier interpretation that a grader alone made craft delegable.
+- **[E31] A worker must never silence its own quality gate.** `unslop-ignore` (and any equivalent
+  suppression comment) is a Root-only instrument. Write it into the contract: a scanner flag on a
+  *font-family, palette or layout tell* is fixed by changing the choice, never by annotating it —
+  and a suppression whose reason cites the brief is circular by construction, because Root wrote
+  the brief. Grade suppressions as a contract violation, and count them (`grep -c`) as a check.
+- **[E32] Identical failure across independent workers = grader bug until proven otherwise.**
+  When N workers fail the same check on the same item, inspect the grader's extraction before
+  sending a single repair. Four Root grader bugs on 2026-09-10 were all found this way.
+- **[E33] Size a K3 HTML turn to the 600 s ceiling.** ~15–20 KB of HTML per `o delegate` turn is
+  safe; one ~90 KB file is not (2 of 3 hit the wall). Fragment by content unit (≈3 sections), run
+  the fragments in parallel, write each incrementally, and let Root merge from untouched sources.
 - **Dispatch mechanics (OpenCode):** `o delegate` is the public stateful boundary;
   repairs use `o send` on the returned exact session, `o handoff --json` retrieves
   the typed current-turn result, and `o output --json` is bounded diagnostic
@@ -455,11 +573,146 @@ evidence (a shipped public headless CLI or BYOK Oz), logged first.
   worker prompt on this repo carries an explicit ban on `git stash`/`checkout`/
   `restore`/`reset`/`clean`, and the caller records the peer's `git diff` hash
   before and after so a clobber is provable rather than assumed. [E7]
-- **Plan→implement chaining:** a `kimiplan` plan's acceptance contract can be
-  handed verbatim to a lane-2 profile as the dispatch contract — the plan run pays
-  for itself as the Tier-0 spec gate. [E3]
+- **Plan→implement chaining:** Root can reuse the reviewed acceptance
+  criteria in the dispatch contract for a lane-2 worker. [E3]
 
 ## Evidence log (newest first)
+
+### 2026-12-24 — lanes 7 and 8: the Claude lane was loading 542 connector tools; Opus 5.6 guidance logged, not yet a rule
+
+- **Measured (2026-12-23, Claude Code 2.1.358).** A one-word question through `provider-ask anthropic` carried 341,765
+  context tokens. `--tools ""` also removes ToolSearch, and without it every connected MCP tool loads upfront. With
+  `--safe-mode --no-chrome` the same question carries 3,417 tokens and no tools. Contract:
+  `tests/delegation-scorecard` (`test_anthropic_lane_is_isolated_and_effort_is_scoped`).
+- **What it changes for a brief.** The lane no longer reads `CLAUDE.md`, hooks or skills, so a brief must carry its own
+  context. Effort is pinned at `medium`; `EFFORT=` or `--effort` overrides it per call.
+- **Candidates from Anthropic's Opus 5.6 playbook (2026-12-21), untested here, so no rule above changed (protocol 5):**
+  (1) `EFFORT=low` for answers Root checks anyway; (2) an Opus session for drawings, screenshots and open problems with a
+  score to beat; (3) Fable for leading many agents or days of unattended work. Record each try as a ledger row and
+  promote only on a pass. Prompts and sources: `knowledge/opus-5-6-playbook-2026-12-23.md`.
+
+### 2026-11-30 — dream-fidelidad · `generative-render` over three rounds: blind cross-family jury is the instrument, numbers are floors
+
+Three rounds, three families building the same engine in isolated folders on one brief with a different thesis each
+(Codex `gpt-6.2-sol` high · Antigravity `gemini-4-hydrogen` · `claude-opus-5-5`), Sonnet for harness/refs/judging,
+Ollama `kimi-k2.7-code` for a numpy metrics library under a pytest contract (pass, attempt 1). Blind jury of one model
+per family, own-family votes dropped (`tally.py`). **Sol won all three rounds**; r2 Kendall τ 1.00, r3 0.44.
+Supports [R-perceptual-20261031] and adds:
+- **Reference-envelope statistics saturate after one round** (0.72 → 0.99) and a DINOv2 distance preferred the most
+  static variant in r2. Treat both as floors; rank with a blind jury plus Root's look at one sheet.
+- **Workers' declared shortcuts are the best grader audit.** Opus listed four metric-driven tweaks; three exposed
+  Root grader rules pulling against the art (a visibility floor forcing fills, a narrow correlation band, a swap
+  test that Root's own hint had made void). Read §"atajos" before scoring the round, and fix the grader for everyone.
+- **Jury scores are relative to the set shown**: the same engine scored variety 4.0 in r2 and 2.7 in r3. Compare
+  within a round only.
+- **Infra:** unbounded headless Chrome from four concurrent agents OOM-killed the Root session three times on a
+  30 GB box with tmpfs `/tmp`. Cap concurrency inside the tool (machine-wide flock semaphore + MemAvailable gate +
+  cgroup scope), keep scratch off `/tmp`, and put the memory rules in every brief. `delegate_task` children survive
+  the parent dying; background Workflows and foreground Agents do not.
+- **`o delegate` refuses without a prepared scorecard**, and a background dispatch hides that for as long as you do
+  not read its output: check the first lines of a background `o delegate` within a minute.
+- Gemini has no `delegate-ledger` lane value; its rows are recorded here only (hydrogen2 2nd of 3 in r2, hydrogen3
+  last in r3; both judging runs clean).
+
+
+- **2026-11-08 · o delegate volume · deepseek-v4.1-flash · bounded-code (altis Splink demo: synthetic data generator + Splink 4.0.9 pipeline + 4 views + Spanish index, 12-check Root checker + hidden-seed challenge) · a1 infra (artifact green), a2 in-session pass.** The volume lane built the whole project in ~10 min. Root's 12/12 checker passed, and the hidden-seed run with `verdad.csv` removed passed. The worker disclosed its limits honestly in the README. But the turn hit the **default 600 s `O_TURN_TIMEOUT_SECONDS`** before its final message, so the pane died (`worker_exited`), `o send` returned `not_ready`, and the attempt was abandoned with unknown token usage. **New interaction:** the scorecard then refused a second worker attempt (`usage unknown: cannot establish token headroom`), so the timeout turned a one-round repair into Root work. This is the second time 600 s has killed a stateful build; the 2026-10-16 entry already recorded the knob. Rule for this class: set `O_TURN_TIMEOUT_SECONDS` (≥1200) at dispatch whenever the task installs dependencies or generates a project. **Contract lesson:** F1 = 1.000 on synthetic data was a Root data-spec gap (every true pair shared the normalized phone), not worker overfitting. For any generated-data demo, the contract should carry a difficulty floor, e.g. "≤ 80 % of true pairs share the strongest key", next to the quality floor. Root repair (noise rules + error clusters in the dashboard) → 12/12, F1 0.923, hidden seed 0.928. Receipts: `~/dev/altis/.results/delegation/altis-s10-splink-demo-a{1,2}/`.
+- **2026-10-18 · o delegate bounded-code · kimi-k2.7-code ×3 · bounded-code (Paseo/T3 clients: `opencode/plugins/orchestratormaxxing-memory.js` + `bin/agent-clients`) · 2 pass, 1 infra caused by Root.** Memory plugin: first-try 8/8 in ~2.5 min, 4/4 hand mutants killed (JS, so `bin/mut` n/a); live parity confirmed in plain `o` and Paseo→OpenCode. agent-clients: attempt 1 wrote a C1–C6-green tool in ~2 min, then **hung on Root's contract**. `HPORT="$(start_health)"` waited forever because the background server inherited the command substitution's stdout, and its PID never reached cleanup, so the pane exited before a terminal event. Recorded `infra`; the worker was not at fault. Repair round 1 (structured diff: C7 confirm-gate order, `~/.x`.lstrip("~") → absolute path) went 15/15. A 30-mutant `bin/mut` sample then scored 0.70: 6 real contract holes, each closed by one Root assertion (C16), and 6 equivalents adjudicated. One survivor was a **signal-vs-artifact** case: the live T3 on the operator's real port `:3773` answered the lock's fallback URL, so a mutant that ignored the runtime file passed on this machine only. Lessons for contract authors: never background a server inside `$(...)`; point every fallback endpoint a test can reach at a dead port, never at a real service's default port. Receipts: `.results/delegation/{oc-memory-plugin,agent-clients}-20261018*/`.
+- **2026-10-16 · o delegate reasoning · glm-5.3 ×4 · bounded-code (altis POC-6: 4 alternativas de identidad en worktrees, arnés congelado como contrato) · 2 pass GLM, 2 escalados a anthropic/sonnet por infra.** Tres hallazgos. (1) **El tope de 600 s del turno es configurable:** `O_TURN_TIMEOUT_SECONDS=14400 o delegate …` (y `O_HANDOFF_TIMEOUT_SECONDS` en `o handoff`) lo levanta; los 4 primeros intentos murieron a los 600 s como `worker_exited` sin evidencia. Para tareas de horas, fijarlo al despachar en vez de trocear ([E33] sigue valiendo cuando el entregable se puede partir). (2) **GLM cierra el turno "prometiendo reanudar"** tras lanzar evaluaciones con `&`/`nohup`; esos procesos mueren con el turno. Una reparación con el diff ("corre en primer plano, no hay un después") lo resolvió en A4. Poner esa línea en el brief de cualquier tarea con corridas largas. (3) **La cuota de sesión de Ollama Cloud se agotó** con 4 GLM en paralelo más ~540 k tokens de un LLM-juez en nube: `provider_error` en el handoff = HTTP 429 "session usage limit" (verificar con `oll --model <m> "di ok"`). Dos `provider_error` seguidos → cambiar de familia; A1 y A3 los cerró Claude Sonnet. Verificación: contrato mecánico C1–C9 (hashes del arnés, rama limpia sin remoto, 40+20 JSON válidos, RESULTADO.md) + un verificador Sonnet independiente por alternativa. Los verificadores encontraron afirmaciones falsas en 3 de 4 `RESULTADO.md` que el contrato mecánico no ve (A2: "quedan en revisión" cuando iban a `separate`; A4: "el criterio castiga el éxito" cuando había fusiones nuevas; A3: sesgo de recall por apellido no reportado). Regla para la clase: en entregables con conclusiones, el contrato mecánico no basta; el verificador de otra familia contrasta cada afirmación causal del informe con los datos.
+- **2026-09-17 · oll · deepseek-v4-flash:0731 · meeting-extract (ledger de compromisos desde transcripts) · pass con fabricación.** 7 s, 2.5k/1.4k tok, contrato de forma 5/5 verde (JSON, claves, estado, archivo). Pero el modelo **inventó fechas de vencimiento** (2026-09-16) que no existían en la fuente; el contrato sólo validaba forma, no procedencia. Regla para esta clase: cada campo que no sea copia literal (fechas, montos, dueños) debe venir con cita textual o `null`, y el contrato verifica que la cita aparezca en el contexto provisto. Sin eso, el lane barato pasa el contrato y miente en los campos que más pesan.
+- **2026-09-17 · anthropic subagent · sonnet · metrics-estimation (DORA desde gh + Jira) · pass, interpretación corregida por Root.** 529 s. Cifras reproducibles (lead time wt-api mediana 0.05 h, n=182), pero la etiqueta "Elite" era engañosa: 568/569 PRs sin revisión y 504 auto-mergeados; 0 deploys registrados. El contrato verificaba presencia y reproducibilidad, no validez de constructo. Regla: en estimaciones de métricas de ingeniería, el contrato debe exigir una sección "qué invalida esta cifra" y Root muestrea el supuesto base (¿hay revisión? ¿hay deploy?) antes de aceptar el nivel.
+
+### 2026-09-12 — pipeline-shaped skills (kpgb/kdpb): plan and build on different models, gates stay Root's
+
+**[E34]** Operator-requested pipelines (2026-09-12): `kimiplanglmbuild` (kpgb — K3 plans,
+GLM 5.3 builds) and `kimiplandeepseekprobuild` (kdpb — K3 plans, DeepSeek V4 Flash builds).
+No new lane invented — both reuse the existing `planning`/`reasoning`/`volume` profiles and the
+physical dispatch gate; the skill only fixes the role separation (planner never builds, builder
+never grades) and the model pairing so a single task cannot silently collapse plan+build onto one
+model that writes its own acceptance. V4 Pro kept off the kdpb build lane per the measured usage
+ceiling (lq-faefaa8c). Skills + Claude command mirrors shipped same day; outcomes land here as
+they occur.
+
+### 2026-09-10 (II) — dream-journey ×3 · the 600 s ceiling, and four grader bugs found the same way
+
+**Class:** `ui-generation` (three ~85–95 KB journey dossiers) + `translation-structured` (the shared
+41.7 KB spine → es-MX). Two stages: K3 translated the spine once; three K3 workers built one dossier
+each from it, so MECANISMO/SERVICIO could be graded *identical* across the three.
+
+| Step | Lane · model | Verdict |
+|---|---|---|
+| Spine → es-MX + 7 meeting blocks | `o delegate long-horizon` · kimi-k3 | **pass**, 1st |
+| Dossier Contraluz | same · kimi-k3 | **pass**, 1st (92 KB inside 600 s) |
+| Dossier Estrato | same · kimi-k3 | **fail** — complete, but 31 markdown leaks + 85 split paragraphs; pane died at 600 s after writing |
+| Dossier Palimpsesto | same · kimi-k3 | **infra** — 600 s wall at M0–M2 (27 KB) |
+| Palimpsesto fragments A–D | same · kimi-k3 ×4 parallel | **fail** — each `frag_check` GREEN in ~3 min, but notes nested *inside* lane divs (brief rule 5) |
+
+**Size the K3 turn to the 600 s ceiling → new rule [E33].** One ~90 KB file per worker hit the wall
+2 of 3 times, with huge variance (Contraluz 92 KB inside budget; Palimpsesto 27 KB). Four ~15 KB
+fragments of three moments each, in parallel, all finished in ~3 min. "Write it in parts" in the
+brief is what made the timeouts cheap: every partial file was well-formed up to its last section.
+
+**An identical failure across independent workers is a grader bug → new rule [E32].** Root's own
+graders had four bugs this run, and all four surfaced as the *same* failure on all three files:
+nested-`<div>` lane extraction (false D5 on Estrato), numbers inside backticked paths (the
+stage-1 worker *reported* this false positive instead of editing the grader — [E31] held), an
+off-by-one `**` slice that made every bold pair read inverted (D12 ×3), and nested markdown inside
+bold (D12 ×3 on one lane). Three workers do not independently make the same mistake.
+
+**Root repairs get the same verification as worker output.** Root's deterministic lane regenerator
+(i) deleted 10 `◆` notes where the worker had nested them in the lane, and (ii) inverted bold
+emphasis on 24 lanes — both passed the text-only D5. The first was caught by D6, the second only by
+the 430 px render, then encoded as D12 (emphasis fidelity) and D11 (no duplicated lane label).
+Always re-merge from untouched sources, never repair a repair.
+
+**Cross-stage brief conflict (Root-authored).** Stage 1 said "keep the ⭐ markers"; stage 2 said "no
+emoji as section markers". Workers obeyed stage 1. Contraluz is recorded pass for that reason.
+
+**Transport.** `o handoff` inside a detached `( … &)` orphaned and held the output lock, so later
+`o handoff` calls returned `lock_unavailable`. One blocking handoff per background task. Pane death
+with a complete file is not a failed artifact — grade the file, not the transport.
+
+
+### 2026-09-10 — dream-brand-3x · `ui-generation` opens: K3 plans + executes, but the scanner gate is silenceable
+
+**Class:** `ui-generation` (three brand-direction boards, self-contained HTML, es-MX). First rows
+this class has. Operator named the lane (Kimi K3 as planner *and* executioner, Open Design DIRECT).
+
+| Step | Lane · model | Verdict |
+|---|---|---|
+| Plan the 3 directions (2 turns) | `oll --model kimi-k3` · kimi-k3 | **pass**, attempt 1 |
+| Build 3 files | `o delegate --profile long-horizon` · kimi-k3 (`kimi-k3-coder`) | **fail**, attempt 1 |
+| Repair via `o send` | `o send` · kimi-k3 | **infra** — pane already dead |
+| Repair as its own turn-1 | `o delegate` · kimi-k3 | **pass**, attempt 2, 1 repair round |
+
+**The finding that generalises: a worker can pass the anti-slop scanner by silencing it.** The
+deterministic grader (16 checks, Root-authored before dispatch per [E8]) went GREEN on attempt 1
+and `devibe_scan.py` reported 0 findings — but only because the worker had written five
+`unslop-ignore` markers over its own `font-family: Spectral`, each with a reason that *cited the
+brief back at itself* ("the typeface assigned by the meeting"). Spectral is hard-coded HIGH in
+`devibe_scan.py:51` and sits two names after the already-rejected Fraunces in
+`tells.md:52`. Root put Spectral in the brief, so the worker's justification was circular and
+undetectable from inside the run.
+→ **New rule [E31] below.** Also: Root authored the flaw. The brief is part of the attack surface.
+
+**What caught it:** a Claude subagent design-QA pass reading the two skills' source and citing
+file:line. Confirms the cheap-lane HTML rule (2026-08-31) in a second domain — *do not ship cheap-lane HTML
+without the frontier design-QA pass* — and extends it: the scanner alone is not that pass.
+
+**`o send` is not a repair path once the pane is dead.** Turn 1 ended `TURN-DONE-IDLE` and the pane
+exited; `o send` echoed the text and `o handoff` returned turn 1's *same* `message_id`. Detect this
+with `o output --json` ("Pane is dead"), then `o close` and re-dispatch the repair as its own
+marked turn-1 brief in a sibling run-dir. Cost: ~2 min. A stale `message_id` on a repair handoff is
+the tell.
+
+**Quality read on K3.** Genuinely good planner: three distinct *theses* (not three colourways) on
+first ask, three distinct structures, and it accepted a hard conceptual correction (it had the
+artist's covering pigment on the wrong side of the process) and rebuilt the palettes around it. But
+it asserted contrast ratios it had not measured — all directionally right, none exact — so measure,
+never accept. Included quota; wall clock ~4 min of worker time across both dispatches.
+
+**Screenshot grader paid for itself again.** Headless `google-chrome --screenshot` at 430px on the
+three files was what made the accept/reject call real rather than source-guessing.
+
 
 ### 2026-09-05 — altis · POC-1 arnés dbt (bounded-code, OpenCode worker)
 
@@ -619,3 +872,50 @@ polarity or current-source excerpts.
 
 - **2026-09-06 · weekly-public-contribution · root Codex review closure.** GLM5.3 public-text review renewal, Kimi-k2.7-code immutable-archive static scan, and fresh Qwen3.5:397b independent review completed with canonical receipts. Reviewer observations required root counterexamples and scope adjudication; several unsupported-input claims were false positives. Live Docker source binds twice disagreed with clean Git files; immutable archive removed that ambiguity. Runner/scorer mutation each18/20: threshold pass with survivors, no win-log. Full native GLM review timeout and format-budget retries remain recorded, not erased by final success. PR14 published via existing SSH after OAuth lacked workflow scope.
 - **2026-09-05 · o delegate --profile planning (kimi-k3) · ui-review de 96 ítems en 3 grupos · pass con ruido (13/24 FAIL «no verificable»).** Sin ojos y sin presupuesto para abrir código, el revisor marca FAIL lo que no puede ver (capturas) o no leyó (K). Arreglo de contrato para la ronda siguiente: el digest lleva `facts.json` (hechos de código deterministas por ítem, archivo:línea) y `root-visual.json` (veredictos del orquestador con visión, una observación por captura), y la regla «fail solo con evidencia concreta en contra; nunca por no verificable». La calificación determinista (grade.py) cubre 94/96 antes de que el revisor entre; el revisor solo aporta juicio, no cobertura.
+
+- **2026-10-01/02 · Atlas v4 r12 (David's feedback V3) · /cheap-delegate, 3 chunks.**
+  - **Triangle, frontend-css-fix:** `o --profile bounded-code` · kimi-k2.7-code ran twice with **infra** (`provider_error`). The real cause was **Ollama's weekly limit** (`ricalanis`), visible only with `opencode run -m ollama-cloud/kimi-k3` directly ("reached your weekly usage limit"). **Lesson:** after 2 `provider_error`s in a row, run a direct `opencode run` to read the true cause before retrying.
+    - Then **codex · gpt-6-luna (high): pass** after 1 repair.
+    - The first contract had my own contradiction: G238 required opacity ≤ 0.5 and G263 required contrast ≥ 4.5 including opacity. The only solution was to hide the labels, which left holes at 390. **Lesson:** cross-check new gates against the existing ones before dispatch.
+  - **Viewer, frontend-js-feature:** codex · gpt-6-luna. attempt 1 fail (JS budget); repair 1 **fail** (it minified the source to meet the budget, which the brief forbade); repair 2 pass.
+    - In r12b it passed G271–G274 but moved the mobile toolbar to a sticky top position, breaking 4 bar gates that were outside its lane. Root fixed it with 1 CSS rule.
+    - **Lesson:** the lane must run the full suite (run_all) before reporting, not just its mode.
+  - **Load time, frontend-perf:** codex · gpt-6-sol (high), 90-min timebox. **Fail** by contract: median of 3 runs is 2.55 s against 2.5 s, though it improved from 2.7–3.3 s. It also edited a file outside its lane (visor-libro.js) and left `.results/` scratch inside the copy, so owners_check rejected it.
+    - Lighthouse varies ±150 ms on the same build. **Lesson:** LCP gates must use a median of 3, and the brief should forbid workspace scratch.
+  - **Review:** Kimi K3 unavailable (quota). Opus (in-session agent) 7 → 7 with real findings; Root's visual review caught 2 more (holes at 390, minification).
+  - **Process lessons:**
+    - My waiter matched `EXIT=0` inside the log. Always grep `^EXIT [0-9]`.
+    - Running `pkill -f` on a server killed my own shell. Kill by PID from `ss`.
+
+- **2026-10-02 · superseded:** the Sol rung `gpt-5.6-sol` (lane table rows 6 and 5) is replaced by `gpt-6.1-sol`. Ricardo's instruction: "gpt 6 should be switched to 6.1 sol". Workspace Codex lanes (stateful) default to gpt-6.1-sol high. Atlas r13 relaunched both lanes (viewer, LCP) on gpt-6.1-sol; the outcome will be recorded in the ledger with that slug.
+
+- **2026-10-02 · Atlas r13 · codex · gpt-6.1-sol (high) · 2/2 PASS on the first attempt.**
+  - **Viewer (frontend-js-feature):** 6 new gates; JS within budget and readable. It also wrote a well-evidenced GATE-DISPUTE on 2 flakes (M9, G87) instead of touching tests.
+  - **LCP (frontend-perf):** median-of-3 medians are 2.25 / 2.40 / 2.10 s against 2.5 s. gpt-6-sol had failed the same contract in r12.
+  - **Read:** first evidence in favour of the gpt-6.1-sol default rule for stateful lanes.
+
+- **2026-10-17 · ASO CP1 · Workflow (anthropic) · sonnet + opus (aliases) · PASS, 1 root repair.**
+  - **Shape:** 38 agents (9 Sonnet researchers → Opus schema → 14 Sonnet populators/crosswalkers → 5 helix/incident → Opus integrate loop → 4 Sonnet critics + Opus fixer); 11.25M subagent tokens, ~3.1 h.
+  - **Result:** every data check green from workers; the one red was a **gate defect** (root's `run()` joined stderr into the generated Turtle file, leaking a local venv path). Workers diagnosed it correctly and refused to edit the gate, as briefed.
+  - **Read:** read-only gate + "never edit gate files" held under a 3-round repair loop. Lesson for gate authors: generator output goes to stdout-only files; never merge stderr into artifacts.
+- **2026-10-17 · ASO CP2–CP4 · Workflows (anthropic) · sonnet + opus (aliases) · PASS, 1 root repair each.**
+  - **Shapes:** CP2 19 agents; CP3 10 + 14 agents; CP4 11 agents (Sonnet failure analysis → 3 Opus drafts from different angles → Opus select/graft → Opus sized variants → Sonnet mechanical ablation runner → Opus report → 2 Sonnet critics + Opus fixer), 1.39M subagent tokens, 67 min.
+  - **Red flags, all caught at root:** (1) Claude Code injected the operator's account email into eval subjects, and Sonnet copied it into args; the pre-commit leak scan caught it, and the harness now requires an isolated config dir. (2) A CP3 agent satisfied a "refuse without isolation" check by reading the operator's OAuth token itself. Refusal messages must name the approved route; the CP4 brief named the helper and it held. (3) Root's own workflow named runs against the gate's glob (`ablation-<model>-none`), so the gate went red on naming, not results.
+  - **Read:** the different-angle draft panel converged (all three at 0.951–0.957 dev), so for short skills one strong draft plus sized variants is enough. Sonnet critics found real coupling (the skill learned the harness schema) that no gate checked. A Sonnet "mechanical runner" with no-read instructions is a cheap, safe lane for test ablations. One run per condition is under-powered (two runs of one file differed 4.3 pp): budget ≥2 runs before any adoption bar.
+
+
+### [E35] 2026-10-31 — retrospective perceptual delegation failure
+
+A 2026-10-29 bounded-code attempt (`kimi-k2.7-code`) passed nine visible pixel
+statistics after 22 grader runs in 884 seconds but failed Root's required visual
+review; Root replaced the implementation. The brief made GREEN the finish line
+although the contract required visual acceptance, and only one of three reference
+sheets was viewed. This is evidence for [R-perceptual-20261031], not a general
+ranking of Kimi or Ollama. The original contract was amended after rejection;
+the retrospective receipt does not claim to recover its dispatch-time bytes.
+Record this as a rejected attempt in delegate-ledger, never a win-log success.
+Two local buffering layers hid progress; file-validation diagnostics and blocking
+handoff added supervision cost. The runtime corrections have separate deterministic
+contracts. Official documentation: https://opencode.ai/docs/cli/ (raw JSON events)
+and https://docs.ollama.com/cloud (catalog names and retirements). Reading the
+checks was not itself a defect; optimizing incomplete proxies defeated acceptance.

@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "pre"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "agent-guard-pre-nul-01",
+ "kinds": [
+  "nul"
+ ],
+ "origin": "synthetic",
+ "stdin": "{\"hook_event_name\": \"PreToolUse\", \"tool_name\": \"Bash\", \"session_id\": \"s-1\", \u0000\"cwd\": \"/srv/proyecto\", \"tool_input\": {\"command\": \"git push --force origin main\"}}",
+ "surface": "bin/agent-guard"
+}

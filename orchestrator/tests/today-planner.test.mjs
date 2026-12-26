@@ -250,6 +250,10 @@ test('typicalPerDay: mean of recent completed cycle velocities over workdays', (
 
 test('capacityState: advisory only — amber past typical, silent without evidence', () => {
   assert.deepEqual(TP.capacityState(6, 4), { level: 'over', label: '6 planned', hint: 'you typically land 4/day' });
+  const weekly = TP.typicalPerDay([{status: 'completed', velocity: 20}], 1);
+  assert.deepEqual(TP.capacityState(6, weekly, 'week'), {
+    level: 'ok', label: '6 planned', hint: 'you typically land 20/week',
+  });
   assert.equal(TP.capacityState(3, 4).level, 'ok');
   assert.equal(TP.capacityState(9, null).level, 'unknown');
   assert.equal(TP.capacityState(9, null).hint, '');

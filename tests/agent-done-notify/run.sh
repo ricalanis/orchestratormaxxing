@@ -53,6 +53,7 @@ cat > "$MSGDIR/msg.$n"
 SH
 chmod +x "$TMP/bin/hermes"
 export CALLS MSGDIR
+ln -s "$(command -v python3)" "$TMP/bin/python3"
 BASEPATH="$TMP/bin:/usr/bin:/bin"
 
 # A realistic Claude transcript: earlier turns, then a final assistant text
@@ -144,6 +145,34 @@ msg="$(cat "$MSGDIR"/msg.$after)"
 printf '%s' "$msg" | grep 'Investigación terminada' >/dev/null || fail 'opencode message must carry last_assistant_message'
 printf '%s' "$msg" | grep 'OpenCode' >/dev/null || fail 'opencode message must name the OpenCode host'
 
+# --- 5c. omp stop (omp/hooks/orchestratormaxxing-notify.ts session_stop payload) → notifies ---
+# Same direct-text shape as Codex/OpenCode; the hook already flattened omp's
+# message object to text. Display name is the lowercase product name "omp".
+omp=$(python3 -c "import json;print(json.dumps({
+  'hook_event_name':'Stop','session_id':'omp1','cwd':'/tmp/otroproyecto',
+  'last_assistant_message':'Migración a omp lista; hooks desplegados.'}))")
+before=$(wc -l < "$CALLS")
+printf '%s' "$omp" | PATH="$BASEPATH" "$TOOL" --agent omp || fail 'omp run failed'
+after=$(wc -l < "$CALLS")
+[[ "$after" -eq $((before + 1)) ]] || fail 'omp stop must notify'
+msg="$(cat "$MSGDIR"/msg.$after)"
+printf '%s' "$msg" | grep 'Migración a omp lista' >/dev/null || fail 'omp message must carry last_assistant_message'
+printf '%s' "$msg" | grep 'otroproyecto' >/dev/null || fail 'omp message must name the project'
+printf '%s' "$msg" | grep 'omp terminó' >/dev/null || fail 'omp message must name the omp host'
+# omp needs-input (tool_approval_requested bridged as PermissionRequest) notifies too.
+ompperm=$(python3 -c "import json;print(json.dumps({
+  'hook_event_name':'PermissionRequest','session_id':'omp-perm1','cwd':'/tmp/otroproyecto',
+  'message':'bash: rm -r build'}))")
+before=$(wc -l < "$CALLS")
+printf '%s' "$ompperm" | PATH="$BASEPATH" "$TOOL" --agent omp || fail 'omp permission run failed'
+after=$(wc -l < "$CALLS")
+[[ "$after" -eq $((before + 1)) ]] || fail 'omp permission request must notify'
+printf '%s' "$(cat "$MSGDIR"/msg.$after)" | grep 'omp necesita input' >/dev/null || fail 'omp needs-input must name the omp host'
+# an unknown --agent value is still refused (the allowlist grew by exactly one).
+before=$(wc -l < "$CALLS")
+printf '%s' "$omp" | PATH="$BASEPATH" "$TOOL" --agent notahost || fail 'unknown agent must still exit 0'
+[[ "$(wc -l < "$CALLS")" -eq "$before" ]] || fail 'unknown --agent must not notify'
+
 # --- 6. No hermes → relays over `tailscale ssh <ORCHESTRATORMAXXING_NOTIFY_RELAY>`; message intact ---
 rm -f "$TMP/bin/hermes"
 cat > "$TMP/bin/tailscale" <<'SH'
@@ -194,6 +223,34 @@ printf '%s' "$payload" | ORCHESTRATORMAXXING_FLEET_ENV="$TMP" PATH="$BASEPATH" "
 rm -f "$TMP/bin/tailscale"
 mv "$FLEET_ENV.off" "$FLEET_ENV"
 
+# --- 6c. omp on an UNCONFIGURED machine (the same standalone-client invariant
+# for `--agent omp`): no fleet.env, hermes absent, a fake tailscale on PATH →
+# exit 0, silent, no transport spawned, under 1 s.
+mv "$FLEET_ENV" "$FLEET_ENV.off"
+mv "$TMP/bin/hermes" "$TMP/bin/hermes.off" 2>/dev/null || true
+rm -f "$HOME/.config/orchestratormaxxing/notify-target"
+: > "$TSLOG"
+cat > "$TMP/bin/tailscale" <<'SH'
+#!/bin/sh
+printf 'tailscale %s\n' "$*" >> "$TSLOG"
+cat > /dev/null
+SH
+chmod +x "$TMP/bin/tailscale"
+t0=$(python3 -c 'import time;print(int(time.time()*1000))')
+out="$(printf '%s' "$omp" | PATH="$BASEPATH" "$TOOL" --agent omp)" || fail 'unconfigured omp run must exit 0'
+t1=$(python3 -c 'import time;print(int(time.time()*1000))')
+[[ -z "$out" ]] || fail 'unconfigured omp run must stay silent'
+[[ ! -s "$TSLOG" ]] || fail "unconfigured omp must spawn no transport (tailscale got: $(head -1 "$TSLOG"))"
+[[ $((t1 - t0)) -lt 1000 ]] || fail "unconfigured omp run must return in < 1 s (took $((t1 - t0)) ms)"
+# control: with the fleet.env back, the same tailscale shim IS reached — the
+# empty log above came from the absent config, not a dead shim.
+: > "$TSLOG"
+printf '%s' "$omp" | ORCHESTRATORMAXXING_FLEET_ENV="$FLEET_ENV.off" PATH="$BASEPATH" "$TOOL" --agent omp || fail 'omp env-path run failed'
+grep -q 'ssh user@fleet-server' "$TSLOG" || fail 'omp must relay once fleet.env is configured'
+rm -f "$TMP/bin/tailscale"
+mv "$TMP/bin/hermes.off" "$TMP/bin/hermes" 2>/dev/null || true
+mv "$FLEET_ENV.off" "$FLEET_ENV"
+
 # --- 7. No transport at all → silent success (a hook must never fail) ---
 rm -f "$TMP/bin/tailscale"
 out="$(printf '%s' "$payload" | PATH="$BASEPATH" "$TOOL")" || fail 'no-transport run must exit 0'
@@ -211,6 +268,7 @@ n=$(awk 'END { print NR }' "$CALLS")
 cat > "$MSGDIR/msg.$n"
 SH
 chmod +x "$TMP/bin/hermes"
+# harness-precondition: tmux stubbed — a fake tmux, never the real binary (C9, tests/harness-skip-protocol)
 cat > "$TMP/bin/tmux" <<'SH'
 #!/bin/sh
 printf 'claude-sesiontest\n'
@@ -360,7 +418,10 @@ await hooks.event({ event: { type: "permission.asked", properties: {
   id: "per_1", sessionID: "oc-perm-1", permission: "bash",
   patterns: ["rm -rf /tmp/x"], metadata: {}, always: [],
 } } })
-const permCalls = calls.length
+// The permission.asked event now also emits the Warp parity pair (agent-tab-
+// status attention + warp-agent-event permission_request) BEFORE the notify
+// call; count only notify calls for the cooldown assertions.
+const permCalls = calls.filter((c) => c.text.includes("agent-done-notify")).length
 await hooks.event({ event: { type: "session.idle", properties: { sessionID: "oc-idle-1" } } })
 const interactiveBindCalls = calls.filter((c) => c.text.includes("o bind-event --json")).length
 process.env.ORCHESTRATORMAXXING_O_DELEGATED = "1"
@@ -382,8 +443,10 @@ data = json.load(open(sys.argv[1]))
 calls, perm_calls = data["calls"], data["permCalls"]
 assert perm_calls == 1, f"permission.asked must emit exactly one notify call (got {perm_calls})"
 assert data["interactiveBindCalls"] == 0, "interactive idle event reached delegation-only bind-event"
-assert "agent-done-notify --agent opencode" in calls[0]["text"], "must pipe into agent-done-notify --agent opencode"
-payload = json.loads(calls[0]["values"][0])
+notify_calls = [c for c in calls if "agent-done-notify --agent opencode" in c["text"]]
+assert notify_calls, "no agent-done-notify call captured"
+assert "agent-done-notify --agent opencode" in notify_calls[0]["text"], "must pipe into agent-done-notify --agent opencode"
+payload = json.loads(notify_calls[0]["values"][0])
 assert payload["hook_event_name"] == "PermissionRequest", payload
 assert payload["session_id"] == "oc-perm-1", payload
 assert "bash" in payload["message"] and "rm -rf /tmp/x" in payload["message"], payload
@@ -411,7 +474,7 @@ assert bare["hook_event_name"] == "PermissionRequest", bare
 assert bare["message"] == "permiso pendiente" and bare["session_id"] == "", bare
 odd = json.loads(notify_calls[4]["values"][0])
 assert odd["message"] == "webfetch" and odd["session_id"] == "oc-perm-2", odd
-open(sys.argv[2], "w").write(calls[0]["values"][0])
+open(sys.argv[2], "w").write(notify_calls[0]["values"][0])
 PY
   # The plugin's ACTUAL payload through the REAL tool: needs-input message
   # names OpenCode + the reason, and the tool's 120s cooldown swallows repeats.
@@ -434,16 +497,17 @@ PY
 # on every host for Notification/PermissionRequest/PreToolUse and Stop, so it
 # also POSTs the event to the dashboard: bearer token from
 # ~/.config/orchestratormaxxing/dashboard-token (HERMES_DASHBOARD_TOKEN env wins),
-# 2 s timeout, fail-open, and NO request when the token or the dashboard
-# base is absent. Proven red against the pre-writer tool (no POST at all).
+# a budget-clamped timeout (up to 5 s — see C13), fail-open, and NO request when
+# the token or the dashboard base is absent. Proven red against the pre-writer
+# tool (no POST at all).
 rm -f "$TMP/bin/tmux"
 printf 'local\n' > "$HOME/.config/orchestratormaxxing/notify-host-key"
 REC="$TMP/http.log"; : > "$REC"
-PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')
-python3 - "$PORT" "$REC" <<'PY' &
+python3 - "$TMP/http.port" "$REC" <<'PY' &
 import json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-port, rec = int(sys.argv[1]), sys.argv[2]
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
+portfile, rec = sys.argv[1:]
 class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -453,11 +517,19 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
         self.wfile.write(b'{"status":"ok"}')
     def log_message(self, *a): pass
-HTTPServer(("127.0.0.1", port), H).serve_forever()
+# Bind once and publish the port after listen(). TCPServer avoids HTTPServer's
+# reverse DNS lookup, which can block startup on an offline macOS runner.
+with TCPServer(("127.0.0.1", 0), H) as server:
+    with open(portfile, "w") as f:
+        print(server.server_address[1], file=f)
+    server.serve_forever()
 PY
 HTTPD=$!
 trap 'kill $HTTPD 2>/dev/null || true; rm -rf "$TMP"' EXIT
-for _ in 1 2 3 4 5 6 7 8 9 10; do python3 -c "import socket;socket.create_connection(('127.0.0.1',$PORT),1).close()" 2>/dev/null && break; sleep 0.2; done
+for _ in {1..50}; do [[ -s "$TMP/http.port" ]] && break; sleep 0.1; done
+[[ -s "$TMP/http.port" ]] || fail 'dashboard test server did not start'
+PORT="$(cat "$TMP/http.port")"
+export no_proxy=127.0.0.1
 printf 'tok-123\n' > "$HOME/.config/orchestratormaxxing/dashboard-token"
 note3=$(python3 -c "import json;print(json.dumps({
   'hook_event_name':'Notification','session_id':'dash-note-1','cwd':'/tmp/miproyecto',
@@ -506,7 +578,8 @@ before=$(wc -l < "$CALLS")
 printf '%s' "$note4" | DASHBOARD_URL="http://127.0.0.1:$PORT" PATH="$BASEPATH" "$TOOL" || fail 'no-token run failed'
 [[ "$(wc -l < "$REC")" -eq "$n" ]] || fail 'without a dashboard token there must be no POST'
 [[ "$(wc -l < "$CALLS")" -eq $((before + 1)) ]] || fail 'without a dashboard token Telegram must still be notified'
-# dashboard unreachable → exit 0, silent, bounded by the 2 s timeout
+# dashboard unreachable (connection REFUSED — fails instantly; C13 covers the
+# far worse case, a port that accepts and never answers) → exit 0, silent, fast
 printf 'tok-123\n' > "$HOME/.config/orchestratormaxxing/dashboard-token"
 kill $HTTPD 2>/dev/null || true; wait $HTTPD 2>/dev/null || true
 note5=$(python3 -c "import json;print(json.dumps({
@@ -517,5 +590,220 @@ t1=$(python3 -c 'import time;print(int(time.time()*1000))')
 [[ -z "$out" ]] || fail 'unreachable dashboard must stay silent'
 [[ $((t1 - t0)) -lt 4000 ]] || fail "unreachable dashboard must fail open quickly (took $((t1 - t0)) ms)"
 rm -f "$HOME/.config/orchestratormaxxing/dashboard-token" "$HOME/.config/orchestratormaxxing/notify-host-key"
+
+# --- 13. TOTAL wall clock stays inside the host's 15 s hook timeout (lq-5f90ad15) ---
+# Each transport was bounded on its own — tmux 2 s, `hermes send` 10 s, the
+# dashboard POST 5 s (+7 s for the macOS curl fallback) — and the SUM exceeded
+# every host's 15 s hook budget, so two slow transports at once got the hook
+# KILLED mid-dashboard-write: Telegram already sent, the session_events row (the
+# Needs-you queue's only writer) silently lost. One process-wide deadline fixes
+# that, and only a real-boundary run can prove it: this case makes BOTH
+# transports genuinely slow — a `hermes` that sleeps far past any budget, and a
+# socket that completes the TCP handshake and then never answers (a REFUSED port
+# fails in microseconds and would prove nothing) — and asserts the whole process
+# still returns inside the host's timeout.
+# Proven red against the pre-deadline tool: 10 s send + 5 s urllib = >=15 s.
+cat > "$TMP/bin/hermes" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CALLS"
+cat > /dev/null
+exec sleep 30
+SH
+chmod +x "$TMP/bin/hermes"
+# A blackhole: it ACCEPTS the connection and then never answers, so the client
+# blocks until its own cap. It also RECORDS each accepted connection, which is
+# what lets the assertions below distinguish "the POST was attempted and the
+# deadline cut it" from "the POST was silently skipped" — the two outcomes both
+# cross-family critics of this change pointed out an elapsed-time-only test
+# cannot tell apart, and skipping is the production loss this case exists to
+# catch. The port is chosen by the listener itself and published in a file: the
+# bind-print-close idiom used above leaves a window in which another process can
+# steal the port, which would turn this "slow" dashboard into an instantly
+# REFUSED one and quietly gut the assertions.
+BH_PORTFILE="$TMP/blackhole.port"; BH_HITS="$TMP/blackhole.hits"; : > "$BH_HITS"
+python3 - "$BH_PORTFILE" "$BH_HITS" <<'BLACKHOLE' &
+import socket, sys, time
+portfile, hits = sys.argv[1], sys.argv[2]
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 0))
+s.listen(16)
+with open(portfile, "w") as f:
+    f.write("%d\n" % s.getsockname()[1])
+held = []
+deadline = time.time() + 120
+while time.time() < deadline:
+    s.settimeout(max(0.1, deadline - time.time()))
+    try:
+        conn, _ = s.accept()
+    except OSError:
+        continue
+    held.append(conn)          # hold it open: no response, ever
+    with open(hits, "a") as f:
+        f.write("hit\n")
+BLACKHOLE
+BLACKHOLE_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s "$BH_PORTFILE" ]] && break; sleep 0.2; done
+[[ -s "$BH_PORTFILE" ]] || fail 'blackhole listener never published its port'
+BLACKHOLE_PORT="$(tr -d '[:space:]' < "$BH_PORTFILE")"
+printf 'tok-123\n' > "$HOME/.config/orchestratormaxxing/dashboard-token"
+note6=$(python3 -c "import json;print(json.dumps({
+  'hook_event_name':'Notification','session_id':'budget-1','cwd':'/tmp/miproyecto',
+  'message':'ambos transportes lentos'}))")
+before=$(wc -l < "$CALLS")
+t0=$(python3 -c 'import time;print(int(time.time()*1000))')
+out="$(printf '%s' "$note6" | DASHBOARD_URL="http://127.0.0.1:$BLACKHOLE_PORT" PATH="$BASEPATH" "$TOOL")" \
+  || fail 'two slow transports must still exit 0'
+t1=$(python3 -c 'import time;print(int(time.time()*1000))')
+kill $BLACKHOLE_PID 2>/dev/null || true; wait $BLACKHOLE_PID 2>/dev/null || true
+elapsed=$((t1 - t0))
+[[ -z "$out" ]] || fail 'two slow transports must stay silent'
+# The gate: under the host's hook timeout. 14 s, not 15, so a machine 1 s slower
+# than this one fails the contract instead of failing in production. The margin
+# over the 12 s budget is ~2 s, which critics of this case read as flake-prone —
+# but the coupling is the point: the only way to consume it is for interpreter
+# startup plus a 64 KiB read to cost seconds, and a machine where that is true is
+# a machine where the real hook is also about to be killed. A failure here is a
+# true positive about THAT machine, not noise; C15 covers the signal mechanics
+# with no timing at all, so a timing failure is never the only signal.
+[[ "$elapsed" -lt 14000 ]] || fail "total hook runtime must stay inside the host's 15 s timeout (took ${elapsed} ms)"
+# ...and it must be the deadline doing it, not the transports being skipped:
+# both were really attempted, so the run cannot have been quick.
+[[ "$(wc -l < "$CALLS")" -eq $((before + 1)) ]] || fail 'the slow send must still have been attempted'
+# The durable writer is the whole point: the row is what the Needs-you queue
+# reads, so "bounded by skipping the POST" is the failure, not the fix. Assert
+# the connection was really made, not just that the run took a while.
+[[ "$(wc -l < "$BH_HITS")" -ge 1 ]] || fail 'the dashboard POST must still be ATTEMPTED inside the deadline, not skipped'
+[[ "$elapsed" -ge 8000 ]] || fail "both transports must really be attempted, not skipped (took only ${elapsed} ms)"
+rm -f "$HOME/.config/orchestratormaxxing/dashboard-token"
+
+# --- 14. a DRIBBLING dashboard cannot outlive the deadline (lq-5f90ad15) ---
+# The subtle half of the same flaw, and the one a per-call timeout cannot reach:
+# `urllib`'s `timeout=` bounds each socket OPERATION, not the request. A server
+# that completes the handshake and then sends one header byte every couple of
+# seconds keeps every individual read comfortably under the limit and the POST
+# alive forever — so the process sails past the host's 15 s hook timeout with a
+# 5 s timeout set and gets killed anyway. `_hard_deadline` (SIGALRM) is what
+# makes the bound total rather than per-operation. Proven red by neutering that
+# context manager into a no-op: the run then never returns on its own.
+DRIB_PORTFILE="$TMP/dribble.port"
+python3 - "$DRIB_PORTFILE" <<'DRIBBLE' &
+import socket, sys, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 0))
+s.listen(8)
+with open(sys.argv[1], "w") as f:
+    f.write("%d\n" % s.getsockname()[1])
+deadline = time.time() + 120
+while time.time() < deadline:
+    s.settimeout(max(0.1, deadline - time.time()))
+    try:
+        conn, _ = s.accept()
+    except OSError:
+        continue
+    try:
+        conn.recv(65536)                      # swallow the request
+        # One byte of the status line every 2 s: each read is fast, the
+        # response never completes. This is the shape that escapes timeout=.
+        for ch in b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}":
+            conn.sendall(bytes([ch]))
+            time.sleep(2)
+    except OSError:
+        pass
+DRIBBLE
+DRIBBLE_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s "$DRIB_PORTFILE" ]] && break; sleep 0.2; done
+[[ -s "$DRIB_PORTFILE" ]] || fail 'dribble listener never published its port'
+DRIB_PORT="$(tr -d '[:space:]' < "$DRIB_PORTFILE")"
+# A fast local `hermes` this time: the dashboard is the only slow transport, so
+# any overrun is attributable to it alone.
+cat > "$TMP/bin/hermes" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CALLS"
+cat > /dev/null
+SH
+chmod +x "$TMP/bin/hermes"
+printf 'tok-123\n' > "$HOME/.config/orchestratormaxxing/dashboard-token"
+note7=$(python3 -c "import json;print(json.dumps({
+  'hook_event_name':'Notification','session_id':'budget-2','cwd':'/tmp/miproyecto',
+  'message':'dashboard que gotea'}))")
+t0=$(python3 -c 'import time;print(int(time.time()*1000))')
+out="$(printf '%s' "$note7" | DASHBOARD_URL="http://127.0.0.1:$DRIB_PORT" PATH="$BASEPATH" "$TOOL")" \
+  || fail 'a dribbling dashboard must still exit 0'
+t1=$(python3 -c 'import time;print(int(time.time()*1000))')
+kill $DRIBBLE_PID 2>/dev/null || true; wait $DRIBBLE_PID 2>/dev/null || true
+elapsed=$((t1 - t0))
+[[ -z "$out" ]] || fail 'a dribbling dashboard must stay silent'
+[[ "$elapsed" -lt 14000 ]] || fail "a dribbling dashboard must not outlive the hook timeout (took ${elapsed} ms)"
+# It must be the cap that ended it, not a fast failure: a per-operation timeout
+# of 5 s can only end this run by expiring, so the run has to have waited.
+[[ "$elapsed" -ge 3000 ]] || fail "the dribbling POST must really be attempted (took only ${elapsed} ms)"
+rm -f "$HOME/.config/orchestratormaxxing/dashboard-token"
+
+# --- 15. _hard_deadline must not damage the process's signal state (lq-5f90ad15) ---
+# The SIGALRM cap is the one part of this change that reaches outside its own
+# call, so it gets assertions that do not depend on timing at all. Both were
+# raised by cross-family critics of the cap, the first by two families
+# independently, and both are cheap to get wrong and silent when wrong:
+#   (a) the previous handler is restored even when arming the timer FAILS —
+#       otherwise `_expire` stays installed process-wide and a later SIGALRM
+#       raises TimeoutError at an arbitrary point instead of being ignored;
+#   (b) an existing SIGALRM handler is left completely alone — suppressing a
+#       parent's or a library's timeout to enforce ours is the same class of bug
+#       this whole change exists to fix.
+python3 - "$TOOL" <<'SIGGUARD' || fail '_hard_deadline must not damage process signal state'
+import importlib.util, signal, sys
+from importlib.machinery import SourceFileLoader
+
+# The tool ships without a .py suffix, so it needs an explicit source loader.
+loader = SourceFileLoader("adn", sys.argv[1])
+adn = importlib.util.module_from_spec(importlib.util.spec_from_loader("adn", loader))
+loader.exec_module(adn)
+
+# (b) a pre-existing handler is untouched, and the block still runs.
+sentinel = lambda *a: None
+signal.signal(signal.SIGALRM, sentinel)
+ran = False
+with adn._hard_deadline(5.0):
+    ran = True
+    assert signal.getsignal(signal.SIGALRM) is sentinel, "existing SIGALRM handler was replaced"
+assert ran, "the guarded block must still execute when the cap cannot be installed"
+assert signal.getsignal(signal.SIGALRM) is sentinel, "existing SIGALRM handler not left intact"
+
+# (a) restored after a normal run from the default handler.
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+with adn._hard_deadline(5.0):
+    pass
+assert signal.getsignal(signal.SIGALRM) == signal.SIG_DFL, "handler not restored after a clean exit"
+assert signal.getitimer(signal.ITIMER_REAL)[0] == 0.0, "the timer was left armed"
+
+# (a) restored even when arming the timer raises — the partial-install path.
+real_setitimer = signal.setitimer
+def boom(*a, **k):
+    raise OSError("setitimer unavailable")
+signal.setitimer = boom
+try:
+    with adn._hard_deadline(5.0):
+        pass
+finally:
+    signal.setitimer = real_setitimer
+assert signal.getsignal(signal.SIGALRM) == signal.SIG_DFL, \
+    "handler leaked when arming the timer failed"
+
+# and it does fire when it should: a block that overruns is cut, not allowed to run on.
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+import time
+t0 = time.monotonic()
+try:
+    with adn._hard_deadline(0.3):
+        time.sleep(5)
+    raise AssertionError("the cap did not fire on an overrunning block")
+except TimeoutError:
+    pass
+assert time.monotonic() - t0 < 2.0, "the cap fired far too late"
+assert signal.getsignal(signal.SIGALRM) == signal.SIG_DFL, "handler not restored after the cap fired"
+print("ok")
+SIGGUARD
 
 echo "agent-done-notify contract: PASS"

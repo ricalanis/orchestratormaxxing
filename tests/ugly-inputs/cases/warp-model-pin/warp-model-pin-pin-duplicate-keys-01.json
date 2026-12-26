@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "dirs": [
+  "warp"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/orchestratormaxxing/warp-model.conf": "# pin\nfrom-conf-id\n",
+  "warp/settings.toml": "[agents.execution_profiles.default]\nbase_model = \"a\"\nbase_model = \"b\"\nname = \"Default\"\n",
+  "warp/user_preferences.json": "{\"prefs\": {\"AvailableLLMs\": \"{\\\"agent_mode\\\": {\\\"default_id\\\": \\\"auto-genius\\\", \\\"choices\\\": [{\\\"id\\\": \\\"auto\\\"}, {\\\"id\\\": \\\"auto-genius\\\"}, {\\\"id\\\": \\\"glm-5.2-fireworks\\\"}]}}\"}}"
+ },
+ "id": "warp-model-pin-pin-duplicate-keys-01",
+ "kinds": [
+  "duplicate-keys"
+ ],
+ "note": "profile line 'base_model = \"a\"\\nbase_model = \"b\"'",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/warp-model-pin"
+}

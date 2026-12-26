@@ -1,0 +1,33 @@
+{
+ "argv": [
+  "add",
+  "a brand new intent",
+  "--kind",
+  "manual",
+  "--source",
+  "manual"
+ ],
+ "expect": {
+  "adds_records": 1,
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 10,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/intent-queue.jsonl": "expand:[\"{\\\"id\\\": \\\"iq-73d9c74b\\\", \\\"ts\\\": \\\"2026-12-24T12:00:00Z\\\", \\\"kind\\\": \\\"unscored-leads\\\", \\\"source\\\": \\\"hermes-watch\\\", \\\"load_bearing\\\": false, \\\"urgency\\\": 2, \\\"intent\\\": \\\"score the 3 unscored leads\\\", \\\"status\\\": \\\"open\\\", \\\"round\\\": null, \\\"intent\\\": \\\"\", [\"A\", 1100000], \"\\\"}\\n{\\\"id\\\": \\\"iq-11223344\\\", \\\"ts\\\": \\\"2026-12-24T12:00:00Z\\\", \\\"kind\\\": \\\"stale-deal\\\", \\\"source\\\": \\\"hermes-watch\\\", \\\"load_bearing\\\": true, \\\"urgency\\\": 3, \\\"intent\\\": \\\"follow up on the stale deal\\\", \\\"status\\\": \\\"claimed\\\", \\\"round\\\": null}\\n\"]"
+ },
+ "id": "intent-queue-add-long-line-01",
+ "kinds": [
+  "long-line"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/intent-queue"
+}

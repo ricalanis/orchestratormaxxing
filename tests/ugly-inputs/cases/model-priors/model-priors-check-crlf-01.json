@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "check",
+  "--root",
+  "{SANDBOX}",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  ".claude/agents/a.md": "---\nmodel: glm-5.2\n---\nUses kimi-k2.6, gpt-5.5 and Opus 4.8 for review.\n",
+  "home/.codex/models_cache.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"models\": [{\"slug\": \"gpt-6.2-sol\", \"visibility\": \"list\", \"priority\": 1}, {\"slug\": \"gpt-6-luna\", \"visibility\": \"list\", \"priority\": 3}, {\"slug\": \"hidden\", \"visibility\": \"hide\"}]}",
+  "knowledge/model-catalog.json": "{\r\n \"fetched_at\": \"2026-12-23T00:00:00Z\",\r\n \"source\": \"synthetic\",\r\n \"live_ids\": [\r\n  \"glm-5.4\",\r\n  \"glm-5.3\",\r\n  \"kimi-k3\",\r\n  \"deepseek-v4.1-flash\"\r\n ],\r\n \"models\": {\r\n  \"glm-5.4\": {\r\n   \"description\": \"razonamiento\",\r\n   \"context\": 200000\r\n  }\r\n },\r\n \"unknown\": []\r\n}",
+  "knowledge/model-priors.json": "{\"anthropic\": {\"latest\": {\"opus\": \"5.6\", \"sonnet\": \"5.6\"}, \"verified_at\": \"2026-12-24\"}}"
+ },
+ "id": "model-priors-check-crlf-01",
+ "kinds": [
+  "crlf"
+ ],
+ "note": "the ugliness is in knowledge/model-catalog.json",
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/model-priors"
+}

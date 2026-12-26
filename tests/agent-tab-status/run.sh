@@ -89,7 +89,7 @@ for token in (
 ):
     assert token in install, f"install wiring missing: {token}"
 
-for launcher in ("shell/claude-c.sh", "shell/codex-g.sh"):
+for launcher in ("shell/claude-c.sh", "shell/codex-g.sh", "shell/opencode-o.sh"):
     text = (root / launcher).read_text()
     assert "WARP_DISABLE_AUTO_TITLE=true" in text, f"Warp title ownership missing: {launcher}"
     assert "agent-tab-status idle" in text, f"initial tab state missing: {launcher}"

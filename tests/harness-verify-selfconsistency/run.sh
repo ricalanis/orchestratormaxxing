@@ -48,6 +48,10 @@ probe() {  # $1=json array of hook command strings -> prints the flagged command
   # nothing to check"). Without it every probe comes back empty and E1/E2 pass
   # while measuring nothing — a false green that E3 is here to expose.
   mkdir -p "$home/.config/orchestratormaxxing"
+  if [ -n "${2:-}" ]; then
+    mkdir -p "$home/.local/bin"
+    cp "$2" "$home/.local/bin/task-autoupdate"
+  fi
   python3 - "$home" "$cmds" <<'PY'
 import json, os, sys
 home, cmds = sys.argv[1], json.loads(sys.argv[2])
@@ -78,6 +82,17 @@ if [ -z "$out" ]; then
   ok E1 "a hook invoking a repo-shipped bin/ tool is recognized"
 else
   bad E1 "harness-verify warns about its own deployed hook: $(printf '%s' "$out" | head -c 100)"
+fi
+
+task_hook='["\"$HOME/.local/bin/task-autoupdate\" hook --host claude"]'
+if [ -f "$ROOT/orchestrator/scripts/task-autoupdate" ]; then
+  if [ -z "$(probe "$task_hook" "$ROOT/orchestrator/scripts/task-autoupdate")" ] &&
+     [ -n "$(probe "$task_hook" "$ROOT/bin/oll")" ] &&
+     [ -n "$(probe "$task_hook")" ]; then
+    ok E1b "task hook recognized only for a matching installed script"
+  else
+    bad E1b "task hook provenance check failed"
+  fi
 fi
 
 # ── E2: a hook whose path is INSIDE this repo is ours ────────────────────────

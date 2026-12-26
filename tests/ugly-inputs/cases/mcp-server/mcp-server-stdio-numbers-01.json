@@ -1,0 +1,26 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 10,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-numbers-01",
+ "kinds": [
+  "numbers"
+ ],
+ "note": "a 5,000-digit integer as the request id",
+ "origin": "synthetic",
+ "stdin": "expand:[\"{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 1, \\\"method\\\": \\\"initialize\\\", \\\"params\\\": {}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": \", [\"9\", 5000], \", \\\"method\\\": \\\"tools/list\\\"}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 99, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"list_tasks\\\", \\\"arguments\\\": {\\\"limit\\\": 1}}}\\n\"]",
+ "surface": "orchestrator/mcp_server.py"
+}

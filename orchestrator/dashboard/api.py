@@ -6,15 +6,22 @@ import os
 import sys
 import subprocess
 import json
+import math
 import time
 import uuid
 import asyncio
 import secrets
+import hashlib
+import hmac
+from urllib.parse import parse_qs
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request, Response, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -26,6 +33,7 @@ import traceback
 
 from . import db
 from . import agent_status
+from . import sprint_editor, task_integration, current_focus
 from . import sessions
 from . import sprints
 from . import usage
@@ -217,6 +225,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Hermes Orchestrator Dashboard", lifespan=lifespan)
+app.include_router(sprint_editor.router)
+app.include_router(task_integration.router)
+app.include_router(current_focus.router)
 
 
 @app.exception_handler(Exception)
@@ -234,6 +245,29 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
         content={"error": "internal_error", "detail": str(exc),
                  "path": request.url.path},
     )
+
+
+def _json_safe(value):
+    """NaN and Infinity are not JSON. Echo them as text inside a validation error."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_handler(request: Request, exc: RequestValidationError):
+    """A rejected body is answered 422 even when it holds NaN or Infinity.
+    FastAPI's handler echoes the rejected input; with a non-finite number in it
+    that response could not be serialised and the client got a 500 instead."""
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except ValueError:
+        return JSONResponse(status_code=422,
+                            content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
 
 
 class CachedStaticFiles(StaticFiles):
@@ -273,7 +307,7 @@ def _sprint_date_filter(unix_ts):
 
 templates.env.filters["sprint_date"] = _sprint_date_filter
 
-# --- Dashboard auth token (defined early — needed by template global + middleware) ---
+# --- Dashboard auth token (server-side only) ---
 # Token source (first match wins):
 #   1. env HERMES_DASHBOARD_TOKEN
 #   2. file ~/.config/orchestratormaxxing/dashboard-token
@@ -294,9 +328,69 @@ def _configured_dashboard_token() -> str | None:
 
 _DASH_TOKEN = _configured_dashboard_token()
 
-# Inject the dashboard token into all templates so browser JS can send it
-# on mutating fetch calls. Empty string in dev mode (no token configured).
-templates.env.globals["DASHBOARD_TOKEN"] = _DASH_TOKEN or ""
+_SESSION_COOKIE = "hermes_session"
+_SESSION_MAX_AGE = 30 * 24 * 60 * 60
+_LOGIN_CODE_TTL = 600
+_used_login_nonces: dict[str, int] = {}
+_login_nonce_lock = threading.Lock()
+
+
+def _dashboard_session_value() -> str:
+    return hmac.new(_DASH_TOKEN.encode(), b"hermes-session-v1", hashlib.sha256).hexdigest()
+
+
+def _valid_dashboard_session(value: str) -> bool:
+    return bool(_DASH_TOKEN and value and hmac.compare_digest(
+        value.encode(), _dashboard_session_value().encode()))
+
+
+def _consume_login_code(code: str) -> bool:
+    """Authenticate before recording a nonce; serialize consumption across requests."""
+    if not _DASH_TOKEN or len(code) > 256:
+        return False
+    parts = code.split(".")
+    if len(parts) != 3:
+        return False
+    expires, nonce, supplied = parts
+    if not (re.fullmatch(r"[0-9]{1,12}", expires)
+            and re.fullmatch(r"[0-9a-f]{32}", nonce)
+            and re.fullmatch(r"[0-9a-f]{64}", supplied)):
+        return False
+    now = int(time.time())
+    expiry = int(expires)
+    if not now < expiry <= now + _LOGIN_CODE_TTL:
+        return False
+    key = hmac.new(_DASH_TOKEN.encode(), b"hermes-login-v1", hashlib.sha256).digest()
+    expected = hmac.new(key, f"{expires}.{nonce}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(supplied, expected):
+        return False
+    with _login_nonce_lock:
+        for old_nonce, old_expiry in list(_used_login_nonces.items()):
+            if old_expiry <= now:
+                del _used_login_nonces[old_nonce]
+        if nonce in _used_login_nonces:
+            return False
+        _used_login_nonces[nonce] = expiry
+    return True
+
+
+def _set_dashboard_session(response) -> None:
+    response.set_cookie(_SESSION_COOKIE, _dashboard_session_value(),
+                        max_age=_SESSION_MAX_AGE, httponly=True, secure=True,
+                        samesite="strict", path="/")
+
+
+def _renew_dashboard_session(request: Request, response) -> None:
+    if _valid_dashboard_session(request.cookies.get(_SESSION_COOKIE, "")):
+        _set_dashboard_session(response)
+
+
+def _dashboard_login_response() -> RedirectResponse:
+    response = RedirectResponse("/", status_code=303, headers={
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    _set_dashboard_session(response)
+    return response
+
 # Tenant UI config (payday-cycle account regex, per-tenant project styling):
 # VALUES live in the service environment, never in the template.
 def _tenant_ui_json() -> str:
@@ -371,12 +465,9 @@ app.add_middleware(BodySizeLimitMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
-# --- Bearer auth on mutating endpoints ----------------------------------------
-# Every POST/PATCH/DELETE/PUT to /api/* requires `Authorization: Bearer <token>`.
-# GETs and page loads are exempt — the dashboard is read-only for browsers
-# without a token, and the operator's browser gets the token injected via a
-# Jinja2 global (DASHBOARD_TOKEN) so its JS fetch calls carry it automatically.
-# Token + helpers defined earlier (before templates) so the global can use it.
+# --- Token-derived auth on protected endpoints ------------------------------
+# API clients use Bearer tokens; browser writes use sessions plus CSRF.
+# Ordinary reads stay open; sensitive read families are gated below.
 _MUTATING_METHODS = frozenset(("POST", "PATCH", "DELETE", "PUT"))
 _SENSITIVE_GET_PATHS = frozenset(("/api/personal/okrs",))
 # Familias de rutas cuyos GET llevan habla textual de clientes. Se comparan por
@@ -398,8 +489,8 @@ def _is_sensitive_get(path: str) -> bool:
 
 class MutatingAuthMiddleware:
     """ASGI middleware: 401 + WWW-Authenticate on mutating /api/* calls without
-    a valid Bearer token. GETs, page routes, /healthz, /metrics, and /static
-    pass through unconditionally. Runs as an INNER layer (registered before the
+    a valid Bearer token or session plus CSRF. Sensitive GET families are
+    also gated; ordinary reads, page routes, /healthz and /static pass through. Runs as an INNER layer (registered before the
     http logger) so 401s are logged and counted in metrics like any other
     response."""
 
@@ -415,6 +506,19 @@ class MutatingAuthMiddleware:
         protected = ((method in _MUTATING_METHODS and path.startswith("/api/"))
                      or (method == "GET" and _is_sensitive_get(path)))
         if not protected:
+            return await self.app(scope, receive, send)
+        from .outline import bridge as proposal_bridge, proposals
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                   for k, v in scope.get("headers", [])}
+        supplied = headers.get("authorization", "")
+        bearer = supplied[7:].strip() if supplied.startswith("Bearer ") else ""
+        member = proposals.member_for_token(proposal_bridge.agent_token_path(), bearer)
+        if member:
+            if not proposals.agent_write_allowed(method, path, member):
+                return await JSONResponse(
+                    {"detail": "Agent credentials allow only comments and proposals."}, status_code=403
+                )(scope, receive, send)
+            scope.setdefault("state", {})["agent_member"] = member
             return await self.app(scope, receive, send)
         # Test-mode bypass: the pytest suite (conftest sets TESTING=1) exercises
         # mutating endpoints via Starlette's TestClient without minting a Bearer
@@ -434,9 +538,14 @@ class MutatingAuthMiddleware:
             supplied[7:].strip(), _DASH_TOKEN
         ):
             return await self.app(scope, receive, send)
+        request = Request(scope)
+        if (_valid_dashboard_session(request.cookies.get(_SESSION_COOKIE, ""))
+                and (method not in _MUTATING_METHODS
+                     or headers.get("x-hermes-csrf") == "1")):
+            return await self.app(scope, receive, send)
         # Reject — 401 + WWW-Authenticate (RFC 6750 §3).
         payload = json.dumps(
-            {"detail": "unauthorized — Bearer token required for mutating requests"}
+            {"detail": "unauthorized — sign in or supply a Bearer token"}
         ).encode()
         await send({
             "type": "http.response.start",
@@ -933,13 +1042,17 @@ def api_task_history(task_id: str):
 @app.get("/api/tasks/{task_id}/comments")
 def api_list_comments(task_id: str):
     """Comments for one task (oldest → newest) — the drawer's Comments section."""
-    return {"task_id": task_id, "comments": db.get_task_comments(task_id)}
+    operator = CommentCreate.model_fields["author"].default
+    comments = [{**comment, "author_kind": "operator" if comment["author"] == operator else "agent"}
+                for comment in db.get_task_comments(task_id)]
+    return {"task_id": task_id, "comments": comments}
 
 
 @app.post("/api/tasks/{task_id}/comments")
-async def api_add_comment(task_id: str, comment: CommentCreate):
+async def api_add_comment(task_id: str, comment: CommentCreate, request: Request):
     """Append a comment ({text|body, author}). 404 if the task is unknown, 400 if empty."""
-    res = await asyncio.to_thread(task_comments.add_comment, task_id, comment.text or comment.body, comment.author)
+    author = getattr(request.state, "agent_member", None) or comment.author
+    res = await asyncio.to_thread(task_comments.add_comment, task_id, comment.text or comment.body, author)
     return _or_http(res)
 
 
@@ -1241,8 +1354,8 @@ def api_reject_task(task_id: str, body: dict = None):
 
 @app.get("/api/day-plan")
 def api_day_plan(date: Optional[str] = None, candidates: bool = False):
-    """The Today canvas: do / review / needs-you / later / overdue zones
-    (+ the standup's candidate plan with ?candidates=true)."""
+    """Today canvas with a Monday–Sunday task plan and daily signals.
+    Include unselected candidates with ?candidates=true."""
     res = canvas.get_day_plan(date, include_candidates=candidates)
     if res.get("status") == "error":
         raise HTTPException(400, res["error"])
@@ -1287,7 +1400,7 @@ def api_wrap_day(body: dict = None):
 
 @app.post("/api/day-plan")
 def api_plan_day(body: dict):
-    """Commit a day's plan (the morning confirm): {task_ids: [...], date?}."""
+    """Commit the date's weekly plan (the morning confirm): {task_ids: [...], date?}."""
     res = canvas.plan_day(body.get("task_ids") or [], date=body.get("date"),
                           replace=body.get("replace", True))
     if res.get("status") == "error":
@@ -1423,8 +1536,14 @@ def api_result(task_id: str, body: dict):
 
 @app.post("/api/tasks/{task_id}/blocked")
 def api_blocked(task_id: str, body: dict):
-    """Agent reports blocked → always escalates to the operator's Inbox."""
-    res = loop.report_blocked(task_id, body.get("reason", ""), agent=body.get("agent"))
+    """Agent reports blocked → always escalates to the operator's Inbox.
+
+    The dashboard's own board move and Today "block" post here with no agent:
+    that is the operator, who may block any card. A caller that names an agent
+    is held to the claim (loop.report_blocked)."""
+    agent = body.get("agent")
+    res = loop.report_blocked(task_id, body.get("reason", ""), agent=agent,
+                              operator=not agent)
     if res.get("status") == "error":
         raise HTTPException(404, res["error"])
     return res
@@ -2404,16 +2523,55 @@ def api_session_kill(host: str, session_name: str):
 
 # --- Pages ---
 
+@app.get("/login", response_class=HTMLResponse)
+async def dashboard_login(request: Request):
+    code = request.query_params.get("code")
+    if code is not None:
+        if _consume_login_code(code):
+            return _dashboard_login_response()
+        return templates.TemplateResponse(request=request, name="login.html",
+            context={"error": "This sign-in link is invalid or expired."}, status_code=401,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    return templates.TemplateResponse(request=request, name="login.html",
+        context={"error": None},
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.post("/login", response_class=HTMLResponse)
+async def dashboard_login_submit(request: Request):
+    body = await request.body()
+    supplied = ""
+    if (len(body) <= 4096 and request.headers.get("content-type", "").split(";", 1)[0]
+            == "application/x-www-form-urlencoded"):
+        try:
+            supplied = parse_qs(body.decode("utf-8"), max_num_fields=8).get("token", [""])[0]
+        except (ValueError, UnicodeError):
+            pass
+    if _DASH_TOKEN and hmac.compare_digest(supplied.encode(), _DASH_TOKEN.encode()):
+        return _dashboard_login_response()
+    return templates.TemplateResponse(request=request, name="login.html",
+        context={"error": "The token was not accepted. Try again."}, status_code=401,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/sprint-editor", response_class=HTMLResponse)
+async def sprint_editor_page(request: Request):
+    return templates.TemplateResponse(
+        request=request, name="sprint-editor.html", context={},
+        headers={"Cache-Control": "no-store, max-age=0"})
+
+
 @app.get("/", response_class=HTMLResponse)
-async def index(request: Request, tab: str = "today"):
+async def index(request: Request, tab: Optional[str] = None):
     """Main dashboard. The page is FULLY JS-rendered (every tab fetches its
     own API); the old server-side context (tasks/sessions/stats/usage) had
     ZERO Jinja references and cost 3.5s of SSH probes + full-table scans per
     page load — verified dead and removed. First paint is now instant."""
     return templates.TemplateResponse(
         request=request,
-        name="index.html",
-        context={"active_tab": tab},
+        name=("sprint-editor.html" if tab is None and not any(
+            key in request.query_params for key in ("entity", "task")) else "index.html"),
+        context={"active_tab": tab or "today"},
         # The page is a live dashboard whose inline JS changes between deploys;
         # never let a browser serve a stale cached copy.
         headers={"Cache-Control": "no-store, max-age=0"},
@@ -2467,17 +2625,15 @@ async def api_envelope_coverage():
 # --- Usage API ---
 
 @app.get("/api/usage")
-async def api_usage(limit: int = 100):
+def api_usage(limit: int = 100):
     """Return per-provider usage (Claude Max + Ollama Cloud) + the unified
     cross-provider roll-up. Backward-compatible: data.claude and data.ollama
     are still at the top level; data.unified has the combined totals."""
-    summary = usage.get_usage_summary(limit=limit)
-    summary["unified"] = _providers.get_unified_summary()
-    return summary
+    return usage.get_usage_summary(limit=limit, include_unified=True)
 
 
 @app.get("/api/usage/providers")
-async def api_usage_providers():
+def api_usage_providers():
     """Unified cross-provider usage summary — the transversal view.
 
     Returns combined token totals, estimated cost, and a per-provider
@@ -2497,48 +2653,23 @@ async def api_log_ollama_completion(body: dict):
 
 
 @app.post("/api/usage/refresh-ollama")
-async def api_refresh_ollama():
-    """Re-scrape ollama.com/settings on demand and return the fresh usage.
-    Runs scrape_ollama_usage.py as a subprocess (it drives the gstack browse
-    daemon), then invalidates the usage cache so the returned numbers reflect
-    the new scrape. Manual counterpart to the 30-min cron
-    (~/.hermes/scripts/ollama-usage-refresh.sh). Scraper exit codes:
-    0 = ok · 2 = not logged in · 3 = logged in but couldn't parse."""
-    script = Path(__file__).parent / "scrape_ollama_usage.py"
-    py = os.environ.get("HERMES_PYTHON") or sys.executable
-    try:
-        proc = await asyncio.get_event_loop().run_in_executor(
-            None,
-            lambda: subprocess.run(
-                [py, str(script)], capture_output=True, text=True, timeout=90,
-            ),
-        )
-    except subprocess.TimeoutExpired:
-        return JSONResponse(
-            {"ok": False, "error": "Scraper timed out (browse daemon slow or unreachable)."},
-            status_code=504,
-        )
-    except Exception as e:
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
-
+def api_refresh_ollama():
+    """Refresh local activity and read Ollama Cloud using its account cache."""
     usage.invalidate_ollama_cache()
-    fresh = usage.get_usage_summary()
-    ok = proc.returncode == 0
-    result = {"ok": ok, "returncode": proc.returncode, "usage": fresh}
+    fresh = usage.get_usage_summary(include_unified=True)
+    ollama = fresh["ollama"]
+    ok = (ollama.get("capacity") or {}).get("source") == "ollama_api"
+    result = {"ok": ok, "usage": fresh}
     if not ok:
-        result["error"] = (proc.stderr or proc.stdout or "").strip()[:500]
-        result["hint"] = {
-            2: "Not logged in — run `browse connect` and log into ollama.com, then retry.",
-            3: "Logged in but couldn't parse the page — check raw_text in the usage store.",
-        }.get(proc.returncode)
+        result["error"] = (ollama.get("health") or {}).get("reason") or "Ollama balance unavailable"
     return result
 
 
 @app.post("/api/usage/refresh-claude")
 async def api_refresh_claude():
     """Force a cache-bust + re-fetch of the live Claude Max limits (Claude Code's
-    usage API, OAuth token from ~/.claude/.credentials.json). Unlike Ollama there's
-    no scraper — the token is refreshed by *running Claude Code*; this drops the
+    usage API, OAuth token from ~/.claude/.credentials.json). Claude Code refreshes
+    the token when run. This drops the
     90s live-limits cache and re-hits the API so the card reflects the current
     token state immediately. Reports live_available=false (with a token-expired
     hint) when the API is still unreachable."""
@@ -3188,11 +3319,6 @@ def api_get_roadmap():
         else:
             init["derived"] = False
     return {"quarters": strategy.projects_by_quarter(), "initiatives": inits}
-
-def _current_quarter() -> str:
-    t = time.localtime()
-    return f"{t.tm_year}-Q{(t.tm_mon - 1) // 3 + 1}"
-
 
 @app.post("/api/roadmap")
 def api_create_initiative(body: dict = None):
@@ -4796,10 +4922,6 @@ def reflection_generate_evening(body: dict = None):
 # Six routes over the consulting_time domain module. Domain errors carry
 # their HTTP status code; everything else is a 200 with the row/ledger.
 
-def _ct_err(exc: _consulting_time_mod.ConsultingTimeError):
-    raise HTTPException(exc.status_code, str(exc))
-
-
 @app.get("/api/consulting-time")
 def consulting_time_list(project_id: str, today: Optional[str] = None,
                           limit: int = 50):
@@ -4865,6 +4987,41 @@ def consulting_time_delete(entry_id: str):
         return _consulting_time_mod.delete_entry(entry_id)
     except _consulting_time_mod.ConsultingTimeError as exc:
         raise HTTPException(exc.status_code, str(exc))
+
+
+class LoginQueryRedactionMiddleware:
+    """Keep one-time codes out of the server's access-log scope."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path") == "/login":
+            query = scope.get("query_string", b"")
+            scope["query_string"] = b""
+            scope = {**scope, "query_string": query}
+        return await self.app(scope, receive, send)
+
+
+app.add_middleware(LoginQueryRedactionMiddleware)
+
+
+# Installed before the entry point: `python -m dashboard.api` blocks in
+# uvicorn.run below, so nothing after that guard runs in the service.
+from dashboard.outline import install as install_outline
+from .outline import bridge as proposal_bridge, proposals as task_proposals
+
+
+def _outline_can_write(request):
+    header = request.headers.get("authorization", "")
+    bearer = header[7:].strip() if header.startswith("Bearer ") else ""
+    if task_proposals.member_for_token(proposal_bridge.agent_token_path(), bearer):
+        return False
+    return (not _DASH_TOKEN or _valid_dashboard_session(request.cookies.get(_SESSION_COOKIE, ""))
+            or bool(bearer and secrets.compare_digest(bearer, _DASH_TOKEN)))
+
+
+install_outline(app, can_write=_outline_can_write, renew_session=_renew_dashboard_session)
 
 
 # --- Entry point ---

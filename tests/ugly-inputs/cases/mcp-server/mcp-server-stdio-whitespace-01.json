@@ -1,0 +1,22 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 10,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-whitespace-01",
+ "kinds": [
+  "whitespace"
+ ],
+ "origin": "synthetic",
+ "stdin": "\n \n\t\n",
+ "surface": "orchestrator/mcp_server.py"
+}

@@ -8,7 +8,7 @@ intentionally absent after the the Google AI subscription subscription was suspe
 
 | Provider | Reached via | Default model | Auth source | Best at |
 |---|---|---|---|---|
-| `ollama` | `bin/oll` | `deepseek-v4-flash:0731` | OpenCode auth store | Dialogue, execution, volume, and first-pass drafts; `oll --reasoning` selects GLM 5.2 |
+| `ollama` | `bin/oll` | `deepseek-v4.1-flash:1214` | OpenCode auth store | Reasoning, bounded code, long context and long-horizon execution |
 | `openai` | `codex exec` | `gpt-5.5` | ChatGPT Plus OAuth, no API key | Strong reasoning, code review, careful analysis |
 | `anthropic` | `claude -p` | `sonnet` (`MODEL=opus` upgrades) | Claude subscription CLI login | Opus/Sonnet second opinions for non-Claude hosts (OpenCode `/opus` `/sonnet`); never an in-OpenCode Anthropic provider (ToS) |
 | `xai` | `vibe-tools ask` / `xsearch` | `grok-4-latest` | orchestratormaxxing environment file | Web and X retrieval when credits are available |
@@ -35,21 +35,19 @@ anti-bot engine.
 
 ## Routing convention
 
-- `oll` defaults to `deepseek-v4-flash:0731` for dialogue, execution and volume.
-  Pass `oll --reasoning` for the explicit GLM 5.2 complex-reasoning route.
-- Normal Ollama fanout uses `deepseek-v4-flash:0731`, `glm-5.3`, `kimi-k3`,
-  `kimi-k2.7-code`, and `qwen3.5:397b`. K2.7 remains the bounded code-focused
-  worker. K3 is included-first but higher-consumption, so select it for the
-  OpenCode planner or a long-horizon/1M-context sequential chain—not as the
-  volume default. `minimax-m3` and `mistral-large-3:675b` remain explicit
-  multimodal/long-context and diversity specialties.
+- Bare `oll`, `volume` and `general` use `opencode-go/muse-ember-1.1`.
+  [OpenCode Go retains Ember prompts and completions for 30 days](https://opencode.ai/docs/console/go/#privacy).
+  Sign in through OpenCode for Go calls. The worker stops if Go is unavailable.
+- `oll --reasoning`, `reasoning`, `bounded-code`, `long-context` and `long-horizon` use `deepseek-v4.1-flash:1214`.
+  Explicit `provider-ask ollama` calls and the Ollama-only editor integrations stay on Ollama.
+- Plan in Codex (`astraplan`, GPT-6.3 Astra Max) or Claude (`/fableplan`).
 - Stateful workspace code never runs through `oll`: use `o delegate --profile
   volume|reasoning|bounded-code|long-horizon|general|long-context` (or
   `o-ubuntu delegate` for the Ubuntu checkout). `bin/oll` resolves each profile
   to the canonical OpenCode agent/model; close every session with `o close`.
 - Code review, hard reasoning, and correctness: `openai` when a second Codex-family
   process is acceptable; otherwise use an Ollama model from a different family.
-- Quick queries, bulk, parallel, and low-stakes work: `ollama`.
+- Use `oll` for response-only volume work. Pipe large inputs through stdin.
 - Web, X, and real-time retrieval: `xai`, only when credits are available.
 - Diverse second opinions: `multi-council`; agreement is corroboration, never a
   replacement for deterministic verification.
@@ -60,9 +58,9 @@ anti-bot engine.
 ```text
 provider-ask <provider> "prompt"      # one provider, plain text out
 provider-ask --list                   # probe configured routes
-oll "prompt"                          # V4 Pro volume/default
-oll "prompt" --reasoning              # GLM 5.2 complex reasoning
-oll "prompt" --model kimi-k3          # long-horizon / multi-phase chain
+oll "prompt"                          # Muse Ember 1.1 on OpenCode Go
+oll "prompt" --reasoning              # DeepSeek Flash 1214 on Ollama Cloud
+oll --route-profile long-horizon      # inspect the multi-phase execution route
 multi-council "question"              # one model per selected provider
 cross-review [file|--staged] --merge  # review and optionally deduplicate
 ```

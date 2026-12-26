@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""context-tax - static inventory of what this repo injects into a prompt (doctrine, adapters, skills, tool list) with a budget gate; no model calls. For measured runtime usage and loop cost use token-ledger.
+
+Tokens are an estimate (chars/4), rounded up per layer, never tokenizer output.
+This measures what reaches a prompt, NOT actual per-turn injection order, cached
+tokens, or tool-call reliability. A symlink alias is counted once; slash commands
+and subagents contribute their indexed name/description, not their body.
+
+`surfaces` (JSON only, in UTF-8 bytes) counts three things the layers do not:
+  mcp_orchestrator  every `description` string in orchestrator/mcp_server.py's TOOLS,
+                    read from the syntax tree; the server is never imported or run
+  descriptions      the indexed description of every skill, command and agent the repo
+                    ships to any host, with the largest single one
+  session_start     the queue listing a session-start hook prints: `loop-queue list
+                    --brief` when the tool has that view, plain `list` when it does not
+A surface is `ok`, `absent` (the repo has no such file: zero, and fine) or `unknown`
+(present but unreadable: never zero, and `--check` fails on it).
+
+Usage: context-tax [--repo PATH] [--json] [--write] [--check]
+Exit: 0 ok; 1 unreadable input, invalid budget, or exceeded budget.
+"""
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+ESTIMATE = "estimate (chars/4)"
+
+
+def repo_root(explicit=None):
+    if explicit:
+        root = Path(explicit).resolve()
+        if not root.is_dir():
+            raise ValueError(f"repository directory does not exist: {root}")
+        return root
+    result = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                            capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise ValueError("cwd is outside a git repository; use --repo PATH")
+    return Path(result.stdout.strip())
+
+
+def tool_inventory(root):
+    """Read names and first module-docstring lines without executing any tool."""
+    rows = []
+    for path in sorted((root / "bin").glob("*")):
+        if not path.is_file():
+            continue
+        source = path.read_text(encoding="utf-8")
+        doc = ""
+        try:
+            doc = ast.get_docstring(ast.parse(source)) or ""
+        except SyntaxError:
+            pass  # Shell tools have no Python module docstring: name only.
+        first = doc.strip().splitlines()[0] if doc.strip() else ""
+        rows.append({"name": path.name, "description": first})
+    return rows
+
+
+def skill_parts(text):
+    """Count raw name/description fields, including indented YAML continuations."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return "", text
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if end is None:
+        raise ValueError("unterminated skill frontmatter")
+    indexed, include = [], False
+    for line in lines[1:end]:
+        if re.match(r"^[^\s#][^:]*:", line):
+            include = bool(re.match(r"^(name|description):", line))
+        if include:
+            indexed.append(line)
+    return "".join(indexed), "".join(lines[end + 1:])
+
+
+def index_parts(text):
+    """Frontmatter name/description when present, else the first non-empty line.
+
+    Slash commands and subagents are INDEXED: their name and description reach the
+    prompt, the body only when invoked. Counting bodies here would repeat T3's
+    "don't count characters, measure what the model sees".
+    """
+    index, _body = skill_parts(text)
+    if index.strip():
+        return index
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip() + "\n"
+    return ""
+
+
+def unique_files(paths):
+    """(text, logical_path, real_path) once per real file — a symlink alias is not a second copy."""
+    seen, rows = set(), []
+    for path in sorted(paths):
+        if not path.is_file():
+            continue
+        real = path.resolve()
+        if real in seen:
+            continue
+        seen.add(real)
+        rows.append((real.read_text(encoding="utf-8"), str(path), str(real)))
+    return rows
+
+
+def description_text(text):
+    """The `description` value of a markdown frontmatter block or a TOML agent file."""
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "---":
+        value, inside = None, False
+        for line in lines[1:]:
+            if line.strip() == "---":
+                break
+            if re.match(r"^[^\s#][^:]*:", line):
+                inside = line.startswith("description:")
+                if inside:
+                    value = [line[len("description:"):].strip()]
+            elif inside and line.strip():
+                value.append(line.strip())
+        if value is None:
+            return ""
+        if value and value[0] in (">", "|", ">-", "|-", ">+", "|+"):
+            value = value[1:]
+        joined = " ".join(part for part in value if part)
+        if len(joined) >= 2 and joined[0] == joined[-1] and joined[0] in "'\"":
+            joined = joined[1:-1]
+        return joined
+    match = re.search(r'^description\s*=\s*"""(.*?)"""', text, re.S | re.M) or \
+        re.search(r'^description\s*=\s*"((?:[^"\\]|\\.)*)"\s*$', text, re.M)
+    return " ".join(match.group(1).split()) if match else ""
+
+
+DESCRIPTION_GLOBS = (
+    "skills/*/SKILL.md", "plugins/orchestratormaxxing/skills/*/SKILL.md",
+    ".claude/commands/*.md", ".claude/agents/*.md",
+    "opencode/agents/*.md", "opencode/commands/*.md", ".codex/agents/*.toml",
+)
+
+
+def descriptions_surface(root):
+    """Every indexed description the repo ships, once per real file."""
+    rows = []
+    for pattern in DESCRIPTION_GLOBS:
+        for text, logical, _real in unique_files(root.glob(pattern)):
+            size = len(description_text(text).encode("utf-8"))
+            rows.append((size, str(Path(logical).relative_to(root))))
+    if not rows:
+        return {"state": "absent", "files": 0, "bytes": 0, "max_bytes": 0, "max_path": ""}
+    largest = max(rows, key=lambda row: (row[0], row[1]))
+    return {"state": "ok", "files": len(rows), "bytes": sum(row[0] for row in rows),
+            "max_bytes": largest[0], "max_path": largest[1]}
+
+
+def _const(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _dict_get(node, key):
+    for k, v in zip(node.keys, node.values):
+        if _const(k) == key:
+            return v
+    return None
+
+
+def _nested_description_bytes(node):
+    """Bytes of every literal `description` under a schema node; (bytes, dynamic parts)."""
+    total, dynamic = 0, 0
+    for child in ast.walk(node):
+        if isinstance(child, ast.Dict):
+            for k, v in zip(child.keys, child.values):
+                if k is None:
+                    dynamic += 1          # `**spread`: built at import, not readable here
+                elif _const(k) == "description" and _const(v) is not None:
+                    total += len(_const(v).encode("utf-8"))
+    if not isinstance(node, ast.Dict):
+        dynamic += 1                      # a name or call instead of a literal schema
+    return total, dynamic
+
+
+def mcp_surface(root):
+    """Description bytes of orchestrator/mcp_server.py's TOOLS, from the syntax tree.
+
+    A tool is any dict literal with constant `name`, `description` and an `inputSchema`
+    key, wherever it sits (the TOOLS list and its later `.extend`). A later
+    `_tool["description"] = "..."` under `if _tool["name"] == "<name>"` replaces that tool's
+    description, as it does at import. Schemas built at import are counted as `dynamic`.
+    """
+    path = root / "orchestrator" / "mcp_server.py"
+    if not path.is_file():
+        return {"state": "absent", "tools": 0, "description_bytes": 0,
+                "tool_description_bytes": 0, "param_description_bytes": 0,
+                "max_tool_description_bytes": 0, "max_tool": "", "dynamic_schemas": 0,
+                "names_sha256": ""}
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, UnicodeDecodeError, OSError):
+        return {"state": "unknown", "reason": "orchestrator/mcp_server.py did not parse"}
+    tools, params, dynamic = {}, 0, 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        name, text = _const(_dict_get(node, "name")), _const(_dict_get(node, "description"))
+        schema = _dict_get(node, "inputSchema")
+        if name is None or text is None or schema is None:
+            continue
+        tools[name] = len(text.encode("utf-8"))
+        size, dyn = _nested_description_bytes(schema)
+        params += size
+        dynamic += bool(dyn)
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                and len(node.test.comparators) == 1):
+            continue
+        target = _const(node.test.comparators[0])
+        if target not in tools:
+            continue
+        for stmt in node.body:
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Subscript)
+                    and _const(stmt.targets[0].slice) == "description"
+                    and _const(stmt.value) is not None):
+                tools[target] = len(_const(stmt.value).encode("utf-8"))
+    if not tools:
+        return {"state": "unknown", "reason": "no tool literal found in orchestrator/mcp_server.py"}
+    largest = max(tools.items(), key=lambda item: (item[1], item[0]))
+    tool_bytes = sum(tools.values())
+    return {"state": "ok", "tools": len(tools), "description_bytes": tool_bytes + params,
+            "tool_description_bytes": tool_bytes, "param_description_bytes": params,
+            "max_tool_description_bytes": largest[1], "max_tool": largest[0],
+            "dynamic_schemas": dynamic,
+            "names_sha256": hashlib.sha256("\n".join(sorted(tools)).encode()).hexdigest()}
+
+
+def session_start_surface(root):
+    """Bytes of the queue listing a session-start hook prints for this repo's queue.
+
+    Runs the repo's own read-only `loop-queue list`, scoped to its knowledge/ directory and
+    marked as a harness child. The clock is pinned to the start of the UTC day so two runs
+    on one day agree. A tool that exists but cannot be run is `unknown`, never zero.
+    """
+    tool = root / "bin" / "loop-queue"
+    if not tool.is_file():
+        return {"state": "absent", "listing_bytes": 0, "bounded": False, "command": ""}
+    env = dict(os.environ, ORCHESTRATORMAXXING_HARNESS_CHILD="1",
+               LOOP_QUEUE_DIR=str(root / "knowledge"),
+               LOOP_QUEUE_TS=datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00Z"))
+    for arguments, bounded in ((["list", "--brief"], True), (["list"], False)):
+        try:
+            proc = subprocess.run([sys.executable, str(tool), *arguments], cwd=str(root),
+                                  env=env, capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"state": "unknown", "reason": f"loop-queue did not run: {exc}"}
+        if proc.returncode == 0:
+            return {"state": "ok", "listing_bytes": len(proc.stdout), "bounded": bounded,
+                    "command": "loop-queue " + " ".join(arguments)}
+        if not (bounded and proc.returncode == 2):   # 2 = this tool has no --brief view
+            break
+    return {"state": "unknown", "reason": f"loop-queue list exited {proc.returncode}"}
+
+
+def surfaces(root):
+    return {"mcp_orchestrator": mcp_surface(root),
+            "descriptions": descriptions_surface(root),
+            "session_start": session_start_surface(root)}
+
+
+def measure(root):
+    layers = []
+    notes = []
+
+    def add(name, texts):
+        chars = sum(map(len, texts))
+        layers.append({"layer": name, "files": len(texts), "chars": chars,
+                       "est_tokens": (chars + 3) // 4})
+
+    def read(paths):
+        return [p.read_text(encoding="utf-8") for p in sorted(paths) if p.is_file()]
+
+    doctrine = unique_files([root / "CLAUDE.md", root / "AGENTS.md"])
+    if len(doctrine) < len([p for p in (root / "CLAUDE.md", root / "AGENTS.md") if p.is_file()]):
+        notes.append("symlink: AGENTS.md -> CLAUDE.md counted once")
+    add("doctrine", [text for text, _, _ in doctrine])
+
+    indexed, bodies = [], []
+    for path in sorted([p for directory in (".claude", ".codex")
+                        for p in (root / directory).rglob("*.md")]):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        parent = path.parent.name
+        if parent in ("commands", "agents"):
+            indexed.append(index_parts(text))
+        else:
+            bodies.append(text)
+    add("adapters_indexed", indexed)
+    add("adapters_body", bodies)
+    parts = [skill_parts(text) for text in read((root / "skills").glob("*/SKILL.md"))]
+    add("skills_index", [index for index, _ in parts])
+    add("skills_body", [body for _, body in parts])
+    add("tools", [row["name"] + (" - " + row["description"] if row["description"] else "")
+                  + "\n" for row in tool_inventory(root)])
+    add("knowledge", read([root / "knowledge" / "README.md"]))
+    total = {key: sum(row[key] for row in layers)
+             for key in ("files", "chars", "est_tokens")}
+    return {"estimate": ESTIMATE, "layers": layers, "total": total, "notes": notes,
+            "surfaces": surfaces(root)}
+
+
+def check_budget(report, path):
+    budget = json.loads(path.read_text(encoding="utf-8"))
+    if budget.get("unit") != ESTIMATE:
+        raise ValueError(f"budget unit must be {ESTIMATE!r}")
+    errors = []
+    for row in report["layers"] + [{"layer": "TOTAL", **report["total"]}]:
+        name = row["layer"]
+        entry = budget["total"] if name == "TOTAL" else budget["layers"][name]
+        limit = entry["est_tokens"]
+        if type(limit) is not int or limit < 0 or not entry.get("_why"):
+            raise ValueError(f"invalid budget entry: {name}")
+        if row["est_tokens"] > limit:
+            errors.append(f"{name}: {row['est_tokens']} > {limit} ({ESTIMATE})")
+    # Surface caps are optional per budget file, in bytes. Every numeric key is a cap on the
+    # field of the same name; a surface that is present but could not be measured fails.
+    for name, entry in sorted(budget.get("surfaces", {}).items()):
+        measured = report["surfaces"].get(name)
+        if measured is None or not entry.get("_why"):
+            raise ValueError(f"invalid surface budget entry: {name}")
+        if measured["state"] == "unknown":
+            errors.append(f"{name}: unmeasured ({measured.get('reason', 'unknown')})")
+            continue
+        for key, limit in sorted(entry.items()):
+            if key == "_why":
+                continue
+            if type(limit) is not int or limit < 0 or type(measured.get(key)) is not int:
+                raise ValueError(f"invalid surface budget entry: {name}.{key}")
+            if measured[key] > limit:
+                where = {"max_bytes": measured.get("max_path"),
+                         "max_tool_description_bytes": measured.get("max_tool")}.get(key)
+                errors.append(f"{name}.{key}: {measured[key]} > {limit} (bytes)"
+                              + (f" at {where}" if where else ""))
+    return errors
+
+
+def render_table(report):
+    rows = report["layers"] + [{"layer": "TOTAL", **report["total"]}]
+    print(f"Tokens: {ESTIMATE}")
+    print(f"{'layer':<16} {'files':>7} {'chars':>10} {'est_tokens':>12}")
+    for row in rows:
+        print(f"{row['layer']:<16} {row['files']:>7} {row['chars']:>10} {row['est_tokens']:>12}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", help="repository to measure (default: git root of cwd)")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--write", action="store_true", help="write a dated .results snapshot")
+    parser.add_argument("--check", action="store_true", help="enforce harness/context-budget.json")
+    args = parser.parse_args(argv)
+    try:
+        root = repo_root(args.repo)
+        report = measure(root)
+        errors = check_budget(report, root / "harness" / "context-budget.json") if args.check else []
+        payload = json.dumps(report, indent=2, sort_keys=True) + "\n"
+        if args.write:
+            target = root / ".results" / "context-tax" / f"{date.today().isoformat()}.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(payload, encoding="utf-8")
+        if args.json:
+            print(payload, end="")
+        else:
+            render_table(report)
+        for error in errors:
+            print(f"context-tax: budget exceeded: {error}", file=sys.stderr)
+        return int(bool(errors))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"context-tax: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,40 @@
+{
+ "argv": [
+  "changelog",
+  "entry from session alpha",
+  "--tag",
+  "a"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "file_has": {
+   "docs/changelog.md": [
+    "entry from session alpha",
+    "seed entry"
+   ]
+  },
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "docs/changelog.md": "## 2026-12-24 10:00 \u2014 seed\nseed entry\n\n"
+ },
+ "id": "received-d6b-session-log-changelog-no-preamble-01",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "variant named in the handoff: the changelog has no title line before its first entry",
+ "origin": "dataflow-sweep",
+ "received": {
+  "finding": "D6b",
+  "fix": "defb095 on t3/cleanup-3-6-dataflow-sweep-architecture",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/dataflow-sweep-to-ugly-inputs-7.md"
+ },
+ "stdin": "",
+ "surface": "bin/session-log"
+}

@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-values-07",
+ "kinds": [
+  "amount-formats",
+  "nan-infinity",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode",
+  "wrong-type"
+ ],
+ "note": "get_day_plan: every argument set to each sampled ugly value, one request per value",
+ "origin": "synthetic",
+ "stdin": "expand:[\"{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 1, \\\"method\\\": \\\"initialize\\\", \\\"params\\\": {}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 11, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": [\\\"x\\\"], \\\"candidates\\\": [\\\"x\\\"]}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 12, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": true, \\\"candidates\\\": true}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 13, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": 3.5, \\\"candidates\\\": 3.5}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 14, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": 9223372036854775808, \\\"candidates\\\": 9223372036854775808}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 15, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": -1, \\\"candidates\\\": -1}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 16, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \", [\"9\", 5000], \", \\\"candidates\\\": \", [\"9\", 5000], \"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 17, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": Infinity, \\\"candidates\\\": Infinity}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 18, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": -Infinity, \\\"candidates\\\": -Infinity}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 19, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": NaN, \\\"candidates\\\": NaN}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 20, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"1766577600\\\", \\\"candidates\\\": \\\"1766577600\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 21, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"2026-12-24 12:00:00.000000000\\\", \\\"candidates\\\": \\\"2026-12-24 12:00:00.000000000\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 22, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"9999-12-31T23:59:59.999999Z\\\", \\\"candidates\\\": \\\"9999-12-31T23:59:59.999999Z\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 23, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"\\\\u0661\\\\u0665\\\\u0660\\\\u0660\\\", \\\"candidates\\\": \\\"\\\\u0661\\\\u0665\\\\u0660\\\\u0660\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 24, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"$1,500.00 MXN\\\", \\\"candidates\\\": \\\"$1,500.00 MXN\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 25, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"1\\\\u2019500.00\\\", \\\"candidates\\\": \\\"1\\\\u2019500.00\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 26, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"Se\\\\u00f1or Pe\\\\u00f1a pidi\\\\u00f3 m\\\\u00e1s caf\\\\u00e9 \\\\u2615 en \\\\u00d1u\\\\u00f1oa: \\\\u00bfcu\\\\u00e1nto? \\\\u00a1ya!\\\", \\\"candidates\\\": \\\"Se\\\\u00f1or Pe\\\\u00f1a pidi\\\\u00f3 m\\\\u00e1s caf\\\\u00e9 \\\\u2615 en \\\\u00d1u\\\\u00f1oa: \\\\u00bfcu\\\\u00e1nto? \\\\u00a1ya!\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 27, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"\\\\u00c1\\\\u00c9\\\\u00cd\\\\u00d3\\\\u00da\\\\u00dc\\\\u00d1 \\\\u00e1\\\\u00e9\\\\u00ed\\\\u00f3\\\\u00fa\\\\u00fc\\\\u00f1 \\\\u00aa \\\\u00ba \\\\u20ac \\\\u00a2\\\", \\\"candidates\\\": \\\"\\\\u00c1\\\\u00c9\\\\u00cd\\\\u00d3\\\\u00da\\\\u00dc\\\\u00d1 \\\\u00e1\\\\u00e9\\\\u00ed\\\\u00f3\\\\u00fa\\\\u00fc\\\\u00f1 \\\\u00aa \\\\u00ba \\\\u20ac \\\\u00a2\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 28, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"Jose\\\\u0301 Nun\\\\u0303ez\\\", \\\"candidates\\\": \\\"Jose\\\\u0301 Nun\\\\u0303ez\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 29, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"-rf\\\", \\\"candidates\\\": \\\"-rf\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 30, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"....//....//etc/passwd\\\", \\\"candidates\\\": \\\"....//....//etc/passwd\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 31, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_day_plan\\\", \\\"arguments\\\": {\\\"date\\\": \\\"/etc/passwd\\\", \\\"candidates\\\": \\\"/etc/passwd\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 99, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"list_tasks\\\", \\\"arguments\\\": {\\\"limit\\\": 1}}}\\n\"]",
+ "surface": "orchestrator/mcp_server.py"
+}

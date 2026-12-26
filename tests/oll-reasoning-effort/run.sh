@@ -153,7 +153,7 @@ grep -qi "OLL_REASONING_EFFORT" <<<"$out" || fail "C6: message does not name the
 # C7 -- route inspection stays offline and unaffected by effort.
 out="$(OLL_REASONING_EFFORT=low "$OLL" --route-profile reasoning --json 2>&1)" \
   || fail "C7: route inspection broke under an effort setting: $out"
-grep -q '"model":"glm-5.3"' <<<"$out" || fail "C7: route output drifted: $out"
+grep -q '"model":"deepseek-v4.1-flash:1214"' <<<"$out" || fail "C7: route output drifted: $out"
 
 # C8 -- the provider_empty remedy must name --effort. Raising --max-tokens was
 # the ONLY advice before, and it is the expensive half of the fix.
@@ -212,7 +212,7 @@ def run(argv):
     assert "body" in sent, f"C9 FAIL: no request was built for {argv}"
     return sent["body"]
 
-body = run(["oll", "hello", "--effort", "low"])
+body = run(["oll", "hello", "--reasoning", "--effort", "low"])
 assert body.get("reasoning_effort") == "low", \
     f"C9 FAIL: --effort never reached the request body: {body!r}"
 assert body["messages"][1]["content"] == "hello", f"C9 FAIL: prompt lost: {body!r}"
@@ -234,25 +234,31 @@ def run_env(argv, env):
             if v is None: os.environ.pop(k, None)
             else: os.environ[k] = v
 
-body = run(["oll", "hello"])                       # volume default = deepseek
+body = run(["oll", "hello", "--model", "deepseek-v4.1-flash:1214"])  # successor has no inherited effort measurement
+assert "reasoning_effort" not in body, \
+    f"C12 FAIL: unmeasured successor inherited retired-model effort: {body!r}"
+body = run(["oll", "hello", "--model", "deepseek-v4-flash:0731", "--allow-legacy-model"])
 assert body.get("reasoning_effort") == "none", \
-    f"C12 FAIL: the volume default did not carry its measured level: {body!r}"
-body = run(["oll", "hello", "--reasoning"])        # glm-5.3-flash
+    f"C12 FAIL: historical measured model lost its level: {body!r}"
+body = run(["oll", "hello", "--reasoning"])
+assert body["model"] == "deepseek-v4.1-flash:1214" and "reasoning_effort" not in body, \
+    f"C12 FAIL: unswept Flash inherited the old model's effort: {body!r}"
+body = run(["oll", "hello", "--model", "glm-5.3"])
 assert body.get("reasoning_effort") == "low", \
-    f"C12 FAIL: the reasoning route did not carry its measured level: {body!r}"
+    f"C12 FAIL: measured GLM lost its own level: {body!r}"
 body = run(["oll", "hello", "--model", "kimi-k3"])  # never swept
 assert "reasoning_effort" not in body, \
     f"C12 FAIL: an unmeasured model was given an invented level: {body!r}"
-body = run(["oll", "hello", "--effort", "default"])
+body = run(["oll", "hello", "--reasoning", "--effort", "default"])
 assert "reasoning_effort" not in body, \
     f"C12 FAIL: --effort default must force the provider default: {body!r}"
-body = run(["oll", "hello", "--effort", "max"])
+body = run(["oll", "hello", "--reasoning", "--effort", "max"])
 assert body.get("reasoning_effort") == "max", \
     f"C12 FAIL: an explicit effort lost to the policy: {body!r}"
-body = run_env(["oll", "hello"], {"OLL_REASONING_EFFORT": "high"})
+body = run_env(["oll", "hello", "--model", "deepseek-v4.1-flash:1214"], {"OLL_REASONING_EFFORT": "high"})
 assert body.get("reasoning_effort") == "high", \
     f"C12 FAIL: the env override lost to the policy: {body!r}"
-body = run_env(["oll", "hello", "--effort", "low"], {"OLL_REASONING_EFFORT": "high"})
+body = run_env(["oll", "hello", "--reasoning", "--effort", "low"], {"OLL_REASONING_EFFORT": "high"})
 assert body.get("reasoning_effort") == "low", \
     f"C12 FAIL: an explicit effort lost to the env: {body!r}"
 print("wire checks pass")

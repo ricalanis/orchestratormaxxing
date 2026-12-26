@@ -1,0 +1,31 @@
+{
+ "argv": [],
+ "dirs": [
+  "warp"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "warp/settings.toml": "[terminal]\nosc52_clipboard_access = \"write_only\"\n\n[agents.execution_profiles]\n\n[agents.execution_profiles.default]\napply_code_diffs = \"agent_decides\"\nbase_model = \"auto-genius\"\nname = \"Default\"\n\n[privacy]\ncustom_secret_regex_list = [\n  { name = \"IPv4\", pattern = 'a\\b' },\n  {\n    name = \"IPv6\",\n    pattern = 'b\\b',\n  },\n]\n\n[account]\nis_settings_sync_enabled = true\n",
+  "warp/user_preferences.json": "{\"prefs\": {\"AvailableLLMs\": \"{\\\"agent_mode\\\": {\\\"default_id\\\": \\\"auto-genius\\\", \\\"cho"
+ },
+ "id": "warp-model-pin-pin-truncated-02",
+ "kinds": [
+  "truncated"
+ ],
+ "note": "the ugliness is in user_preferences.json; no pin file",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/warp-model-pin"
+}

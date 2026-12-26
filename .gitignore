@@ -11,8 +11,7 @@ orchestrator/dashboard/prompt_history.json
 # API request logs (JSONL, daily files) — runtime telemetry, never committed
 orchestrator/logs/
 
-# Task briefs are disposable scratch — written per task, overwritten, then shipped
-# work is recorded in docs/changelog.md instead.
+# Task briefs are disposable. Keep engineering decisions in code, tests or focused docs.
 BRIEF.md
 *_BRIEF.md
 *.mut-lock
@@ -32,7 +31,7 @@ orchestrator/.hermes/
 test-results/
 # flock sentinels (knowledge/*.jsonl.lock)
 *.lock
-# pinned dependency locks under deploy/ are source, not flock sentinels
+# pinned dependency locks under deploy/ are source, not sentinels
 !deploy/**/*.lock
 # build output of book/build-pdf.sh — regenerate, don't track
 book/*.pdf
@@ -42,3 +41,9 @@ book/*.pdf
 
 # raw third-party conversation transcripts + analyses — book source material, stays local
 /private-sources/
+
+# Older installations can still leave private notes in this checkout.
+/.agents/memory/
+/docs/WIP.md
+/docs/changelog.md
+/docs/changelog-archive/

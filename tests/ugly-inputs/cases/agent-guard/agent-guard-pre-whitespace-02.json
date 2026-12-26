@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "pre"
+ ],
+ "expect": {
+  "exit": [
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "agent-guard-pre-whitespace-02",
+ "kinds": [
+  "whitespace"
+ ],
+ "note": "surrounding whitespace",
+ "origin": "synthetic",
+ "stdin": "\n\n  {\n  \"hook_event_name\": \"PreToolUse\",\n  \"tool_name\": \"Bash\",\n  \"session_id\": \"s-1\",\n  \"cwd\": \"/srv/proyecto\",\n  \"tool_input\": {\n    \"command\": \"git push --force origin main\"\n  }\n}  \n\n",
+ "surface": "bin/agent-guard"
+}

@@ -1,11 +1,10 @@
 ---
 description: >-
-  Deep research agent on DeepSeek V4 Flash (1M ctx, Medium-usage tier — the
-  quota-cheapest frontier model, and a different family from the three coding
-  primaries) — multi-source web + codebase research digests with citations.
+  Research web sources and code with DeepSeek V4.1 Flash 1214.
+  Return a digest with citations.
   Read-only: it never edits files or runs shell commands.
 mode: all
-model: ollama-cloud/deepseek-v4-flash:0731
+model: ollama-cloud/deepseek-v4.1-flash:1214
 temperature: 0.3
 steps: 30
 permission:

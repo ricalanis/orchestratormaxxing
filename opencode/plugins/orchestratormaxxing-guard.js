@@ -83,6 +83,9 @@ export const OrchestratormaxxingGuard = async ({ $ }) => {
         } else if (tool === "edit" && typeof args.filePath === "string" && typeof args.newString === "string") {
           payload = { tool_name: "Edit", tool_input: { file_path: args.filePath, new_string: args.newString } }
         }
+        if (tool === "patch" && typeof args.patchText === "string") {
+          payload = { tool_name: "apply_patch", tool_input: { command: args.patchText } }
+        }
         if (!payload) return
         const result = await runGuard("post", JSON.stringify(payload))
         const context = typeof result?.context === "string" ? result.context : ""
@@ -91,4 +94,29 @@ export const OrchestratormaxxingGuard = async ({ $ }) => {
       } catch {}
     },
   }
+}
+
+// V2 native entrypoint. V1 still uses the named export above.
+export default {
+  id: "orchestratormaxxing.guard",
+  server: OrchestratormaxxingGuard,
+  async setup(ctx) {
+    const { $ } = await import("bun")
+    const legacy = await OrchestratormaxxingGuard({ $ })
+    await ctx.tool.hook("execute.before", async (event) => {
+      const tool = event.tool === "shell" ? "bash" : event.tool
+      await legacy["tool.execute.before"]({ tool }, { args: event.input })
+    })
+    await ctx.tool.hook("execute.after", async (event) => {
+      if (event.status !== "completed") return
+      const output = { output: "" }
+      const args = { ...event.input, filePath: event.input?.path ?? event.input?.filePath }
+      await legacy["tool.execute.after"]({ tool: event.tool, args }, output)
+      if (output.output) {
+        event.result = { ...event.result, content: [
+          ...(event.result.content ?? []), { type: "text", text: output.output.trim() },
+        ] }
+      }
+    })
+  },
 }

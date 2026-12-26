@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "--json",
+  "--url",
+  "http://127.0.0.1:{PORT}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "codex-reply.txt": "{\"id\": {ID}, \"result\": {\"rateLimits\": {\"limitName\": \"\\u00f1and\\u00fa \\ud83c\\udf89\\ud83d\\udc69\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66 \\ud83c\\uddf2\\ud83c\\uddfd \\u00bfs\\u00ed? \\u2014 \\u00abg\\u00fcero\\u00bb\", \"primary\": {\"usedPercent\": 5}}}}"
+ },
+ "id": "capacity-json-spanish-unicode-03",
+ "kinds": [
+  "spanish-unicode"
+ ],
+ "origin": "synthetic",
+ "serve": {
+  "/api/usage": "{\"claude\": {\"available\": false, \"error\": \"\\u00f1and\\u00fa \\ud83c\\udf89\\ud83d\\udc69\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66 \\ud83c\\uddf2\\ud83c\\uddfd \\u00bfs\\u00ed? \\u2014 \\u00abg\\u00fcero\\u00bb\"}, \"ollama\": {\"available\": true, \"capacity\": {\"tier\": \"\\u00f1and\\u00fa \\ud83c\\udf89\\ud83d\\udc69\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66 \\ud83c\\uddf2\\ud83c\\uddfd \\u00bfs\\u00ed? \\u2014 \\u00abg\\u00fcero\\u00bb\", \"weekly\": {\"pct\": 1}}}}"
+ },
+ "stdin": "",
+ "surface": "bin/capacity"
+}

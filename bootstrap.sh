@@ -35,7 +35,7 @@ need bun || curl -fsSL https://bun.sh/install | bash
 export BUN_INSTALL="$HOME/.bun"; export PATH="$BUN_INSTALL/bin:$PATH"
 
 say "OpenCode"
-need opencode || curl -fsSL https://opencode.ai/install | bash
+need opencode || curl -fsSL https://opencode.ai/v2/install | bash
 export PATH="$HOME/.opencode/bin:/opt/homebrew/bin:$PATH"
 
 say "OpenAI Codex (preserve existing auth/config)"

@@ -38,6 +38,7 @@ mod.mac_process = lambda pid, uid: mac.get(pid)
 assert mod.mac_warp_generation() == "macos:30:main-start"
 PY
 
+# harness-precondition: tmux stubbed — a fake tmux, never the real binary (C9, tests/harness-skip-protocol)
 cat > "$STUBS/tmux" <<'PY'
 #!/usr/bin/env python3
 import json, os, sys

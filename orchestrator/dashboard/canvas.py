@@ -3,8 +3,7 @@ Phase 3 — The Canvas / Today layer (the daily door into the system).
 
 The canvas is a VIEW over the task spine plus the minimal forward-commitment
 state the design allows (§3.2 "view, not entity"): `planned_for` + `plan_order`
-(a task's membership in "today" — the commitment device, per the operator's decision
-that the daily canvas IS the commitment layer, not the cycle) and `due_date`
+(a task's membership in the Monday–Sunday plan shown on Today) and `due_date`
 (deadline-driven personal admin; overdue pins red).
 
 Everything here is a server-side query (the Phase-3 ratchet): the Today tab,
@@ -64,6 +63,13 @@ def _valid_date(d: Optional[str]) -> Optional[str]:
         return None
 
 
+def plan_week_bounds(date: str) -> tuple[str, str]:
+    """Inclusive local Monday–Sunday bounds for the selected work plan."""
+    day = _dt.date.fromisoformat(date)
+    monday = day - _dt.timedelta(days=day.weekday())
+    return monday.isoformat(), (monday + _dt.timedelta(days=6)).isoformat()
+
+
 def _log(conn, task_id: str, kind: str, payload: dict) -> None:
     """Append to the shared task_events audit log (best-effort)."""
     try:
@@ -78,7 +84,7 @@ def _log(conn, task_id: str, kind: str, payload: dict) -> None:
 def ensure_schema() -> None:
     """Idempotently add the Phase-3 canvas columns. Safe at startup.
     planned_for / due_date are TEXT ISO dates (YYYY-MM-DD, sortable as strings);
-    plan_order is the position within a day's plan."""
+    plan_order is the position within a week's plan."""
     conn = db.get_conn()
     try:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
@@ -96,25 +102,15 @@ def ensure_schema() -> None:
         # (dashboard/migrations/phase1_backlog_scheduling.py).
         if "scheduled_week" not in cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN scheduled_week TEXT")
-        # Phase 3 (item 2): `review` is a real status. Migrate any row still on
-        # the old invisible predicate (done AND unreviewed = awaiting the
-        # operator) — including rows an out-of-date external writer lands later,
-        # which is why this runs at every startup, not once. Auditable per row.
-        # Anti-respawn guard: skip tasks completed 3+ times — the Hermes CLI
-        # dispatcher's complete_task() bypasses report_result()/route_result(),
-        # so the loop.py anti-respawn guard never fires for those completions.
-        # Without this guard, done→review migration loops forever on each
-        # dashboard restart for dispatch tasks that always escalate.
-        stale = conn.execute(
-            "SELECT t.id FROM tasks t "
-            "WHERE t.status = 'done' AND t.reviewed_at IS NULL "
-            "  AND (SELECT COUNT(*) FROM task_events e "
-            "       WHERE e.task_id = t.id AND e.kind = 'completed') < 3"
-        ).fetchall()
-        for r in stale:
-            conn.execute("UPDATE tasks SET status = 'review' WHERE id = ?", (r["id"],))
-            _log(conn, r["id"], "status_changed",
-                 {"from": "done", "to": "review", "via": "phase3-review-migration"})
+        # (removed) The Phase-3 done→review backfill used to live here and ran
+        # on EVERY ensure from every process. `kanban_complete` never stamps
+        # reviewed_at, so each fresh completion re-armed it — and one
+        # `import mcp_server` inside the dashboard's manifest endpoint flipped
+        # 10 done cards back to review and spawned duplicate workers
+        # (2026-12-16). It is now the one-shot versioned migration
+        # m42_review_backfill_once (dashboard/migrations/), recorded in
+        # orch_migrations so it runs exactly once and can never re-arm.
+        # Schema ensure must never move task statuses.
         conn.commit()
     finally:
         conn.close()
@@ -175,15 +171,17 @@ def plan_task(task_id: str, planned_for: Optional[str] = None,
 
 
 def plan_day(task_ids: list, date: Optional[str] = None, replace: bool = True) -> dict:
-    """Commit a day's plan — the morning-standup confirm writes THIS (§ rituals
-    write state). Sets planned_for=date and plan_order=list-position for each
-    task; with replace=True (default) tasks previously planned for that date but
-    absent from the list are unplanned (the plan is the whole day, idempotent).
-    Every change is an event (planned/unplanned), so the commitment is auditable."""
+    """Commit the requested date's Monday–Sunday work plan.
+
+    Existing members keep their selection date; new members get `date`.
+    Replace clears omitted selections across the whole week, preserving status.
+    Every membership change is an auditable planned/unplanned event.
+    """
     date = _valid_date(date)
     if not date:
         return {"status": "error", "error": "date must be YYYY-MM-DD"}
-    task_ids = [t for t in (task_ids or []) if t]
+    week_start, week_end = plan_week_bounds(date)
+    task_ids = list(dict.fromkeys(t for t in (task_ids or []) if t))
     conn = db.get_conn()
     try:
         known = {r["id"] for r in conn.execute(
@@ -194,15 +192,19 @@ def plan_day(task_ids: list, date: Optional[str] = None, replace: bool = True) -
             return {"status": "error", "error": f"unknown task id(s): {', '.join(missing)}"}
 
         prior = {r["id"] for r in conn.execute(
-            "SELECT id FROM tasks WHERE planned_for = ?", (date,)
+            "SELECT id FROM tasks WHERE planned_for BETWEEN ? AND ?",
+            (week_start, week_end)
         ).fetchall()}
 
         planned, unplanned = [], []
         for i, tid in enumerate(task_ids):
-            conn.execute(
-                "UPDATE tasks SET planned_for = ?, plan_order = ? WHERE id = ?",
-                (date, i, tid),
-            )
+            if tid in prior:
+                conn.execute("UPDATE tasks SET plan_order = ? WHERE id = ?", (i, tid))
+            else:
+                conn.execute(
+                    "UPDATE tasks SET planned_for = ?, plan_order = ? WHERE id = ?",
+                    (date, i, tid),
+                )
             if tid not in prior:
                 _log(conn, tid, "planned", {"for": date, "order": i, "via": "plan_day"})
                 planned.append(tid)
@@ -323,7 +325,7 @@ def get_day_plan(date: Optional[str] = None, include_candidates: bool = False) -
     """The Today canvas, composed SERVER-SIDE (the Phase-3 ratchet: the dashboard
     tab, the MCP verb, and the rituals all read this one query surface):
 
-      do       — planned_for=date, human-actor, grouped by project lane
+      do       — planned_for inside the requested week, human-actor, grouped by project lane
       review   — status='review' (all delegates) → accept/reject queue
       needs_you— blocked tasks + unresolved session input_needed events
       later    — unplanned human work (the collapsed drawer)
@@ -332,6 +334,7 @@ def get_day_plan(date: Optional[str] = None, include_candidates: bool = False) -
     date = _valid_date(date)
     if not date:
         return {"status": "error", "error": "date must be YYYY-MM-DD"}
+    week_start, week_end = plan_week_bounds(date)
     today = _today()
     human_ph = ",".join("?" * len(_HUMAN))
     settled_ph = ",".join("?" * len(_SETTLED))
@@ -339,9 +342,9 @@ def get_day_plan(date: Optional[str] = None, include_candidates: bool = False) -
     try:
         do = _rows(
             conn,
-            f"t.planned_for = ? AND (t.assignee IS NULL OR t.assignee IN ({human_ph})) "
+            f"t.planned_for BETWEEN ? AND ? AND (t.assignee IS NULL OR t.assignee IN ({human_ph})) "
             "AND t.project_id != ?",
-            (date, *_HUMAN, _PERSONAL_PROJECT),
+            (week_start, week_end, *_HUMAN, _PERSONAL_PROJECT),
             "COALESCE(t.plan_order, 999), t.priority DESC, t.created_at ASC",
         )
         # Blocked plan cards carry WHY: the reason lives in task_events (the
@@ -386,16 +389,16 @@ def get_day_plan(date: Optional[str] = None, include_candidates: bool = False) -
         )
         later = _rows(
             conn,
-            f"(t.planned_for IS NULL OR t.planned_for != ?) "
+            f"(t.planned_for IS NULL OR t.planned_for NOT BETWEEN ? AND ?) "
             f"AND (t.assignee IS NULL OR t.assignee IN ({human_ph})) "
             f"AND t.status NOT IN ({settled_ph}) AND t.status NOT IN ('blocked', 'review') "
             "AND t.project_id != ?",
-            (date, *_HUMAN, *_SETTLED, _PERSONAL_PROJECT),
+            (week_start, week_end, *_HUMAN, *_SETTLED, _PERSONAL_PROJECT),
             "t.priority DESC, t.created_at DESC", limit=50,
         )
         # The red pin is the UN-TRIAGED slice of overdue: work that is past due
-        # and NOT yet in today's plan. Once it is planned it belongs to `do` and
-        # `do` alone — the same `planned_for != date` exclusion `later` carries
+        # and NOT yet in this week's plan. Once planned it belongs to `do` and
+        # `do` alone — the same week exclusion `later` carries
         # two queries up, and for the same reason. Without it the row was in BOTH
         # zones, so the Today tab painted the identical card twice (a red pin with
         # a live "→ Today" button ABOVE the plan card it had already been pulled
@@ -405,9 +408,9 @@ def get_day_plan(date: Optional[str] = None, include_candidates: bool = False) -
         overdue = _rows(
             conn,
             f"t.due_date IS NOT NULL AND t.due_date < ? "
-            f"AND (t.planned_for IS NULL OR t.planned_for != ?) "
+            f"AND (t.planned_for IS NULL OR t.planned_for NOT BETWEEN ? AND ?) "
             f"AND t.status NOT IN ({settled_ph}) AND t.project_id != ?",
-            (today, date, *_SETTLED, _PERSONAL_PROJECT),
+            (today, week_start, week_end, *_SETTLED, _PERSONAL_PROJECT),
             "t.due_date ASC, t.priority DESC",
         )
         # done_today: tasks actually completed on `date` (by completed_at),
@@ -465,6 +468,8 @@ def get_day_plan(date: Optional[str] = None, include_candidates: bool = False) -
 
     return {
         "date": date,
+        "week_start": week_start,
+        "week_end": week_end,
         "is_today": date == today,
         **({"candidates": candidates} if candidates is not None else {}),
         "do": do,
@@ -494,12 +499,13 @@ def get_day_plan(date: Optional[str] = None, include_candidates: bool = False) -
 
 def plan_candidates(date: Optional[str] = None) -> dict:
     """Compose the CANDIDATE plan the standup proposes (server-side; the ritual
-    never invents the list): carry-overs (planned before `date`, unfinished —
+    never invents the list): carry-overs (planned before Monday, unfinished —
     the re-commit gate means they COMPETE, never auto-roll), active-cycle tasks,
     and overdue. Plus the review/needs-you counts the standup reports."""
     date = _valid_date(date)
     if not date:
         return {"status": "error", "error": "date must be YYYY-MM-DD"}
+    week_start, week_end = plan_week_bounds(date)
     human_ph = ",".join("?" * len(_HUMAN))
     settled_ph = ",".join("?" * len(_SETTLED))
     unworkable_ph = ",".join("?" * len(_UNWORKABLE))
@@ -511,7 +517,7 @@ def plan_candidates(date: Optional[str] = None) -> dict:
             f"AND (t.assignee IS NULL OR t.assignee IN ({human_ph})) "
             f"AND t.status NOT IN ({settled_ph}) AND t.status NOT IN ({unworkable_ph}) "
             "AND t.project_id != ?",
-            (date, *_HUMAN, *_SETTLED, *_UNWORKABLE, _PERSONAL_PROJECT),
+            (week_start, *_HUMAN, *_SETTLED, *_UNWORKABLE, _PERSONAL_PROJECT),
             "t.planned_for DESC, t.priority DESC", limit=30,
         )
         cycle = conn.execute(
@@ -521,23 +527,23 @@ def plan_candidates(date: Optional[str] = None) -> dict:
             conn,
             f"t.sprint_id = ? AND (t.assignee IS NULL OR t.assignee IN ({human_ph})) "
             f"AND t.status NOT IN ({settled_ph}) AND t.status NOT IN ({unworkable_ph}) "
-            f"AND (t.planned_for IS NULL OR t.planned_for != ?) "
+            f"AND (t.planned_for IS NULL OR t.planned_for NOT BETWEEN ? AND ?) "
             "AND t.project_id != ?",
-            (cycle["id"] if cycle else "", *_HUMAN, *_SETTLED, *_UNWORKABLE, date,
+            (cycle["id"] if cycle else "", *_HUMAN, *_SETTLED, *_UNWORKABLE, week_start, week_end,
              _PERSONAL_PROJECT),
             "t.priority DESC, t.created_at ASC", limit=30,
         ) if cycle else []
-        # `planned_for != date` for the same reason carry/cycle/cliente carry it:
+        # Exclude this week's selections, as carry/cycle/cliente do:
         # a CANDIDATE is work you have not committed to yet. A card already in
         # today's plan proposed back to you at standup — or offered again in the
         # shelf's Overdue band — is the plan disagreeing with itself.
         overdue = _rows(
             conn,
             f"t.due_date IS NOT NULL AND t.due_date < ? "
-            f"AND (t.planned_for IS NULL OR t.planned_for != ?) "
+            f"AND (t.planned_for IS NULL OR t.planned_for NOT BETWEEN ? AND ?) "
             f"AND t.status NOT IN ({settled_ph}) AND t.status NOT IN ({unworkable_ph}) "
             "AND t.project_id != ?",
-            (date, date, *_SETTLED, *_UNWORKABLE, _PERSONAL_PROJECT),
+            (date, week_start, week_end, *_SETTLED, *_UNWORKABLE, _PERSONAL_PROJECT),
             "t.due_date ASC, t.priority DESC",
         )
         # --- the FOURTH source: commercial work (journey fase 1, step 5) -----
@@ -561,9 +567,9 @@ def plan_candidates(date: Optional[str] = None) -> dict:
                 f"t.deal_id IS NOT NULL "
                 f"AND (t.assignee IS NULL OR t.assignee IN ({human_ph})) "
                 f"AND t.status NOT IN ({settled_ph}) AND t.status NOT IN ({unworkable_ph}) "
-                f"AND (t.planned_for IS NULL OR t.planned_for != ?) "
+                f"AND (t.planned_for IS NULL OR t.planned_for NOT BETWEEN ? AND ?) "
                 "AND t.project_id != ?",
-                (*_HUMAN, *_SETTLED, *_UNWORKABLE, date, _PERSONAL_PROJECT),
+                (*_HUMAN, *_SETTLED, *_UNWORKABLE, week_start, week_end, _PERSONAL_PROJECT),
                 "COALESCE(t.due_date, '9999-12-31') ASC, t.priority DESC", limit=30,
             )
         except sqlite3.OperationalError:
@@ -600,15 +606,17 @@ def wrap_day(date: Optional[str] = None) -> dict:
     """The 19:00 wrap-up write: stamp a `carried_over` event on every task
     still unfinished in `date`'s plan (idempotent — one event per task per
     date) and return the day's digest (done / carried / review / blocked) for
-    the ritual to deliver + archive. planned_for is NOT advanced: tomorrow's
-    standup re-proposes carry-overs and they compete fresh (Shape Up #5)."""
+    the ritual to deliver + archive. planned_for is NOT advanced: the selection
+    remains for the week; next Monday unfinished tasks compete as candidates."""
     date = _valid_date(date)
     if not date:
         return {"status": "error", "error": "date must be YYYY-MM-DD"}
+    week_start, week_end = plan_week_bounds(date)
     settled_ph = ",".join("?" * len(_SETTLED))
     conn = db.get_conn()
     try:
-        planned = _rows(conn, "t.planned_for = ?", (date,),
+        planned = _rows(conn, "t.planned_for BETWEEN ? AND ?",
+                        (week_start, week_end),
                         "COALESCE(t.plan_order, 999)")
         carried = []
         for t in planned:

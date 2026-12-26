@@ -149,22 +149,22 @@ done
 # `provider-ask openai` silently rides the provider default, so the shared brain
 # and both host surfaces must name the exact slugs and their cheap->strong order.
 for f in "$PB" "$CMD" "$SKILL"; do
-  for slug in gpt-5.6-luna gpt-5.6-terra gpt-5.6-sol; do
+  for slug in gpt-6-luna gpt-6.1-terra gpt-6.2-sol; do
     grep -qF "$slug" "$f" || fail "V11: $(basename "$f") missing Codex tier '$slug'"
   done
   # Order is doctrine: cheapest tier appears before the strongest one. Measured as
   # a BYTE offset, not a line number — a surface is free to compress the three
   # tiers onto one row, and cheap-before-strong is the requirement while
   # line-separated slugs were only ever an accident of the old table's formatting.
-  luna_at="$(grep -boF 'gpt-5.6-luna' "$f" | head -1 | cut -d: -f1)"
-  sol_at="$(grep -boF 'gpt-5.6-sol' "$f" | head -1 | cut -d: -f1)"
+  luna_at="$(grep -boF 'gpt-6-luna' "$f" | head -1 | cut -d: -f1)"
+  sol_at="$(grep -boF 'gpt-6.2-sol' "$f" | head -1 | cut -d: -f1)"
   [ "$luna_at" -lt "$sol_at" ] \
     || fail "V11: $(basename "$f") lists Sol before Luna (escalation order inverted)"
 done
 # The Claude surface reaches the tiers through provider-ask; Codex calls codex exec.
-grep -qF 'MODEL=gpt-5.6-luna provider-ask openai' "$CMD" \
+grep -qF 'MODEL=gpt-6-luna provider-ask openai' "$CMD" \
   || fail "V11: Claude command lacks the MODEL= tier selector for provider-ask openai"
-grep -qF -e '-m gpt-5.6-luna' "$SKILL" \
+grep -qF -e '-m gpt-6-luna' "$SKILL" \
   || fail "V11: Codex skill lacks the native -m tier selector"
 
 # V12: the escalation sigil is exactly `F.`, defined once in the playbook and
@@ -218,19 +218,23 @@ for f in "$NEG_DIR/codex-no-ledger.md"; do
   fi
 done
 
-# V14: Kimi K3 keeps distinct response-only, stateful, and planning boundaries;
-# included-first must not drift into "free/unmetered" doctrine.
+# V14: Go handles bulk text. Long-horizon execution uses the tagged Ollama model.
 for f in "$PB" "$CMD" "$SKILL"; do
-  grep -qF 'oll --model kimi-k3' "$f" \
-    || fail "V14: $(basename "$f") missing response-only K3 lane"
+  grep -qF 'opencode-go/muse-ember-1.1' "$f" \
+    || fail "V14: $(basename "$f") missing Ember volume route"
+  grep -qF 'deepseek-v4.1-flash:1214' "$f" \
+    || fail "V14: $(basename "$f") missing Flash execution route"
   grep -qF -- '--profile long-horizon' "$f" \
-    || fail "V14: $(basename "$f") missing stateful K3 coder lane"
-  grep -qF -- '--profile planning' "$f" \
-    || fail "V14: $(basename "$f") missing read-only K3 planner lane"
-  grep -qi 'included' "$f" \
-    || fail "V14: $(basename "$f") missing included-first policy"
-  grep -qi 'higher-consumption' "$f" \
-    || fail "V14: $(basename "$f") missing K3 consumption guardrail"
+    || fail "V14: $(basename "$f") missing stateful long-horizon route"
+  for planner in astraplan fableplan; do
+    grep -qF "$planner" "$f" || fail "V14: $(basename "$f") missing $planner"
+  done
+  if grep -qF -- '--profile planning' <<<"$(sed '/^## Evidence log/,$d' "$f")"; then
+    fail "V14: $(basename "$f") still dispatches OpenCode planning"
+  fi
+  if grep -qF 'oll --model kimi-k3.1-pro' <<<"$(sed '/^## Evidence log/,$d' "$f")"; then
+    fail "V14: $(basename "$f") still selects Kimi for long tasks"
+  fi
 done
 
 # V15: model attribution — a run must say WHICH MODEL ran WHICH TASK, at dispatch
@@ -302,4 +306,21 @@ if turn1_check "$NEG_DIR/deferred-turn1.md"; then
   fail 'V16: deferred initial-assignment fixture incorrectly passed'
 fi
 
-printf 'cheap-delegate contract: PASS (V1-V16)\n'
+# V17: acceptance must not collapse into optimizing visible grader statistics.
+acceptance_check() {
+  local f="$1" token
+  for token in 'R-perceptual-20261031' 'Root-owned challenge' 'every listed reference' \
+               'only purpose' 'default 3' 'root-judgment' '--no-wait' 'fail or infra'; do
+    grep -qF -- "$token" "$f" || return 1
+  done
+}
+for f in "$PB" "$CMD" "$SKILL"; do
+  acceptance_check "$f" || fail "V17: $(basename "$f") lost fidelity, stop or judgment policy"
+done
+neg="$(mktemp)"
+sed '/Root-owned challenge/d' "$CMD" > "$neg"
+if acceptance_check "$neg"; then
+  rm -f "$neg"; fail 'V17: missing independent challenge policy went undetected'
+fi
+rm -f "$neg"
+printf 'cheap-delegate contract: PASS (V1-V17)\n'

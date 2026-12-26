@@ -1,0 +1,30 @@
+{
+ "argv": [
+  "list",
+  "--status",
+  "all",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/intent-queue.jsonl": "{\"id\": \"iq-73d9c74b\", \"ts\": \"2026-12-24T12:00:00Z\", \"kind\": \"unscored-leads\", \"source\": \"hermes-watch\", \"load_bearing\": false, \"urgency\": 2, \"intent\": \"score the 3 unscored leads\", \"status\": \"open\", \"round\": null}\n{\"id\": \"iq-11223344\", \"ts\": \"2026-12-24T12:00:00Z\", \"kind\": \"stale-deal\", \"source\": \"hermes-watch\", \"load_bearing\": true, \"urgency\": 3, \"intent\": \"follow up on the stale deal\", \"status\": \"claimed\", \"round\": null}\n{\"id\": \"iq-55667788\", \"ts\": \"2026-11-01T09:00:00Z\", \"kind\": \"manual\", \"source\": \"manual\", \"load_bearing\": false, \"urgency\": 0, \"intent\": \"tidy the funn\u0000el snapshot\", \"status\": \"dismissed\", \"round\": \"2026-11-02\"}\n"
+ },
+ "id": "intent-queue-list-nul-01",
+ "kinds": [
+  "nul"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/intent-queue"
+}

@@ -1,0 +1,7 @@
+[Unit]
+Description=Check task kit parity across configured machines
+
+[Service]
+Type=oneshot
+Environment=ORCHESTRATORMAXXING_HARNESS_CHILD=1
+ExecStart=%h/.local/bin/task-kit fleet --json

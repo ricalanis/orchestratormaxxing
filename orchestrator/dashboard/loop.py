@@ -388,7 +388,8 @@ def route_result(task_row, agent: str, passed: bool) -> dict:
 
 
 def report_result(task_id: str, result: str, passed: bool = True,
-                  artifacts: Optional[list] = None, agent: Optional[str] = None) -> dict:
+                  artifacts: Optional[list] = None, agent: Optional[str] = None,
+                  *, on_behalf_of_holder: bool = False) -> dict:
     """An agent reports it's finished. Runs the §7 rule and routes:
       • auto_accept → status=done, reviewed_at=now → settles into Fleet·Done.
       • escalate   → status=REVIEW (Phase 3 item 2: the real queryable state,
@@ -401,9 +402,45 @@ def report_result(task_id: str, result: str, passed: bool = True,
         if row is None:
             return {"status": "error", "error": "task not found"}
         who = agent or row["assignee"]
-        owner_err = _check_owner(row, who)  # item 4: only the claim holder may report a result
+        # item 4: only the claim holder may report a result. The guard reads the
+        # agent the CALLER gave, never `who`: claim_task writes the same name to
+        # assignee and claim_lock, so a missing agent used to be filled in with
+        # the holder's own name and the guard compared the holder with itself —
+        # any unidentified call completed (or, with passed=False, struck and
+        # released) a task someone else was working on.
+        # `on_behalf_of_holder` is the one deliberate exception: the VALIDATE
+        # sign-off (orchestration.report_ledger), which has already been
+        # recorded as a verification entry, closes the implementer's task.
+        owner_err = None if on_behalf_of_holder else _check_owner(row, agent)
         if owner_err:
             return owner_err
+        # Born-closed / terminal card (episodic record, 2026-09-30 dispatcher-race
+        # fix): the work was performed by the creating session (cron briefings) or
+        # already settled. A report here is audit-trail close-out, NOT a
+        # completion to route — route_result would escalate it to 'review' and
+        # the dispatcher's review lane would spawn a duplicate worker on work
+        # that is already delivered. Keep it done; stamp result + reviewed_at.
+        if passed and "status" in row.keys() and row["status"] == "done":
+            now = _now()
+            conn.execute(
+                "UPDATE tasks SET status = 'done', result = ?, completed_at = ?, "
+                "reviewed_at = ?, claim_lock = NULL, claim_expires = NULL, "
+                "progress_pct = 100, consecutive_failures = 0 WHERE id = ?",
+                (result, now, now, task_id),
+            )
+            close_run(conn, task_id, "done", "completed", summary=result)
+            _log(conn, task_id, "result_reported",
+                 {"agent": who, "passed": passed, "artifacts": artifacts or [],
+                  "decision": "born_done",
+                  "reason": "terminal episodic record — result recorded, no review routing"})
+            conn.commit()
+            return {
+                "status": "done",
+                "task_id": task_id,
+                "routed": "born_done",
+                "reason": "terminal record stays done (episodic close-out)",
+                "reviewed": True,
+            }
         # Phase 0 (item 3): a FAILED result is not a completion. Previously
         # passed=False still fell through to status='done', pct=100, and
         # consecutive_failures=0 — silently marking failed work done AND resetting
@@ -448,15 +485,32 @@ def report_result(task_id: str, result: str, passed: bool = True,
         conn.close()
 
 
-def report_blocked(task_id: str, reason: str, agent: Optional[str] = None) -> dict:
+def report_blocked(task_id: str, reason: str, agent: Optional[str] = None,
+                   *, operator: bool = False) -> dict:
     """An agent hits a wall. ALWAYS escalates to the operator's Inbox — a
     blocked task (any owner) routes to My Work / Inbox in the board. Releases
-    the claim so the work isn't stuck behind a dead lock (PRD §7/§8)."""
+    the claim so the work isn't stuck behind a dead lock (PRD §7/§8).
+
+    An agent may block the task it holds, or one nobody holds. It may not block
+    a task another agent is working on (that released the other agent's claim
+    and closed its run), nor one the operator already accepted (that moved
+    finished work back into the Inbox). `operator=True` is the dashboard's own
+    board and Today actions, which move any card on purpose and send no agent."""
     conn = db.get_conn()
     try:
-        row = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if row is None:
             return {"status": "error", "error": "task not found"}
+        if not operator:
+            owner_err = _check_owner(row, agent)
+            if owner_err:
+                return owner_err
+            keys = row.keys()
+            if (row["status"] == "done" and "reviewed_at" in keys
+                    and row["reviewed_at"] is not None):
+                return {"status": "error",
+                        "error": "task was already accepted; an agent cannot move it back to "
+                                 "blocked — open a new task or ask the operator to reopen it"}
         conn.execute(
             "UPDATE tasks SET status = 'blocked', last_failure_error = ?, "
             "claim_lock = NULL, claim_expires = NULL WHERE id = ?",

@@ -1271,9 +1271,20 @@ def _mark_money(deal_id: str, column: str, *, event: str, require: Optional[str]
             return {"status": "already_" + event, "deal_id": deal_id,
                     column: deal[column]}
         now = _now()
-        conn.execute(
-            f"UPDATE deals SET {column} = COALESCE({column}, ?), updated_at = ? "
-            f"WHERE id = ?", (now, now, deal_id))
+        # The stamp is the claim. The read above is not enough on its own: two
+        # callers can both read NULL (the route is a sync def, so two requests
+        # run on two threads), and the second would then run `after` — which
+        # overwrites the collected amount — and log a second money event.
+        # Only the caller whose UPDATE changes the row goes on.
+        won = conn.execute(
+            f"UPDATE deals SET {column} = ?, updated_at = ? "
+            f"WHERE id = ? AND {column} IS NULL", (now, now, deal_id)).rowcount
+        if not won:
+            conn.rollback()
+            stamped = conn.execute(
+                f"SELECT {column} FROM deals WHERE id = ?", (deal_id,)).fetchone()
+            return {"status": "already_" + event, "deal_id": deal_id,
+                    column: stamped[column] if stamped else None}
         extra = after(conn, dict(deal), now) if after else {}
         _log(conn, deal_id, event,
              {"value": deal["value"], "currency": deal["currency"],

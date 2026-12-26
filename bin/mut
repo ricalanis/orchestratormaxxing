@@ -33,6 +33,25 @@ reports, per mutant, any path that changed during the run — it never deletes t
 (the tree is shared), and it degrades to "guard unavailable/off" rather than
 silently claiming clean.
 
+Isolation (--isolate, Linux, opt-in — lq-9ada1420): detection reports an escaped
+write after it happened; --isolate PREVENTS it. Every contract run (baseline and
+each mutant) executes under `bwrap --dev-bind / / --ro-bind <git-root> <git-root>`, so
+the whole worktree is read-only to the mutant while /tmp, $HOME and the rest stay
+writable. A linked worktree's git metadata lives OUTSIDE its top level, so the
+git dir and common dir are bound read-only too (else a mutant could still rewrite
+refs/objects/config). A write into any of them fails with EROFS instead of
+landing. Scope, deliberately: the repo only — paths outside it, and the targets of
+symlinks that point out of it, stay writable (that is where contracts keep their
+sandboxes; protecting them is a job for the contract's own tmpdir). Two refusals
+(exit 2), because an isolation mode that degrades quietly is worse than none:
+  - no usable bwrap / not Linux / src outside a git worktree -> refuse, never run
+    unisolated under a flag that promised isolation;
+  - the PRISTINE contract must pass inside the sandbox first. A contract that
+    legitimately writes into the repo would fail every mutant for the sandbox's
+    reason, reading as score 1.0 — a false green. Measure it or refuse.
+No portable macOS equivalent exists; there the flag refuses and detection stays
+the ceiling.
+
 Python backend only (AST operators); other languages: future backends.
 """
 import argparse
@@ -40,6 +59,7 @@ import ast
 import copy
 import os
 import signal
+import shutil
 import subprocess
 import sys
 import time
@@ -266,16 +286,81 @@ def _terminate_active_contracts():
     return failed
 
 
-def _spawn_contract(cmd, env):
-    """Spawn and register atomically with respect to handled termination signals."""
+def _pre_exec_unblock_handled():
+    """Unblock the handled signals in the child before exec.
+
+    The parent blocks SIGTERM/INT/HUP around Popen+registration so that a signal
+    arriving in that window cannot run cleanup while the child process exists
+    but is not yet tracked. Because the signal mask is inherited across exec,
+    the contract child would inherit the same blocked set and its graceful TERM
+    handlers could not run. Restore the mask to the child's benefit only for the
+    signals mut itself handles; other masks the caller may carry are preserved.
+    """
+    if hasattr(signal, "pthread_sigmask"):
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, _HANDLED_SIGNALS)
+
+
+def isolation_roots(path):
+    """Worktree top level + git dir + common dir, absolute, nested ones dropped.
+    None when `path` is not inside a git worktree."""
+    d = os.path.dirname(os.path.abspath(path)) or "."
+    try:
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute",
+                            "--show-toplevel", "--git-dir", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=10)
+    except Exception:
+        return None
+    dirs = [x for x in r.stdout.splitlines() if x.strip()]
+    if r.returncode != 0 or len(dirs) != 3:
+        return None
+    dirs = sorted({os.path.realpath(x) for x in dirs}, key=len)
+    roots = []
+    for x in dirs:
+        if not any(x == k or x.startswith(k.rstrip(os.sep) + os.sep) for k in roots):
+            roots.append(x)
+    return roots
+
+
+def isolation_wrap(roots):
+    """argv prefix that runs a contract with every path in `roots` read-only, or
+    None if this host cannot provide it. Probed for real: a bwrap binary that
+    exists but is denied user namespaces (AppArmor, containers) must read as
+    unavailable."""
+    if not sys.platform.startswith("linux"):
+        return None
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        return None
+    # --dev-bind, not --bind: --bind remounts / nodev, so /dev/null turns EACCES and
+    # any contract that silences output fails pristine (lq-c65d27e3). Host devices
+    # are no wider than an unisolated run; the ro-binds below still apply.
+    wrap = [bwrap, "--dev-bind", "/", "/"]
+    for root in roots:
+        wrap += ["--ro-bind", root, root]
+    try:
+        probe = subprocess.run(wrap + ["/bin/sh", "-c", "true"],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    except Exception:
+        return None
+    return wrap if probe.returncode == 0 else None
+
+
+def _spawn_contract(cmd, env, wrap=None):
+    """Spawn and register atomically with respect to handled termination signals.
+
+    `wrap` (from isolation_wrap) keeps the process-group contract intact: bwrap
+    without --new-session/--unshare-pid stays in the session group we create, so
+    _terminate_contract's killpg still reaches every descendant."""
     old_mask = None
     if hasattr(signal, "pthread_sigmask"):
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, _HANDLED_SIGNALS)
+    argv, use_shell = (cmd, True) if wrap is None else (wrap + ["/bin/sh", "-c", cmd], False)
     try:
         proc = subprocess.Popen(
-            cmd, shell=True, stdin=subprocess.DEVNULL,
+            argv, shell=use_shell, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=env, start_new_session=True,
+            preexec_fn=_pre_exec_unblock_handled,
         )
         _ACTIVE_CONTRACTS[proc.pid] = proc
         return proc
@@ -438,7 +523,7 @@ def debris_ignore_set(root, src_abs):
     return ig
 
 
-def run_test(cmd, timeout, src=None):
+def run_test(cmd, timeout, src=None, wrap=None):
     """Return 'survived' | 'killed' | 'timeout'.
 
     Clears __pycache__ and disables bytecode writing so the mutant's source is
@@ -453,7 +538,7 @@ def run_test(cmd, timeout, src=None):
     verdict = None
     cleanup_failed = []
     try:
-        proc = _spawn_contract(cmd, env)
+        proc = _spawn_contract(cmd, env, wrap)
         try:
             proc.communicate(timeout=timeout)
             verdict = "survived" if proc.returncode == 0 else "killed"
@@ -532,9 +617,23 @@ def main():
     p.add_argument("--max-survivors", type=int, default=20, help="survivors to print (true count always reported)")
     p.add_argument("--timeout", type=float, default=30.0, help="per-mutant test timeout (s); timeout = killed")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--isolate", action="store_true",
+                   help="Linux: run every contract under bwrap with the git worktree "
+                        "read-only, so a mutant cannot write into the repo (exit 2 if unavailable)")
     args = p.parse_args()
 
     src_abs = os.path.abspath(args.src)
+    wrap, isolation = None, "off"
+    if args.isolate:
+        # Decided BEFORE the lock/backup exist: a refused isolation touches nothing.
+        iso_roots = isolation_roots(args.src)
+        if not iso_roots:
+            refuse(f"--isolate protects the git worktree, and {args.src} is not in one")
+        wrap = isolation_wrap(iso_roots)
+        if wrap is None:
+            refuse("--isolate needs a working bwrap on Linux (not found, not Linux, or "
+                   "user namespaces denied); refusing rather than running unisolated")
+        isolation = "bwrap ro:" + ",".join(iso_roots)
     lock_path, backup_path = acquire_src_lock(src_abs)
 
     import atexit
@@ -638,6 +737,18 @@ def main():
         sampled_note = f" · sampled {len(sites)}/{total}"
         sys.stderr.write(f"[mut: sampling {len(sites)} of {total} mutants in scope]\n")
 
+    if wrap is not None:
+        # The source on disk is still pristine here. If the contract cannot pass
+        # inside the sandbox, every mutant would be "killed" by the sandbox itself.
+        try:
+            baseline = run_test(args.test, args.timeout, src=args.src, wrap=wrap)
+        except ContractCleanupError as exc:
+            refuse(str(exc))
+        if baseline != "survived":
+            refuse(f"--isolate: the UNMUTATED contract does not pass inside the sandbox "
+                   f"({baseline}) — it likely writes into the read-only worktree. Every "
+                   "mutant would read as killed; fix the contract's write paths or drop --isolate")
+
     sys.stderr.write(f"[mut: running {len(sites)} mutants × `{args.test}` (serial)]\n")
 
     # ── debris guard ─────────────────────────────────────────────────────────
@@ -674,7 +785,7 @@ def main():
                 continue
             open(args.src, "w", encoding="utf-8").write(shebang + banner + mutant)
             try:
-                verdict = run_test(args.test, args.timeout, src=args.src)
+                verdict = run_test(args.test, args.timeout, src=args.src, wrap=wrap)
             except ContractCleanupError as exc:
                 refuse(str(exc))
             if verdict in ("killed", "timeout"):
@@ -713,7 +824,7 @@ def main():
             "total_in_scope": total, "valid": valid, "killed": killed,
             "survived": len(survivors), "invalid": invalid, "score": round(score, 3),
             "threshold": args.threshold, "passed": passed, "survivors": survivors,
-            "debris_guard": debris_guard, "debris": debris,
+            "debris_guard": debris_guard, "debris": debris, "isolation": isolation,
         }, indent=2))
         return 0 if passed else 1
 
@@ -723,6 +834,8 @@ def main():
     print(f'# mut  src={args.src}  test="{args.test}"  scope={scope_label}')
     print(f"# {valid} mutants · {killed} killed · {len(survivors)} survived{inv}{sampled_note} "
           f"· score {score:.2f} (thr {args.threshold:.2f}) → {verdict}{review}")
+    if wrap is not None:
+        print(f"# isolation: {isolation} (contracts ran with these paths mounted read-only)")
     print("SURVIVORS")
     if not survivors:
         print("(none — contract killed every mutant)")

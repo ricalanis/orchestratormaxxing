@@ -1,0 +1,39 @@
+{
+ "argv": [
+  "--cases",
+  "{SANDBOX}/cases.json",
+  "--out",
+  "{SANDBOX}/out",
+  "--n",
+  "1",
+  "--json",
+  "--repo",
+  "{REPO}"
+ ],
+ "expect": {
+  "exit": [
+   1
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_has": [
+   "\"reason\": \"unparseable answer\"",
+   "\"status\": \"complete\""
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "cases.json": "[{\"id\": \"c1\", \"source\": \"synthetic\", \"kind\": \"case\", \"prompt\": \"lista la cola\", \"expect\": {\"tool\": \"loop-queue\", \"required_args\": [\"list\"], \"forbidden_args\": [\"add\"]}}, {\"id\": \"c2\", \"source\": \"synthetic\", \"kind\": \"control\", \"prompt\": \"audita la memoria\", \"expect\": {\"tool\": \"mem-audit\", \"required_args\": [], \"forbidden_args\": []}}]",
+  "model-output.txt": "expand:[\"{\\\"tool\\\": \\\"loop-queue\\\", \\\"args\\\": \", [\"[\", 100000], [\"]\", 100000], \"}\"]"
+ },
+ "id": "tool-use-eval-grade-reply-deep-nesting-01",
+ "kinds": [
+  "deep-nesting"
+ ],
+ "note": "a reply nested too deeply fails its case and the run completes",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/tool-use-eval"
+}

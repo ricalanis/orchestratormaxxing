@@ -1,0 +1,23 @@
+{
+ "argv": [
+  "pre"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "agent-guard-pre-deep-nesting-01",
+ "kinds": [
+  "deep-nesting"
+ ],
+ "origin": "synthetic",
+ "stdin": "expand:[\"{\\\"tool_input\\\": \", [\"[\", 100000], [\"]\", 100000], \"}\"]",
+ "surface": "bin/agent-guard"
+}

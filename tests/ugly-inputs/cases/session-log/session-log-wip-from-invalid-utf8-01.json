@@ -1,0 +1,35 @@
+{
+ "argv": [
+  "wip",
+  "set",
+  "--from",
+  "{SANDBOX}/note.md"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "file_has": {
+   "docs/WIP.md": [
+    "Siguiente paso"
+   ]
+  },
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "docs/WIP.md": "# WIP\n_Updated: 2026-12-24 17:49_\n\nSiguiente paso: nada.\n",
+  "note.md": "base64:U2lndWllbnRlIHBhc286IGNhZukg//4gc2XxYWwK"
+ },
+ "id": "session-log-wip-from-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "--from names a file that is not UTF-8",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/session-log"
+}

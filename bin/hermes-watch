@@ -6,6 +6,8 @@ council-proactivity.md). Each watcher is a pure READ of an already-computed dash
 (on-demand perception, never busy-poll) that, when it trips, enqueues a one-line intent via
 `intent-queue add`. It NEVER executes the action — it only proposes. Idempotency + dedup live in
 intent-queue (content-hash), so running this every SessionStart / on a tick is safe and quiet.
+The content hash covers the text, and the text carries the live number, so this tool also skips a
+condition that already has an open or claimed intent (`already_standing`).
 
 The load-bearing split is set DETERMINISTICALLY here (never LLM-inferred) — the safety boundary
 the proactive round obeys:
@@ -47,11 +49,48 @@ def _intent_queue_bin():
     return sib if os.path.isfile(sib) else "intent-queue"
 
 
+def _iq_cmd():
+    iq = _intent_queue_bin()
+    return [sys.executable, iq] if iq.endswith("intent-queue") and os.path.isfile(iq) else [iq]
+
+
+def standing_intents():
+    """The intents that are open or claimed right now, or None if the queue cannot be read."""
+    rows = []
+    try:
+        for status in ("open", "claimed"):
+            r = subprocess.run(_iq_cmd() + ["list", "--status", status, "--json"],
+                               capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                return None
+            rows += [it for it in json.loads(r.stdout) if isinstance(it, dict)]
+    except Exception:
+        return None
+    return rows
+
+
+def already_standing(signal, standing):
+    """Is this condition already an open (or claimed) intent?
+
+    intent-queue dedupes on the intent TEXT, and the text carries the live reading (a rate, a
+    ratio, hours waited). The same standing condition therefore hashed to a new id whenever the
+    number moved, and one slow cycle became a row per reading. The condition is the kind, plus
+    `same_as` where one kind can stand for several things at once (one velocity gap per cycle).
+    An unreadable queue (None) covers nothing: the signal is enqueued as before rather than lost.
+    """
+    same_as = signal.get("same_as")
+    for it in standing or []:
+        if it.get("kind") != signal["kind"]:
+            continue
+        if not same_as or same_as in (it.get("intent") or ""):
+            return True
+    return False
+
+
 def enqueue(intent, kind, urgency, load_bearing, dry):
     if dry:
         return True
-    iq = _intent_queue_bin()
-    cmd = [sys.executable, iq] if iq.endswith("intent-queue") and os.path.isfile(iq) else [iq]
+    cmd = _iq_cmd()
     cmd += ["add", intent, "--kind", kind, "--source", "hermes-watch", "--urgency", str(urgency)]
     if load_bearing:
         cmd.append("--load-bearing")
@@ -84,6 +123,8 @@ def watch(base):
             if rate < 0.60:
                 signals.append({
                     "kind": "velocity-gap", "load_bearing": True, "urgency": 2,
+                    # the whole phrase, so cycle "W3" is not taken for cycle "W36"
+                    "same_as": f"active cycle {active.get('name','?')} delivery-rate ",
                     "intent": (f"active cycle {active.get('name','?')} delivery-rate "
                                f"{rate:.0%} (<60%) — re-scope the cycle with the operator")})
 
@@ -141,8 +182,11 @@ def main():
     args = ap.parse_args()
 
     signals = watch(args.url)
+    standing = None if args.dry_run else standing_intents()
     added = 0
     for s in signals:
+        if already_standing(s, standing):
+            continue  # same condition, new reading: the open intent already asks for it
         if enqueue(s["intent"], s["kind"], s["urgency"], s["load_bearing"], args.dry_run):
             added += 1
 
