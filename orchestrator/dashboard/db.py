@@ -257,8 +257,17 @@ class Task:
         return "other"
 
     @property
-    def age_seconds(self) -> float:
-        return time.time() - self.created_at
+    def age_seconds(self) -> Optional[float]:
+        # created_at is an epoch column, but the board is a firehose: one row
+        # with a non-numeric created_at (t_80fafbb0, 2026-10: a swapped
+        # created_at/created_by insert) used to raise TypeError inside
+        # to_dict() and 500 EVERY /api/tasks call. Coerce instead of raising —
+        # a corrupt row degrades to a null age on its own card, never the
+        # whole endpoint.
+        try:
+            return time.time() - self.created_at
+        except TypeError:
+            return None
 
     def to_dict(self) -> dict:
         d = asdict(self)

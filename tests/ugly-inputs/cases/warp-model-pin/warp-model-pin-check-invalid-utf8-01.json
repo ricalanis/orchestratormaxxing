@@ -1,0 +1,34 @@
+{
+ "argv": [
+  "--check"
+ ],
+ "dirs": [
+  "warp"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/orchestratormaxxing/warp-model.conf": "# pin\nfrom-conf-id\n",
+  "warp/settings.toml": "base64:W3Rlcm1pbmFsXQpvc2M1Ml9jbGlwYm9hcmRfYWNjZXNzID0gIndyaXRlX29ubHkiCgpbYWdlbnRzLmV4ZWN1dGlvbl9wcm9maWxlc10KClthZ2VudHMuZXhlY3V0aW9uX3Byb2ZpbGVzLmRlZmF1bHRdCmFwcGx5X2NvZGVfZGlmZnMgPSAiYWdlbnRfZGVjaWRlgHMiCmJhc2VfbW9kZWwgPSAiYXV0by1nZW5pdXMiCm5hbWUgPSAiRGVmYXVsdCIKCltwcml2YWN5XQpjdXN0b21fc2VjcmV0X3JlZ2V4X2xpc3QgPSBbCiAgeyBuYW1lID0gIklQdjQiLCBwYXR0ZXJuID0gJ2FcYicgfSwKICB7CiAgICBuYW1lID0gIklQdjYiLAogICAgcGF0dGVybiA9ICdiXGInLAogIH0sCl0KClthY2NvdW50XQppc19zZXR0aW5nc19zeW5jX2VuYWJsZWQgPSB0cnVlCg==",
+  "warp/user_preferences.json": "{\"prefs\": {\"AvailableLLMs\": \"{\\\"agent_mode\\\": {\\\"default_id\\\": \\\"auto-genius\\\", \\\"choices\\\": [{\\\"id\\\": \\\"auto\\\"}, {\\\"id\\\": \\\"auto-genius\\\"}, {\\\"id\\\": \\\"glm-5.2-fireworks\\\"}]}}\"}}"
+ },
+ "id": "warp-model-pin-check-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "the ugliness is in settings.toml",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/warp-model-pin"
+}

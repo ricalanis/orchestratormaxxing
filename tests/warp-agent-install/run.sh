@@ -5,6 +5,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 HOME_DIR="$TMP/home"
+# Exercise the fixture's Warp settings and workflows even on XDG-configured hosts.
+unset XDG_CONFIG_HOME XDG_DATA_HOME
 STUBS="$TMP/stubs"
 mkdir -p "$HOME_DIR/.codex" "$HOME_DIR/.claude" "$HOME_DIR/.config/opencode" "$STUBS"
 PYTHON3_BIN="$(command -v python3)"
@@ -27,10 +29,14 @@ cat > "$HOME_DIR/.claude/settings.json" <<'JSON'
   "unrelated": {"keep": true},
   "hooks": {
     "SessionStart": [
-      {"hooks": [{"type": "command", "command": "printf unrelated"}]},
+      {"hooks": [{"type": "command", "command": "printf unrelated"},
+                  {"type": "command", "command": "memoryctl brief --max-bytes 12000 2>/dev/null; true"},
+                  {"type": "command", "command": "session-log tail 2>/dev/null; true"}]},
       {"hooks": [{"type": "command", "command": "bash /old/repo/orchestrator/hooks/tmux-stamp.sh"}]}
     ],
-    "Stop": [{"hooks": [{"type": "command", "command": "python3 /old/repo/orchestrator/hooks/orch-notify.py"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "python3 /old/repo/orchestrator/hooks/orch-notify.py"}]},
+             {"hooks": [{"type": "command", "command": "mem-audit; true"},
+                        {"type": "command", "command": "printf stop-unrelated"}]}],
     "Notification": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /old/repo/orchestrator/hooks/orch-notify.py"}]}],
     "PreCompact": [{"hooks": [{"type": "command", "command": "python3 /old/repo/orchestrator/hooks/orch-notify.py"}]}]
   }
@@ -65,11 +71,12 @@ cat > "$STUBS/codex" <<'SH'
 case "$*" in
   'plugin marketplace list --json')
     printf '{"marketplaces":[{"root":"%s"}]}\n' "$STUB_REPO" ;;
-  'plugin list --json')
+  'plugin list --json --marketplace personal')
     printf '{"installed":[{"pluginId":"orchestratormaxxing@personal","installed":true,"enabled":true,"version":"%s"}]}\n' "$STUB_VERSION" ;;
   *) printf '{}\n' ;;
 esac
 SH
+# harness-precondition: tmux stubbed — a fake tmux, never the real binary (C9, tests/harness-skip-protocol)
 cat > "$STUBS/tmux" <<'SH'
 #!/bin/sh
 case "$1" in list-sessions) exit 1 ;; *) exit 0 ;; esac
@@ -114,6 +121,8 @@ export STUB_REPO="$ROOT"
 export STUB_VERSION
 export STUB_LAUNCHCTL_LOG="$TMP/launchctl.log"
 export STUB_LAUNCHCTL_HOME="$HOME_DIR"
+# Disposable installations exercise task skills without provisioning a host.
+export TASK_KIT_OFFLINE=1
 STUB_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' \
   "$ROOT/plugins/orchestratormaxxing/.codex-plugin/plugin.json")"
 
@@ -126,7 +135,30 @@ run_install() {
     }
 }
 
+# Upgrade old owned copies and a direct bridge without touching native data.
+legacy="$HOME_DIR/.claude/projects/$(printf '%s' "$ROOT" | tr / -)/memory"
+oc="$HOME_DIR/.config/opencode/plugins/orchestratormaxxing-memory.js"
+omp="$HOME_DIR/.omp/agent/hooks/pre/orchestratormaxxing-memory.ts"
+mkdir -p "$(dirname "$legacy")" "$(dirname "$oc")" "$(dirname "$omp")"
+ln -s "$ROOT/.agents/memory" "$legacy"
+mkdir -p "$HOME_DIR/.config/opencode/skills/solplan" "$HOME_DIR/.claude/skills/memory" "$HOME_DIR/.codex/agents"
+mkdir -p "$HOME_DIR/.config/opencode/agents" "$HOME_DIR/.config/opencode/skills/kimiplanglmbuild"
+echo custom > "$HOME_DIR/.config/opencode/agents/kimiplan.md"
+echo '{"name":"kimiplanglmbuild","repo":"local://orchestratormaxxing","path":"plugins/orchestratormaxxing/skills/kimiplanglmbuild","managed_by":"orchestratormaxxing/bin/sync-agent-skills"}' > "$HOME_DIR/.config/opencode/skills/kimiplanglmbuild/.orchestratormaxxing-source.json"
+echo custom > "$HOME_DIR/.claude/skills/memory/SKILL.md"
+echo '{"name":"solplan","repo":"local://orchestratormaxxing","path":"plugins/orchestratormaxxing/skills/solplan","managed_by":"orchestratormaxxing/bin/sync-agent-skills"}' > "$HOME_DIR/.config/opencode/skills/solplan/.orchestratormaxxing-source.json"
+printf '%s\n' 'name = "sol-planner"' 'description = "Read-only GPT-6.2 Sol planner at Ultra reasoning with bounded delegation"' > "$HOME_DIR/.codex/agents/sol-planner.toml"
+echo '// orchestratormaxxing — OpenCode governed-memory parity plugin.' > "$oc"
+echo '// orchestratormaxxing — oh-my-pi (omp) governed-memory parity hook.' > "$omp"
 run_install
+[[ ! -L "$legacy" && ! -e "$oc" && ! -e "$omp" ]] || fail 'legacy memory adapters still active'
+mkdir "$legacy"
+echo native > "$legacy/keep"
+if [ "$(uname -s)" = Linux ] && [ -f "$ROOT/deploy/task-kit-fleet.timer" ]; then
+  for unit in task-kit-fleet.timer task-kit-fleet.service; do
+    cmp "$ROOT/deploy/$unit" "$HOME_DIR/.config/systemd/user/$unit" || fail "missing $unit"
+  done
+fi
 test ! -f "$HOME_DIR/.agents/AGENTS.md" || fail 'Warp-less install created global Warp rules'
 case "$(uname -s)" in
   Darwin) WARP_FIXTURE="$HOME_DIR/.warp_cli/settings.toml" ;;
@@ -142,12 +174,21 @@ grep -q 'Frontier orchestrator workers' "$HOME_DIR/.agents/AGENTS.md" || fail 'W
 cp "$HOME_DIR/.agents/AGENTS.md" "$TMP/warp-global-rules"
 run_install
 cmp "$TMP/warp-global-rules" "$HOME_DIR/.agents/AGENTS.md" || fail 'Warp rules reinstall not idempotent'
+# Claude-only working rules. Leaks are checked first so that a leak fails as a leak.
+for other in "$HOME_DIR/.codex/AGENTS.md" "$HOME_DIR/.config/opencode/AGENTS.md" \
+  "$HOME_DIR/.agents/AGENTS.md" "$HOME_DIR/.config/orchestratormaxxing/warp-global-rules.md"; do
+  [ -f "$other" ] || fail "expected global file missing: $other"
+  ! grep -qE 'Claude working rules|Run the full suite once' "$other" || fail "Claude-only rules leaked into $other"
+done
+[ "$(grep -c 'Claude working rules' "$HOME_DIR/.claude/CLAUDE.md")" = 1 ] \
+  || fail 'Claude working rules missing or duplicated in the Claude global file'
 test -f "$HOME_DIR/.codex/agents/astra-planner.toml" || fail 'Astra planner not deployed'
 mkdir -p "$TMP/first"
 for path in \
   "$HOME_DIR/.codex/config.toml" \
   "$HOME_DIR/.codex/hooks.json" \
   "$HOME_DIR/.claude/settings.json" \
+  "$HOME_DIR/.claude/CLAUDE.md" \
   "$HOME_DIR/.tmux.conf" \
   "$HOME_DIR/.bashrc" \
   "$HOME_DIR/.zshrc"; do
@@ -159,6 +200,7 @@ for path in \
   "$HOME_DIR/.codex/config.toml" \
   "$HOME_DIR/.codex/hooks.json" \
   "$HOME_DIR/.claude/settings.json" \
+  "$HOME_DIR/.claude/CLAUDE.md" \
   "$HOME_DIR/.tmux.conf" \
   "$HOME_DIR/.bashrc" \
   "$HOME_DIR/.zshrc"; do
@@ -169,6 +211,7 @@ if ! cmp -s "$TMP/first.sha" "$TMP/second.sha"; then
     "$HOME_DIR/.codex/config.toml" \
     "$HOME_DIR/.codex/hooks.json" \
     "$HOME_DIR/.claude/settings.json" \
+    "$HOME_DIR/.claude/CLAUDE.md" \
     "$HOME_DIR/.tmux.conf" \
     "$HOME_DIR/.bashrc" \
     "$HOME_DIR/.zshrc"; do
@@ -222,6 +265,24 @@ commands = [
     for hook in group.get("hooks", [])
 ]
 assert commands.count('printf unrelated') == 1
+assert commands.count("printf stop-unrelated") == 1
+assert (home / ".claude/skills/memory/SKILL.md").read_text().strip() == "custom"
+assert not (home / ".config/opencode/skills/solplan").exists()
+assert not (home / ".codex/agents/sol-planner.toml").exists()
+planner = tomllib.loads((home / ".codex/agents/astra-planner.toml").read_text())
+assert (planner["model"], planner["model_reasoning_effort"]) == ("gpt-6.3-astra", "max")
+assert not (home / ".config/opencode/skills/kimiplanglmbuild").exists()
+assert (home / ".config/opencode/agents/kimiplan.md").read_text().strip() == "custom"
+assert not list((home / ".claude/commands").glob("kimiplan*"))
+oc = json.loads((home / ".config/opencode/opencode.json").read_text())
+assert oc["agent"]["plan"]["disable"] is True
+assert oc["agent"]["deepseekv4-coder"]["model"] == "ollama-cloud/deepseek-v4.1-flash:1214"
+assert not any(tool in c for c in commands for tool in ("memoryctl", "mem-audit", "session-log"))
+assert not (home / ".config/opencode/plugins/orchestratormaxxing-memory.js").exists()
+assert not (home / ".omp/agent/hooks/pre/orchestratormaxxing-memory.ts").exists()
+native = home / ".claude/projects" / str(pathlib.Path(sys.argv[2]).resolve()).replace("/", "-") / "memory"
+assert (native / "keep").read_text().strip() == "native"
+assert "Code as memory" in (home / ".codex/AGENTS.md").read_text()
 assert not any("orchestrator/hooks/orch-notify.py" in c or
                "orchestrator/hooks/tmux-stamp.sh" in c for c in commands), commands
 for event in ("session_start", "prompt_submit", "stop", "permission_request"):
@@ -286,13 +347,21 @@ for rc in (home / ".bashrc", home / ".zshrc"):
     assert text.count("# >>> orchestratormaxxing:c-command >>>") == 1
     assert text.count("warp-recovery.sh") == 2
 
-names = ["warp-agent-event", "warp-agent-recovery", "codex-stop-hook", "tmux-send", "o"]
-if (pathlib.Path(sys.argv[2]) / "install-fleet.sh").is_file():   # fleet bridges ship only from the private half
-    names += ["gpu-agent", "harness-remote"]
+root = pathlib.Path(sys.argv[2])
+names = ["warp-agent-event", "warp-agent-recovery", "codex-stop-hook", "tmux-send", "o",
+         "agent-done-notify", "attention-budget", "hermes-watch", "intent-queue", "model-priors"]
+if (root / "install-fleet.sh").is_file():
+    names += ["gpu-agent", "harness-remote", "worker-path-bench"]
+    score = home / ".local/share/orchestratormaxxing/worker-path-bench/score.py"
+    assert score.read_bytes() == (root / "experiments/worker-path-bench/score.py").read_bytes()
+else:
+    assert not (home / ".local/bin/worker-path-bench").exists()
 for name in names:
     deployed = home / ".local/bin" / name
-    assert deployed.is_file()
-    assert deployed.stat().st_mode & 0o111
+    assert deployed.is_file() and deployed.stat().st_mode & 0o111, name
+    assert deployed.read_bytes() == (root / "bin" / name).read_bytes(), name
+priors = home / ".config/orchestratormaxxing/model-priors.json"
+assert priors.read_bytes() == (root / "knowledge/model-priors.json").read_bytes()
 
 for name in ("warp-recovery.sh", "claude-c.sh", "codex-g.sh", "opencode-o.sh"):
     deployed = home / ".config/orchestratormaxxing" / name

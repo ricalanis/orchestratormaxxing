@@ -5,15 +5,15 @@ Ollama Cloud catalog (https://ollama.com/v1/models).
 
 - Reads the API key from OpenCode's auth store (~/.local/share/opencode/auth.json,
   provider "ollama-cloud") — no secret in this script or in opencode.json.
-- Adds models that are newly available, prunes ones that disappeared, and
-  PRESERVES any curated display names / context limits you already set.
+- Adds newly available models, prunes retired ones and updates context limits
+  from the published catalog. Preserves curated names and output caps.
 - Backs up opencode.json before writing.
 
 Usage:
     bin/oll-sync           # sync + write
     bin/oll-sync --dry-run # show what would change, write nothing
 """
-import json, os, ssl, sys, urllib.request, urllib.error, shutil
+import argparse, json, os, ssl, sys, urllib.request, urllib.error, shutil
 
 OPENCODE_JSON = os.path.expanduser("~/.config/opencode/opencode.json")
 AUTH_JSON     = os.path.expanduser("~/.local/share/opencode/auth.json")
@@ -27,10 +27,11 @@ EXCLUDE = set()
 
 # nice display names for known families (fallback = the raw id)
 PRETTY = {
-    "glm-5.3": "GLM-5.3", "glm-5.3-flash": "GLM-5.3 Flash",
+    "glm-5.4": "GLM-5.4", "glm-5.3": "GLM-5.3", "glm-5.3-flash": "GLM-5.3 Flash",
     "glm-5.2": "GLM-5.2", "glm-5.1": "GLM-5.1", "glm-5": "GLM-5",
     "deepseek-v4-pro": "DeepSeek V4 Pro", "deepseek-v4-flash": "DeepSeek V4 Flash",
     "deepseek-v3.2": "DeepSeek V3.2", "deepseek-v3.1:671b": "DeepSeek V3.1 671B",
+    "kimi-k3.1-pro": "Kimi K3.1 Pro", "minimax-m3.1-flash": "MiniMax M3.1 Flash",
     "kimi-k3": "Kimi K3", "kimi-k2.7-code": "Kimi K2.7 Code", "kimi-k2.6": "Kimi K2.6", "kimi-k2-thinking": "Kimi K2 Thinking", "kimi-k2.5": "Kimi K2.5",
     "qwen3-next:80b": "Qwen3 Next 80B",
     "minimax-m3": "MiniMax M3", "minimax-m2.7": "MiniMax M2.7",
@@ -47,12 +48,16 @@ DEFAULT_OUTPUT = 32768
 
 def load_catalog(path=None):
     """Read bin/model-catalog's cache. Missing/unreadable -> None, never a guess."""
-    path = path or os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "knowledge", "model-catalog.json")
+    if path is None:
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        knowledge = os.path.join(repo, "knowledge")
+        path = (os.path.join(knowledge, "model-catalog.json")
+                if os.path.isdir(knowledge) else
+                os.path.expanduser("~/.config/orchestratormaxxing/model-catalog.json"))
     try:
-        return json.load(open(path))
-    except Exception:
+        with open(path) as source:
+            return json.load(source)
+    except (OSError, ValueError):
         return None
 
 
@@ -96,7 +101,9 @@ def ctx_for(mid):
     """LEGACY family guess. Retained only as the last-resort fallback for a model
     the published catalog does not cover, and every use is announced on stderr —
     a guess that cannot be seen is how the 200K regression survived for weeks."""
-    if mid.split("/")[-1].split(":")[0] == "kimi-k3": return (1_000_000, 32768)
+    key = mid.split("/")[-1].split(":")[0]
+    if key in {"kimi-k3.1-pro", "kimi-k3"}: return (1_000_000, 32768)
+    if key == "minimax-m3.1-flash": return (976_000, 32768)
     if "gemini-3-flash" in mid:            return (1_000_000, 65536)
     if "minimax-m3" in mid:                return (1_000_000, 131072)   # frontier code, 1M ctx, multimodal
     if "deepseek-v4-flash" in mid:         return (1_000_000, 32768)   # 1M ctx per library page (2026-08-11)
@@ -136,7 +143,9 @@ def live_models(key):
 
 
 def main():
-    dry = "--dry-run" in sys.argv
+    parser = argparse.ArgumentParser(description="Sync OpenCode's Ollama Cloud models.", allow_abbrev=False)
+    parser.add_argument("--dry-run", action="store_true", help="report changes without writing")
+    dry = parser.parse_args().dry_run
     cfg = json.load(open(OPENCODE_JSON))
     prov = cfg.setdefault("provider", {}).get(PROVIDER)
     if not prov:

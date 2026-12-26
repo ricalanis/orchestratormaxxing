@@ -17,7 +17,7 @@ worktree. Exit codes: `0` ok · `1` error · `2` missing prerequisite, the messa
 names the fix (`task-workspace install-wt` for `wt`, `install-fleet.sh` for
 `coder-ws`) · `3` refused.
 
-**Launchers.** `c -wt`, `g -wt`, `o -wt` (aliases of `-W worktree`; `-c`/`--container` = `-W container`) (and
+**Launchers.** `c -wt`, `g -wt`, `o -wt` (aliases of `-W worktree`); `-c`/`--container` = the container on THIS machine, `-hc`/`--hosted-container` = the GPU box's container from anywhere (both create/start it on demand through `coder-ws ensure`) (and
 `-W container`) call `resolve` and start the session inside the printed path;
 the tmux session is named `<base>-wt` / `<base>-ws`. Do not `cd` into a
 worktree that a launcher did not create for this task. The dashboard's Codex

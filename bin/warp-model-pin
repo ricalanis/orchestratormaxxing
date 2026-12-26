@@ -106,47 +106,18 @@ def catalog_ids():
             for c in m.get("choices", []) if isinstance(c, dict)}
 
 
-def discover_endpoint_model(catalog):
-    """Most recent model id that is neither a catalog entry nor a Warp router.
-
-    A custom inference endpoint's models are the only ids satisfying both, so
-    "used it, but Warp does not list it" identifies the endpoint without needing the
-    endpoint config, which lives in the OS keychain and the account, never on disk.
-    """
-    if not os.path.exists(DB):
-        return None
-    try:
-        con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return None
-    try:
-        rows = con.execute(
-            "select model_id from ai_queries "
-            "where model_id is not null and model_id != '' order by start_ts desc"
-        ).fetchall()
-    except sqlite3.Error:
-        return None
-    finally:
-        con.close()
-    for (mid,) in rows:
-        if mid in catalog or any(mid.startswith(p) for p in ROUTER_PREFIXES):
-            continue
-        return mid
-    return None
-
-
 def policy_default():
     """The harness's canonical default model, read from bin/oll — the single matrix.
 
     Same source `zed-setup` reads, so Warp and Zed cannot drift apart: changing
-    DEFAULT_MODEL in one place re-aims both hosts on their next pin.
+    OLLAMA_DEFAULT_MODEL in one place re-aims both hosts on their next pin.
     """
     here = os.path.dirname(os.path.abspath(__file__))
     for cand in (os.path.join(here, "oll"), os.path.expanduser("~/.local/bin/oll")):
         if os.path.exists(cand):
             import runpy
             try:
-                return runpy.run_path(cand).get("DEFAULT_MODEL")
+                return runpy.run_path(cand).get("OLLAMA_DEFAULT_MODEL")
             except Exception:
                 continue
     return None
@@ -174,8 +145,7 @@ def endpoint_uuid_map():
             import runpy
             try:
                 pol = runpy.run_path(cand)
-                known = set(pol.get("NORMAL_WORKER_MODELS", ()))
-                known |= {r["model"] for r in pol.get("STATEFUL_ROUTES", {}).values()}
+                known = set(pol.get("OLLAMA_WORKER_MODELS", ()))
                 break
             except Exception:
                 continue
@@ -224,26 +194,31 @@ def endpoint_uuid_map():
 def resolve_target():
     """(warp_model_id, source) or (None, reason).
 
-    Order: explicit conf → the Warp UUID bound to the harness DEFAULT_MODEL →
+    Order: explicit conf → the Warp UUID bound to the harness OLLAMA_DEFAULT_MODEL →
     refuse. It resolves the POLICY model, not "whatever was used last": aligning
     Warp with Zed is the point, and "last used" would silently keep whatever the
     picker happened to be on.
     """
     if os.path.exists(CONF):
-        with open(CONF, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    return line, f"config ({CONF})"
+        # A pin file that cannot be read is refused, never skipped: falling through
+        # would pin the policy default over an explicit choice.
+        try:
+            with open(CONF, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        return line, f"config ({CONF})"
+        except (OSError, UnicodeDecodeError) as exc:
+            return None, f"cannot read {CONF} ({exc})"
 
     want = policy_default()
     if not want:
-        return None, "could not read DEFAULT_MODEL from bin/oll"
+        return None, "could not read OLLAMA_DEFAULT_MODEL from bin/oll"
 
     uuids = endpoint_uuid_map()
     matches = sorted(u for u, names in uuids.items() if want in names)
     if len(matches) == 1:
-        return matches[0], f"harness DEFAULT_MODEL {want} (Warp id {matches[0][:8]})"
+        return matches[0], f"harness OLLAMA_DEFAULT_MODEL {want} (Warp id {matches[0][:8]})"
     if len(matches) > 1:
         return None, (f"{want} maps to several Warp ids {matches!r} — ambiguous, "
                       f"pin one explicitly in {CONF}")
@@ -414,7 +389,7 @@ def main():
 
     try:
         text = open(SETTINGS, encoding="utf-8").read()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"warp-model-pin: refusing, settings.toml unreadable ({exc}); "
               "file left byte-untouched", file=sys.stderr)
         return EXIT_REFUSE
@@ -457,8 +432,20 @@ def main():
               file=sys.stderr)
         return EXIT_RUNNING
 
+    # A quote or a line break would end the TOML string early; write_settings refuses
+    # the result, so say it here, before anything is written.
+    if '"' in target or target.splitlines() != [target]:
+        print(f"warp-model-pin: refusing, the model id {target!r} ({source}) cannot be "
+              "written as one quoted value; settings.toml left byte-untouched", file=sys.stderr)
+        return EXIT_REFUSE
+
     if args.backup:
-        shutil.copy2(SETTINGS, args.backup)
+        try:
+            shutil.copy2(SETTINGS, args.backup)
+        except OSError as exc:
+            print(f"warp-model-pin: refusing, cannot write the backup ({exc}); "
+                  "settings.toml left byte-untouched", file=sys.stderr)
+            return EXIT_REFUSE
     new, changed = rewrite(text, target)
     write_settings(SETTINGS, new, text)
     print(f"warp-model-pin: pinned {changed} profile(s) "

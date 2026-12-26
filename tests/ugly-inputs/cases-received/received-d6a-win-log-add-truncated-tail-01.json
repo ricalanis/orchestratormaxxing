@@ -1,0 +1,45 @@
+{
+ "argv": [
+  "add",
+  "--class",
+  "class-alpha",
+  "--shape",
+  "single",
+  "--workers",
+  "worker-a",
+  "--delivered"
+ ],
+ "expect": {
+  "adds_records": 1,
+  "exit": [
+   0
+  ],
+  "file_has": {
+   "knowledge/orchestration-wins.jsonl": [
+    "win-fixture1",
+    "class-alpha"
+   ]
+  },
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/orchestration-wins.jsonl": "{\"id\": \"win-fixture1\", \"ts\": \"2026-12-01T00:00:00Z\", \"task_class\": \"class-beta\", \"shape\": \"single\", \"workers\": [\"worker-b\"], \"delivered\": true, \"survivors\": 0}\n{\"id\": \"win-fixture2\", \"ts\": \"2026-12-02T00:00:00Z\", \"task_cl"
+ },
+ "id": "received-d6a-win-log-add-truncated-tail-01",
+ "kinds": [
+  "truncated"
+ ],
+ "note": "variant named in the handoff: the corpus ends in a line cut mid-record; the whole row before it is kept and the new one reads back",
+ "origin": "dataflow-sweep",
+ "received": {
+  "finding": "D6a",
+  "fix": "78b9445 on t3/cleanup-3-6-dataflow-sweep-architecture",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/dataflow-sweep-to-ugly-inputs-6.md"
+ },
+ "stdin": "",
+ "surface": "bin/win-log"
+}

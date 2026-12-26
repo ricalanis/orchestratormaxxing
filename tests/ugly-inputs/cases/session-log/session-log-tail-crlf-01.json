@@ -1,0 +1,27 @@
+{
+ "argv": [
+  "tail",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "docs/WIP.md": "# WIP\n_Updated: 2026-12-24 17:49_\n\nSiguiente paso: nada.\n",
+  "docs/changelog.md": "# Changelog\r\n\r\n## 2026-12-24 07:24 \u2014 feat\r\nPrimera entrada.\r\n\r\n## 2026-12-19 11:25 \u2014 fix\r\nSegunda entrada.\r\n"
+ },
+ "id": "session-log-tail-crlf-01",
+ "kinds": [
+  "crlf"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/session-log"
+}

@@ -1,0 +1,3 @@
+---- MODULE Syntax ----
+Init == (
+====

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""token-ledger — chapter-18 token audit + loop-portfolio ledger.
+"""token-ledger — runtime token USAGE audit (MCP servers connected vs actually called, instruction size) plus the loop-portfolio ledger; reads usage rows and transcripts, never the static tool surface. For the static inventory of what the repo injects into a prompt use context-tax.
 
 The deterministic, re-runnable tool for the two exercises in Orchestra of One,
 chapter 18 ("The Operator's Ledger"):
@@ -20,8 +20,12 @@ leave this tool. Never env, args, command, headers, url, or any other value
 from a .claude.json server entry — on stdout, --json, stderr, or the snapshot.
 
 Usage:
-  token-ledger audit [--json] [--write]
+  token-ledger audit [--json] [--write] [--days N] [--by-tool]
   token-ledger loops [--json] [--write]
+
+--days N widens the transcript window (default 14). --by-tool adds, per MCP server,
+the count of each tool actually called, plus the skills and subagent types invoked —
+names and counts only, never an argument value.
 
 Env: TOKEN_LEDGER_HOME, TOKEN_LEDGER_REPO, TOKEN_LEDGER_NOW (hermetic overrides).
 """
@@ -80,11 +84,15 @@ def _iso(now):
 # --- small helpers ------------------------------------------------------------
 
 def _read_json(path):
+    """The config object in `path`, or None: every caller reads keys from it."""
     try:
         with open(path) as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
+            doc = json.load(f)
+    # ValueError: malformed JSON, bytes that are not UTF-8, an integer over the
+    # digit limit. RecursionError: nested too deeply to decode.
+    except (OSError, ValueError, RecursionError):
         return None
+    return doc if isinstance(doc, dict) else None
 
 def _count_lines(path):
     try:
@@ -130,10 +138,35 @@ def _extract_tool_uses(obj):
                     names.append(name)
     return names
 
-def _scan_transcripts(home, now):
-    """Return (tool_names, files_scanned, unreadable, complete)."""
+def _extract_invocations(obj):
+    """(kind, name) for each Skill / subagent tool_use in a record: the skill or the
+    subagent type it named. Only that one name leaves the record, never the rest of
+    the input."""
+    out = []
+    if not isinstance(obj, dict):
+        return out
+    for source in (obj.get("message"), obj):
+        content = source.get("content") if isinstance(source, dict) else None
+        if not isinstance(content, list):
+            continue
+        for item in content:
+            if not (isinstance(item, dict) and item.get("type") == "tool_use"):
+                continue
+            given = item.get("input") if isinstance(item.get("input"), dict) else {}
+            if item.get("name") == "Skill" and isinstance(given.get("skill"), str):
+                out.append(("skill", given["skill"]))
+            elif item.get("name") in ("Agent", "Task") and isinstance(
+                    given.get("subagent_type"), str):
+                out.append(("agent", given["subagent_type"]))
+    return out
+
+def _scan_transcripts(home, now, days=WINDOW_DAYS, invocations=None):
+    """Return (tool_names, files_scanned, unreadable, complete).
+
+    `invocations`, when a list, also collects (kind, name) pairs from _extract_invocations.
+    """
     projects_dir = os.path.join(home, ".claude", "projects")
-    cutoff_ts = (now - timedelta(days=WINDOW_DAYS)).timestamp()
+    cutoff_ts = (now - timedelta(days=days)).timestamp()
     tool_names, files_scanned, unreadable = [], 0, 0
     complete = True
 
@@ -152,6 +185,7 @@ def _scan_transcripts(home, now):
             if mtime < cutoff_ts:
                 continue
             files_scanned += 1
+            damaged = False
             try:
                 with open(path, "r") as fh:
                     for line in fh:
@@ -162,11 +196,27 @@ def _scan_transcripts(home, now):
                             obj = json.loads(line)
                         except json.JSONDecodeError:
                             continue
+                        except (ValueError, RecursionError):
+                            # A 5000-digit integer or very deep nesting: a whole
+                            # record whose calls, if any, stay unknown.
+                            damaged = True
+                            continue
                         tool_names.extend(_extract_tool_uses(obj))
-            except OSError:
+                        if invocations is not None:
+                            invocations.extend(_extract_invocations(obj))
+            except (OSError, UnicodeDecodeError):
+                damaged = True
+            if damaged:
                 unreadable += 1
                 complete = False
     return tool_names, files_scanned, unreadable, complete
+
+def _tally(names):
+    """{name: count}, most called first, then by name."""
+    counts = {}
+    for name in names:
+        counts[name] = counts.get(name, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 # --- audit --------------------------------------------------------------------
 
@@ -213,7 +263,10 @@ def cmd_audit(args, now):
                         "liveness": "configured"})
 
     # --- transcript scan (A2, A6) ---
-    tool_names, files_scanned, unreadable, complete = _scan_transcripts(home, now)
+    days = args.days
+    invocations = [] if args.by_tool else None
+    tool_names, files_scanned, unreadable, complete = _scan_transcripts(
+        home, now, days, invocations)
 
     mcp_out = []
     for srv in servers:
@@ -225,9 +278,14 @@ def cmd_audit(args, now):
         else:
             called = False
         entry = {"name": srv["name"], "scope": srv["scope"],
-                 "called_last_14d": called, "calls": calls,
+                 "called_in_window": called, "calls": calls,
                  "evidence_source": srv["evidence_source"],
                  "liveness": srv["liveness"]}
+        if days == WINDOW_DAYS:
+            entry["called_last_14d"] = called     # the original key, at its own window
+        if args.by_tool:
+            entry["tool_calls"] = _tally(n[len(srv["prefix"]):] for n in tool_names
+                                         if n.startswith(srv["prefix"]))
         if "tool_prefix" in srv:
             entry["tool_prefix"] = srv["tool_prefix"]
         mcp_out.append(entry)
@@ -258,9 +316,12 @@ def cmd_audit(args, now):
         "claude_md": claude_md,
         "settings": settings,
         "skills": skills,
-        "scan": {"window_days": WINDOW_DAYS, "files_scanned": files_scanned,
+        "scan": {"window_days": days, "files_scanned": files_scanned,
                  "unreadable": unreadable, "complete": complete},
     }
+    if args.by_tool:
+        result["skill_calls"] = _tally(n for kind, n in invocations if kind == "skill")
+        result["agent_calls"] = _tally(n for kind, n in invocations if kind == "agent")
     _emit(result, args, now, "audit", repo)
 
 # --- loops --------------------------------------------------------------------
@@ -283,7 +344,7 @@ def _read_trigger(timer_path):
                           "OnUnitActiveSec=", "OnUnitInactiveSec="):
                     if s.startswith(p):
                         return s
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
     return "unknown"
 
@@ -399,11 +460,17 @@ def _read_mean_round_tokens(repo):
                     continue
                 try:
                     row = json.loads(line)
-                    totals.append(
-                        row.get("input", 0) + row.get("output", 0) +
-                        row.get("cache_read", 0) + row.get("cache_creation", 0))
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
+                if not isinstance(row, dict):
+                    continue
+                counters = [row.get(k, 0) for k in
+                            ("input", "output", "cache_read", "cache_creation")]
+                if all(isinstance(n, (int, float)) for n in counters):
+                    fresh, output, cache_read, cache_creation = counters
+                    totals.append(fresh + output + cache_read + cache_creation)
+    except UnicodeDecodeError:
+        return None  # the rows read before the bad byte are not the file's mean
     except OSError:
         pass
     return sum(totals) / len(totals) if totals else None
@@ -485,7 +552,7 @@ def _print_human(obj, verb):
         print(f"MCP servers ({len(obj['mcp_servers'])}):")
         for s in obj["mcp_servers"]:
             print(f"  {s['name']:30s} [{s['scope']:6s}]  "
-                  f"called={s['called_last_14d']}  calls={s['calls']}")
+                  f"called={s['called_in_window']}  calls={s['calls']}")
         cm = obj["claude_md"]
         print(f"CLAUDE.md: global={cm['global_lines']}L/{cm['global_bytes']}B  "
               f"repo={cm['repo_lines']}L/{cm['repo_bytes']}B  "
@@ -519,7 +586,14 @@ def main():
         vp = sub.add_parser(v)
         vp.add_argument("--json", action="store_true")
         vp.add_argument("--write", action="store_true")
+        if v == "audit":
+            vp.add_argument("--days", type=int, default=WINDOW_DAYS,
+                            help=f"transcript window in days (default {WINDOW_DAYS})")
+            vp.add_argument("--by-tool", action="store_true",
+                            help="add per-tool, per-skill and per-subagent call counts")
     args = p.parse_args()
+    if getattr(args, "days", 1) < 1:
+        p.error("--days must be at least 1")
     now = _now()
     if args.verb == "audit":
         cmd_audit(args, now)

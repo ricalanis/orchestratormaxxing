@@ -1,0 +1,24 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "fleet.env": "ORCHESTRATORMAXXING_NOTIFY_TARGET=\"telegram:0:0\"\n",
+  "transcript.jsonl": "{\"type\": \"user\", \"message\": {\"content\": \"hola\"}}\n{\"type\": \"assistant\", \"message\": {\"content\": [{\"type\": \"text\", \"text\": \"Listo: 3 archivos.\"}]}}\n"
+ },
+ "id": "agent-done-notify-stop-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "origin": "synthetic",
+ "stdin": "base64:eyJob29rX2V2ZW50X25hbWUiOiAiU3RvcCIsICJjd2QiOiAiL3Nydi9wcm95ZWN0byIsICJzZXNzaW9uX2lkIjogInMtMSIsICJ0cmFuc2NyaXB0X3BhdGgiOiAie1NBTkRCT1jtoIB9L3RyYW5zY3JpcHQuanNvbmwifQ==",
+ "surface": "bin/agent-done-notify"
+}

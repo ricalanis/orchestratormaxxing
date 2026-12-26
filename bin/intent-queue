@@ -97,16 +97,36 @@ def item_id(kind, intent):
 def load(path):
     items = []
     if os.path.isfile(path):
-        with open(path) as fh:
+        # errors="replace": bytes that are not text decode to U+FFFD instead of
+        # raising, so one damaged field cannot take every verb down.
+        with open(path, errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    items.append(json.loads(line))
+                    row = json.loads(line)
+                except RecursionError:
+                    # A valid record beyond this interpreter's limit must survive a rewrite.
+                    raise SystemExit(f"intent-queue: JSON nesting too deep in {path}") from None
                 except ValueError:
-                    pass  # tolerate a corrupt line rather than lose the queue
+                    continue  # tolerate a corrupt line rather than lose the queue
+                if not isinstance(row, dict):
+                    continue  # valid JSON that is not a record: same policy
+                items.append(row)
     return items
+
+
+def encode_row(it):
+    """One store line. A lone surrogate is legal in JSON as a \\udXXX escape but
+    cannot be written as UTF-8, so it goes back to that escape. Everything else
+    stays literal, so a row is byte-identical across rewrites."""
+    line = json.dumps(it, ensure_ascii=False)
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        line = "".join("\\u%04x" % ord(ch) if "\ud800" <= ch <= "\udfff" else ch for ch in line)
+    return line
 
 
 def save(path, items):
@@ -115,7 +135,7 @@ def save(path, items):
     try:
         with os.fdopen(fd, "w") as fh:
             for it in items:
-                fh.write(json.dumps(it, ensure_ascii=False) + "\n")
+                fh.write(encode_row(it) + "\n")
         os.replace(tmp, path)  # atomic
     finally:
         if os.path.exists(tmp):

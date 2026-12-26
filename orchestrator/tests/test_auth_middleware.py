@@ -72,8 +72,19 @@ class AuthGate(unittest.TestCase):
         # real enforcement regardless of collection order; restore in tearDown.
         self._prev_dash_token = _api_mod._DASH_TOKEN
         _api_mod._DASH_TOKEN = _TEST_TOKEN
+        # Each real-auth case owns its connection target, so a failed task
+        # creation cannot leave a locked transaction for the following case.
+        from dashboard import db, sprints
+        self._prior_paths = db.KANBAN_DB, sprints.KANBAN_DB
+        self._case_dir = tempfile.TemporaryDirectory(prefix="auth-case-")
+        self._case_db = Path(self._case_dir.name) / "kanban.db"
+        shutil.copy(db.KANBAN_DB, self._case_db)
+        db.KANBAN_DB = sprints.KANBAN_DB = self._case_db
 
     def tearDown(self):
+        from dashboard import db, sprints
+        db.KANBAN_DB, sprints.KANBAN_DB = self._prior_paths
+        self._case_dir.cleanup()
         _api_mod._DASH_TOKEN = self._prev_dash_token
         if self._prev_testing is not None:
             os.environ["TESTING"] = self._prev_testing

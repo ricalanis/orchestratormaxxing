@@ -1,0 +1,27 @@
+{
+ "argv": [
+  "changelog",
+  ""
+ ],
+ "expect": {
+  "exit": [
+   0,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "docs/changelog.md": "# Changelog\n\n## 2026-12-24 07:24 \u2014 feat\nPrimera entrada.\n\n## 2026-12-19 11:25 \u2014 fix\nSegunda entrada.\n"
+ },
+ "id": "session-log-changelog-empty-01",
+ "kinds": [
+  "empty"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/session-log"
+}

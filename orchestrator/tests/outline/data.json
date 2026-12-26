@@ -1,0 +1,2361 @@
+{
+ "schema": 1,
+ "read_at": {
+  "work": "2026-11-15T23:02:15Z",
+  "personal": "2026-11-15T22:50:36Z"
+ },
+ "status_values": [
+  "backlog",
+  "todo",
+  "ready",
+  "in_progress",
+  "running",
+  "blocked",
+  "review",
+  "done",
+  "rejected",
+  "cancelled"
+ ],
+ "contexts": [
+  {
+   "id": "work",
+   "label": "Trabajo",
+   "group_by": "topic",
+   "topics": [
+    {
+     "id": "topic_00",
+     "name": "Catálogo"
+    },
+    {
+     "id": "topic_01",
+     "name": "Migración API"
+    },
+    {
+     "id": "topic_02",
+     "name": "Permisos"
+    },
+    {
+     "id": "topic_03",
+     "name": "Reportes"
+    },
+    {
+     "id": "topic_04",
+     "name": "Onboarding"
+    },
+    {
+     "id": "topic_05",
+     "name": "Facturación"
+    },
+    {
+     "id": "topic_06",
+     "name": "Calidad de datos"
+    },
+    {
+     "id": "topic_07",
+     "name": "Soporte"
+    },
+    {
+     "id": "topic_08",
+     "name": "Integraciones"
+    },
+    {
+     "id": "topic_09",
+     "name": "Roadmap"
+    },
+    {
+     "id": "topic_10",
+     "name": "Seguridad"
+    },
+    {
+     "id": "topic_11",
+     "name": "Documentación"
+    },
+    {
+     "id": "topic_12",
+     "name": "Pruebas"
+    },
+    {
+     "id": "topic_13",
+     "name": "Infraestructura"
+    },
+    {
+     "id": "topic_14",
+     "name": "Diseño"
+    },
+    {
+     "id": "topic_15",
+     "name": "Ventas"
+    },
+    {
+     "id": "topic_16",
+     "name": "Capacitación"
+    },
+    {
+     "id": "topic_17",
+     "name": "Auditoría"
+    },
+    {
+     "id": "topic_18",
+     "name": "Cobranza"
+    }
+   ],
+   "projects": [
+    {
+     "id": "proj_work_00",
+     "name": "Plataforma"
+    },
+    {
+     "id": "proj_work_01",
+     "name": "Producto"
+    },
+    {
+     "id": "proj_work_02",
+     "name": "Operación"
+    },
+    {
+     "id": "proj_work_03",
+     "name": "Clientes"
+    },
+    {
+     "id": "proj_work_04",
+     "name": "Datos"
+    },
+    {
+     "id": "proj_work_05",
+     "name": "Equipo"
+    },
+    {
+     "id": "proj_work_06",
+     "name": "Inbox · untriaged"
+    },
+    {
+     "id": "proj_work_07",
+     "name": "Legal"
+    },
+    {
+     "id": "proj_work_08",
+     "name": "Marketing"
+    },
+    {
+     "id": "proj_work_09",
+     "name": "Investigación"
+    },
+    {
+     "id": "proj_work_10",
+     "name": "Cuentas"
+    }
+   ],
+   "horizons": {
+    "today": [
+     {
+      "id": "task_work_000",
+      "title": "Ordenar el reporte mensual con los datos nuev",
+      "status": "ready",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": "2026-09-25",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar los respaldos para la revisión y dejar evidencia. Planear el inventario y dejar evidencia antes del cierre. Preparar la versión de prueba y anotar dudas sin cambiar el. Agendar los accesos del equipo antes del cierre y anotar dud. Confirmar la propuesta inicial y anotar dudas y dejar eviden. Probar la guía de uso para la re"
+     }
+    ],
+    "week": [
+     {
+      "id": "task_work_001",
+      "title": "Planear los respaldos sin cambiar el alcance para la revisión y anotar dudas con el equipo según lo a",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-11-03",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Resumir el reporte mensual y avisar cambios y anotar dudas. Ordenar la guía de uso según lo acordado y avisar cambios. Validar la guía de uso antes del cierre y dejar evidencia. Documentar el plan de la semana con el equipo para la siguie. Actualizar los permisos sin cambiar el alcance con los datos. Migrar los datos de ejemplo antes del cierre y confirmar fec. Actualizar el plan de la semana en el documento compartido. Cerrar los respaldos sin cambiar el alcance con el equipo. Revisar las facturas del mes para la revisión en el document. Ordenar los accesos del equipo según lo acordado sin cambiar. Definir la guía de uso para la revisión sin cambiar el alcan. Publicar los datos de ejemplo para la revisión y avisar camb. Corregir los respaldos antes del cierre y anotar dudas. Planear los respaldos según lo acordado en el documento comp. Publicar el plan de la semana sin cambiar el alcance. Validar el plan de la semana con el equipo para la siguiente. Planear la propuesta inicial para la revisión y confirmar fe. Documentar los datos de ejemplo en el documento compartido. Resumir el reporte mensual para la siguiente entrega. Actualizar las facturas del mes y confirmar fechas para la s. Revisar el"
+     },
+     {
+      "id": "task_work_002",
+      "title": "Publicar el inventario según lo acordado y confirmar fechas",
+      "status": "done",
+      "project_id": "proj_work_06",
+      "project": "Inbox · untriaged",
+      "topic_id": "topic_01",
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_work_003",
+      "title": "Revisar las facturas del mes para la r",
+      "status": "done",
+      "project_id": "proj_work_06",
+      "project": "Inbox · untriaged",
+      "topic_id": "topic_01",
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Resumir los permisos y avisar cambios para la siguiente entr. Actualizar la pro"
+     },
+     {
+      "id": "task_work_004",
+      "title": "Confirmar el reporte mensual",
+      "status": "done",
+      "project_id": "proj_work_06",
+      "project": "Inbox · untriaged",
+      "topic_id": "topic_02",
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_work_005",
+      "title": "Probar la versión de prueba antes del cierre y dejar evidencia con el equipo y anotar dudas",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": "topic_13",
+      "due_date": "2026-11-10",
+      "starred": false,
+      "focused": false,
+      "checklist": [
+       {
+        "text": "Actualizar el contrato y avisar cambios sin cambiar el alcance y confirmar fechas y anotar dudas sin cambiar el",
+        "done": true
+       },
+       {
+        "text": "Migrar el contrato con el equipo y dejar evidencia según lo acordado y confirmar fechas para la siguiente entrega en el documento compartido con el eq",
+        "done": true
+       },
+       {
+        "text": "Confirmar la guía de uso antes del cierre con los datos nuevos",
+        "done": false
+       }
+      ],
+      "body": "Cerrar el inventario con el equipo y confirmar fechas. Comparar las facturas del mes sin cambiar el alcance. Enviar las facturas del mes y dejar evidencia y avisar cambi. Ordenar la propuesta inicial para la revisión antes del cier. Migrar la propuesta inicial en el documento compartido. Enviar el contrato y confirmar fechas con los datos nuevos. Preparar los datos de ejemplo con los datos nuevos para la s. Confirmar los accesos del equipo y anotar dudas para la revi. Probar los permisos según lo acordado y avisar cambios. Preparar la lista de pendientes según lo acordado sin cambia. Probar la versión de prueba para la revisión y avisar cambio. Planear el calendario en el documento compartido antes del c. Preparar la versión de prueba y anotar dudas y anotar dudas. Publicar los permisos antes del cierre con los datos nuevos. Probar las notas de la reunión y dejar evidencia y anotar du. Ordenar la versión de prueba y anotar dudas para la revisión. Enviar el tablero y dejar evidencia y avisar cambios. Preparar las notas de la reunión y confirmar fechas para la. Migrar la lista de pendientes y confirmar fechas y confirmar. Probar la lista de pendientes y dejar evidencia para la revi. Documentar los accesos del equipo con los datos nuevos. Planear los datos de ejemplo antes del cierre y confirmar fe. Ordenar el inventario antes del cierre antes del cierre. Corregir las facturas del mes para la siguiente entrega. Validar los accesos del equipo y avisar cambios y avisar cam. Confirmar el inventario y anotar dudas y dejar evidencia. Probar el plan de la semana para la revisión y confirmar fec. Planear la agenda del viernes según lo acordado sin cambiar. Definir la agenda del viernes sin cambiar el alcance. Actualizar el calendario antes del cierre en el documento co. Actualizar los permisos con los datos nuevos con los datos n. Migrar la versión de prueba y confirmar fechas y avisar camb. Revisar la propuesta inicial con el equipo antes del cierre. Resumir los permisos con el equipo según lo acordado. Migrar la presentación para la revisión y avisar cambios. Corregir los respaldos para la revisión para la revisión. Migrar los datos de ejemplo con el equipo con los datos nuev. Cerrar las notas de la reunión sin cambiar el alcance. Preparar la presentación para"
+     },
+     {
+      "id": "task_work_006",
+      "title": "Enviar el contrato y anotar dudas con el equipo y confirmar fechas",
+      "status": "in_progress",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar la agenda del viernes para la revisión antes del cie. Resumir los accesos del equipo en el documento compartido. Agendar los permisos antes del cierre con el equipo sin camb. Ordenar la propuesta inicial con los datos nuevos antes del. Agendar las facturas del mes y anotar dudas con los datos nu. Migrar la guía de uso sin cambiar el alcance para la siguien. Confirmar la agenda del viernes y confirmar fechas y dejar e. Definir la presentación sin cambiar el alcance con el equipo. Actualizar el contrato con los datos nuevos antes del cierre. Comparar el tablero y dejar evidencia y confirmar fechas. Definir el inventario sin cambiar el alcance en el documento. Planear los accesos del equipo antes del cierre con los dato. Migrar el calendario con el equipo y anotar dudas y confirma. Enviar la versión de prueba para la revisión y anotar dudas. Actualizar el contrato para la revisión con el equipo. Publicar la lista de pendientes según lo acordado y dejar ev. Corregir los datos de ejemplo en el documento compartido. Probar las notas de la reunión y anotar dudas con los datos. Corregir la guía de uso según lo acordado con el e"
+     }
+    ],
+    "next": [
+     {
+      "id": "task_work_007",
+      "title": "Resumir las facturas del mes y anotar dudas",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_work_008",
+      "title": "Planear los accesos del equipo con los datos nuevos con el equipo y dejar e",
+      "status": "done",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_work_009",
+      "title": "Validar el contrato sin cambiar el alcance según lo acordado y confirmar fecha",
+      "status": "done",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_work_010",
+      "title": "Confirmar la lista de pendientes para la revisi",
+      "status": "done",
+      "project_id": "proj_work_01",
+      "project": "Producto",
+      "topic_id": null,
+      "due_date": "2026-09-16",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Comparar el calendario y avisar cambios según lo acordado. Comparar la guía de uso con el equipo con los datos nuevos. Preparar los accesos del equipo según lo acordado en el docu. Revisar las facturas del mes y avisar cambios antes del cier. Migrar el tablero con el equipo con"
+     },
+     {
+      "id": "task_work_011",
+      "title": "Preparar los permisos y anotar dudas con el equi",
+      "status": "done",
+      "project_id": "proj_work_01",
+      "project": "Producto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Documentar la lista de pendientes para la revisión para la s. Migrar los respaldos sin cambiar el alcance antes del cierre. Planear el inventario para la revisión para la revisión. Publicar la versión de prueba con los datos nuevos con los d. Validar los permisos según lo acordado en el documento compa. Confirmar la lista de pendientes con el equipo para l"
+     },
+     {
+      "id": "task_work_012",
+      "title": "Agendar los permisos para la revisión y dejar evidencia para la siguiente entrega y dejar",
+      "status": "archived",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Ordenar el inventario con los datos nuevos para la revisión. Migrar el reporte mensual para la siguiente entrega sin camb. Migrar el calendario para la siguiente entrega sin cambiar "
+     },
+     {
+      "id": "task_work_013",
+      "title": "Agendar el plan de la semana",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": "topic_01",
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Enviar el plan de la semana para la siguiente entrega. Confirmar el tablero antes del cierre y anotar dudas. Enviar los respaldos con los datos nuevos y confirmar fechas. Definir la propuesta "
+     },
+     {
+      "id": "task_work_014",
+      "title": "Publicar la versión de prueba y dejar evidenc",
+      "status": "in_progress",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Revisar la lista de pendientes y anotar dudas con los datos. Enviar los datos de ejemplo para la revisió"
+     },
+     {
+      "id": "task_work_015",
+      "title": "Ordenar la propuesta inicial",
+      "status": "done",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Planear el calendario sin cambiar el alcance antes"
+     },
+     {
+      "id": "task_work_016",
+      "title": "Publicar los accesos del equipo con los datos",
+      "status": "in_progress",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar el contrato para la revisión con los datos nuevos. Agendar el calendario con e"
+     },
+     {
+      "id": "task_work_017",
+      "title": "Resumir la presentación para la revisión",
+      "status": "blocked",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Preparar el inventario con los datos nuevos y avisar cambios. Actualizar las notas de la reunió"
+     },
+     {
+      "id": "task_work_018",
+      "title": "Probar la presentación antes del cierre para la revisión para la revisión y dejar evidencia según lo",
+      "status": "blocked",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Actualizar el plan de la semana y anotar dudas y avisar cam"
+     },
+     {
+      "id": "task_work_019",
+      "title": "Agendar la propuesta inicial con los datos nuevos y confirmar fechas",
+      "status": "blocked",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar la presentación y avisar cambios y avisar cambios. Agendar la lista de pendientes y dejar evidencia en el docum. Ordenar la agenda del viernes sin cambiar el alcance. Confirmar los permisos y avisar cambios con el equipo. R"
+     },
+     {
+      "id": "task_work_020",
+      "title": "Comparar los permisos y avisar cambios con el equipo con los datos nuevos sin cambiar el alcance y avisar camb",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": "topic_03",
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Publicar el plan de la semana con los datos nuevos y confirm. Corregir los permisos según lo acordado para la revisión. Preparar los accesos del equipo sin cambiar el alcance. Preparar el calendario y avisar cambios con los datos nuevos. Probar los accesos del equipo antes del cierre y confirmar f. Publicar el tablero con los datos nuevos antes del cierre. Enviar la propuesta inicial y anotar dudas para la siguiente. Validar el calendario según lo acordado y confirmar fechas. Agendar los permisos según lo acordado y avisar cambios. Validar el calendario según lo acordado según lo acordado. Preparar las notas de la reunión antes del cierre y anotar d. Corregir las notas de la reunión con el equipo en el documen. Probar las notas de la reunión sin cambiar el alcance. Confirmar el inventario antes del cierre para la siguiente e. Probar los respaldos y confirmar fechas según lo acordado. Probar las notas de la reunión sin cambiar el alcance. Actualizar la versión de prueba y anotar dudas con los datos. Enviar el plan de la semana y anotar dudas con los datos nue. Comparar el inventario antes del cierre y avisar cambios. Revisar los datos de ejemplo en el documento compartido. Preparar el reporte mensual y dejar evidencia y avisar cambi. Ordenar las facturas del mes en el documento compartido. Documentar los permisos y anotar dudas y dejar evidencia. Ordenar la lista de pendientes y confirmar fechas sin cambia. Migrar el calendario sin cambiar el alcance sin cambiar el a. Publicar los respaldos y avisar cambios y confirmar fechas. Revisar la lista de pendientes con el equipo y dejar evidenc. Migrar la versión de prueba para la siguiente entrega. Revisar la guía de uso y dejar evidencia en el documento com. Agendar el contrato sin cambiar el alcance en el documento c. Documentar la guía de uso con los datos nuevos para la sigui. Ordenar la agenda del viernes con el equipo y dejar evidenci. Migrar el plan de la semana con el equipo para la siguiente. Migrar la versión de prueba y confirmar fechas con el equipo. Agendar las notas de la reunión y confirmar fechas antes del. Validar la propuesta inicial y avisar cambios con el equipo. Preparar el contrato y confirmar fechas y anotar dudas. Publicar el plan de la semana y dejar evidencia con el equip. Enviar la propuesta inicial en el documento compartido. Confirmar la propuesta inicial y avisar cambios y dejar evid. Publicar los respaldos antes del cierre sin cambiar el alcan. Confirmar la agenda del viernes para la siguiente entrega. Corregir el plan de la semana según lo acordado y confirmar. Cerrar la versión de prueba con el equipo con el equipo. Validar el reporte mensual y dejar evidencia antes del cierr. Enviar la propuesta inicial para la siguiente entrega. Migrar la versión de prueba sin cambiar el alcance y dejar e. Migrar los accesos del equipo y dejar evidencia para la revi. Documentar la versión de prueba con los datos nuevos. Actualizar los permisos s"
+     },
+     {
+      "id": "task_work_021",
+      "title": "Probar el reporte mensual para la siguiente e",
+      "status": "in_progress",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": "topic_08",
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Planear las facturas del mes según lo acordado para la sigui. Resumir el inventario y anotar dudas y anotar dudas en el do. Comparar las notas de la reunión y confi"
+     },
+     {
+      "id": "task_work_022",
+      "title": "Publicar los respaldos y dejar evidencia con los datos nuevos y anotar dudas",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-10-30",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_work_023",
+      "title": "Validar el tablero y avisar cambios y avisar",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": "topic_05",
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Validar los datos de ejemplo para la siguiente entrega. Planear la versión de prueba sin cambiar el alcance y avisar. Planear el inventario y anotar dudas y confirmar fechas. Migrar la versión de prueba para la revisión para la siguien. Comparar las facturas del mes y avisar cambios para la sigui. Comparar las notas de la reunión y avisar cambios para la si. Preparar los accesos del equipo y dejar evidencia según lo a. Confirmar el reporte mensual sin cambiar el alcance en el do. Documentar el tablero y avisar cambios y confi"
+     },
+     {
+      "id": "task_work_024",
+      "title": "Revisar los accesos del equipo y anotar dudas según lo acorda",
+      "status": "blocked",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-11-13",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Planear el reporte mensual antes del cierre y anotar dudas. Documentar el reporte mensual en el documento compartido. Enviar el tablero con el equipo antes del cierre y confirmar. Agendar el contrato sin cambiar el alcance sin cambiar el al. Comparar el tablero con el equipo y confirmar fechas. Actualizar la lista de pendientes según lo acordado para la. Preparar la lista de pendientes y avisar cambios con los dat. Documentar las facturas del mes sin cambiar el alcance. Preparar el tablero en el documento compartido en el documen. Agendar el inventario antes del cierre para la siguiente ent. Resumir el tablero y confirmar fechas y avisar cambios. Corregir los respaldo"
+     },
+     {
+      "id": "task_work_025",
+      "title": "Agendar los respaldos según lo acordado para la revisión antes del cierre",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": "topic_13",
+      "due_date": "2026-11-04",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Actualizar la lista de pendientes y anotar dudas con los dat. Documentar el plan de la semana y dejar evidencia para la re. Comparar las facturas del mes para la revisión con el equipo. Corregir la versión de prueba y anotar dudas para la revisió. Definir el contrato según lo acordado y dejar evidencia. Agendar los respaldos y avisar cambios y confirmar fechas. Corregir la propuesta inicial con"
+     },
+     {
+      "id": "task_work_026",
+      "title": "Corregir la presentación con los dato",
+      "status": "blocked",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": "topic_02",
+      "due_date": "2026-10-30",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Ordenar la guía de uso en el documento compartido según lo a. Agendar el tablero y anotar dudas con el equipo para la sigu. Confirmar el inventario antes del cierre según lo acordado. Documentar los a"
+     },
+     {
+      "id": "task_work_027",
+      "title": "Migrar el inventario en el documento compartido en el documento compartido",
+      "status": "blocked",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": "topic_05",
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Confirmar la versión de prueba y avisar cambios para la sigu. Publicar los datos de ejemplo y confirma"
+     },
+     {
+      "id": "task_work_028",
+      "title": "Agendar los datos de ejemplo antes del cierre",
+      "status": "in_progress",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": "topic_05",
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Preparar las notas de la reunión antes del cierre según lo a. Agendar la propuesta inicial y anotar dudas y dejar evidenci. Definir el calendario sin cambiar el alcance y dejar evid"
+     },
+     {
+      "id": "task_work_029",
+      "title": "Actualizar los accesos del equipo según lo acordado",
+      "status": "archived",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Preparar el plan de la semana para la siguiente entrega. Confirmar la agenda del vierne"
+     }
+    ],
+    "later": [
+     {
+      "id": "task_work_030",
+      "title": "Confirmar la lista de pendientes con los datos nuevos con los datos nuevos",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-11-13",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Revisar la guía de uso y avisar cambios sin cambiar el alcan. Agendar el contrato según lo acordado con el equipo con los. Probar la guía de uso y avisar cambios con los datos nuevos. Documentar el plan de la semana y avisar cambios con los dat. Migrar la versión de prueba con el equipo en el documento co. Documentar el inventario antes del cierre y dejar evidencia. Resumir el calendario y anotar dudas para la siguiente entre. Revisar la propuesta inicial y confirmar fechas en el docume. Actualizar la propuesta inicial y anotar dudas con los datos. Documentar el inventario y avisar cambios sin cambiar el alc. Resumir la propuesta inicial para la siguiente entrega. Ordenar la versión de prueba para la siguiente entrega. Corregir la agenda del viern"
+     },
+     {
+      "id": "task_work_031",
+      "title": "Definir la presentación y confirmar fechas y avisar cambios",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-11-17",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Enviar el contrato según lo acordado antes del cierre. Comparar los accesos del equipo antes del cierre y dejar evi. Migrar la lista de pendientes sin cambiar el alcance. Migrar las facturas del mes y avisar cambios y anotar dudas. Cerrar el reporte mensual con los datos nuevos para la revis. Validar los permisos antes del cierre y avisar cambios. Probar las facturas del mes sin cambiar el alcance y dejar e. Definir los datos de ejemplo y avisar cambios según lo acord. Agendar los datos de ejemplo y anotar dudas en el documento. Planear las facturas del mes para la siguiente entrega. Agendar la propuesta inicial sin cambiar el alc"
+     },
+     {
+      "id": "task_work_032",
+      "title": "Publicar el contrato y avisar cambios sin cambiar el alcance",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-11-13",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Documentar la propuesta inicial y anotar dudas y avisar camb. Publicar el inventario con los datos nuevos y anotar dudas. Planear la versión de prueba y avisar cambios con el equipo. Definir las notas de la reunión con el equipo en el document. Confirmar el reporte mensual y dejar evidencia para la revis. Validar el plan de la semana sin cambiar el alcance según lo. Revisar la presentación para la revisión y dejar evidencia. Agendar los respaldos y dejar evidencia antes del cierre. Planear los respaldos con los datos nuevos y dejar evidencia. Ordenar los permisos para la siguiente entrega para la revis. Confirmar el calendario y dejar evidencia según lo aco"
+     },
+     {
+      "id": "task_work_033",
+      "title": "Planear la lista de pendientes para la siguiente entreg",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-11-17",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Revisar la agenda del viernes con los datos nuevos para la r. Migrar los datos de ejemplo y avisar cambios y dejar evidenc. Revisar la versión de prueba con los datos nuevos con los da. Migrar los respaldos y confirmar fechas para la revisión. Planear el plan de la semana para la siguiente entrega. Definir el inventario antes del cierre para la revisión. Publicar el reporte mensual y dejar evidencia y confirmar fe. Actualizar las notas de la reunión y avisar"
+     },
+     {
+      "id": "task_work_034",
+      "title": "Cerrar las facturas del mes para la siguiente entrega",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-11-13",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Revisar el tablero con los datos nuevos sin cambiar el alcan. Migrar las notas de la reunión en el documento compartido. Probar los permisos en el documento compartido según lo acor. Ordenar la lista de pendientes con el equipo y confirmar fec. Publicar la guía de uso con los datos nuevos para la siguien. Revisar los datos de ejemplo y avisar cambios y confirmar fe. Ordenar los permisos para la siguiente entrega con los datos. Migrar las facturas del mes para la siguiente entrega. Enviar los accesos del equipo con los datos nuevos sin cambi. Cerrar el tabler"
+     },
+     {
+      "id": "task_work_035",
+      "title": "Cerrar los accesos del equipo con el equipo y confirmar fechas",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-11-15",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Migrar la agenda del viernes con el equipo y confirmar fecha. Migrar los accesos del equipo y confirmar fechas para la sig. Corregir la versión de prueba en el documento compartido. Publicar los permisos y dejar evidencia y avisar cambios. Enviar los datos de ejemplo y avisar cambios en el documento. Agendar el reporte mensual para la siguiente entrega. Preparar los accesos del equipo según lo acordado con el equ. Enviar la propuesta inicial con el equipo para la siguiente. Validar los permisos para la siguiente entrega y anotar duda. Validar la propuesta inicial en el documento compartido. C"
+     },
+     {
+      "id": "task_work_036",
+      "title": "Actualizar la presentación con los datos nuevos según lo acord",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": "2026-11-15",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Comparar la presentación para la revisión y avisar cambios. Definir el calendario y dejar evidencia antes del cierre. Cerrar la propuesta inicial antes del cierre para la siguien. Enviar las notas de la reunión con el equipo para la siguien. Probar el tablero con los datos nuevos con los datos nuevos. Comparar el contrato y dejar evidencia y anotar dudas. Revisar la guía de uso para la revisión y anotar dudas. Cerrar el tablero según lo acordado con los datos nuevos. Planear los accesos del equipo sin cambiar el alcance. Definir la presentación con el equipo en el documento compar. Resumir la agenda del vie"
+     },
+     {
+      "id": "task_work_037",
+      "title": "Resumir la presentación sin cambiar el alcance con los datos nuevos",
+      "status": "ready",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Probar el plan de la semana para la revisión en el documento. Cerrar el contrato antes del cierre y confirmar fechas. Actualizar la presentación con los datos nuevos y confirmar. Resumir el plan de la semana antes del cierre y confirmar fe. Cerrar el plan de la semana y dejar evidencia según lo acord. Definir el inventario con el equipo y anotar dudas antes del. Validar el inventario según lo acordado con el equipo. Corregir el tablero en el documento compartido en el documen. Probar el calendario para la revisión en el documento compar. Cerrar la versión de prueba antes del cierre en el documento. Definir el calendario y anotar dudas sin cambiar el alcance. Ordenar las notas de la reunión para "
+     },
+     {
+      "id": "task_work_038",
+      "title": "Ordenar el plan de la semana sin cambiar el alcance",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Validar las facturas del mes y confirmar fechas antes del ci. Cerrar los accesos del equipo sin cambiar el alcance. Enviar la propuesta inicial para la siguiente entrega. Comparar el tablero con los datos nuevos para la revisión. Publicar el reporte mensual y avisar cambios con el equipo. Comparar la propuesta inicial y avisar cambios en el documen. Enviar el reporte mensual y avisar cambios y confirmar fecha. Definir la guía de uso con los datos nuevos y confirmar fech. Revisar la versión de prueba y avisar cambios y anotar dudas. Agendar los accesos del equipo con el equipo con el equipo. Corregir la propuesta inicial y dejar evidencia para la sigu. Publicar los datos de ej"
+     },
+     {
+      "id": "task_work_039",
+      "title": "Documentar las facturas del mes antes del cierre para la revisi",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Migrar el reporte mensual para la revisión según lo acordado. Definir la propuesta inicial sin cambiar el alcance sin camb. Planear el plan de la semana sin cambiar el alcance y avisar. Migrar las notas de la reunión con los datos nuevos y dejar. Confirmar los permisos antes del cierre con los datos nuevos. Actualizar la agenda del viernes para la siguiente entrega. Migrar los accesos del equipo sin cambiar el alcance. Revisar la versión de prueba según lo acordado antes del cie. Cerrar el contrato para la siguiente entrega en el documento. Publicar la guía de uso en el documento compartido y avisar. Resumir la propuesta inicial con el equipo para la revisión. Actualizar la versión de prueba en el documento compartido. Comparar los permisos en el documento compartido y avisar ca. Corregir los respaldos y dejar evidencia con los datos nuevo. Probar el tablero antes del cierre antes del cierre en el do. Enviar el calendario con el equipo con los datos nuevos. Enviar la agenda del viernes para la siguiente entrega. Comparar la versión de prueba y avisar cambios según lo acor. Corregir los datos de ejemplo y anotar dudas y dejar evidenc. Comparar las facturas del mes y anotar dudas con los datos n. Ordenar los datos de ejemplo con los datos nuevos para la re. Documentar la versión de prueba con los datos nuevos. Ordenar la lista de pendientes antes del cierre y dejar evid. Comparar el inventario para la siguiente entrega y confirmar. Planear los accesos del equipo con los datos nuevos para la. Documentar los respaldos con el equipo sin cambiar el alcanc. Revisar el tablero y avisar cambios para la revisión. Planear la lista de pendientes y anotar dudas con el equipo. Migrar la versión de prueba antes del cierre para la revisió. Corregir la versión de prueba y avisar cambios sin cambiar e. Documentar el reporte mensual y anotar dudas para la siguien. Revisar los permisos y anotar dudas para la revisión. Actualizar el tablero antes del cierre con los datos nuevos. Preparar el plan de la semana y confirmar fechas con los dat. Definir la presentación sin cambiar el alcance y anotar duda. Validar la lista de pendientes antes del cierre y confirmar. Preparar el calendario en el documento compartido con el equ. Migrar la propuesta inicial con el equipo para la siguiente. Probar la propuesta inicial antes del cierre con el equipo. Planear el plan de la semana sin cambiar el alcance para la. Migrar el inventario y dejar evidencia antes del cierre. Definir la versión de prueba en el documento compartido. Validar los accesos del equipo para la revisión sin cambiar. Publicar el reporte mensual para la revisión y avisar cambio. Migrar el calendario y anotar dudas con el equipo y confirma. Migrar los accesos del equipo antes del cierre en el documen. Publicar el contrato en el documento compartido y anotar dud. Confirmar la versión de prueba y anotar dudas en el document. Publicar las facturas del mes para la revisión y anotar duda. Enviar el reporte mensual para la revisión y avisar cambios. Planear la versión de prueba según lo acordado en el documen. Documentar los respaldos sin cambiar el alcance según lo aco. Definir el calendario y avisar cambios y dejar evidencia. Validar los permisos según lo acordado en el documento compa. Corregir los accesos del equipo y dejar evidencia para la si. Corregir la lista de pendientes para la siguiente entrega. Migrar los datos de ejemplo y dejar evidencia con el equipo. Agendar el contrato sin cambiar el alcance y confirmar fecha. Probar la presentac"
+     },
+     {
+      "id": "task_work_040",
+      "title": "Definir los accesos del equipo y confirmar fechas con los da",
+      "status": "archived",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar la agenda del viernes y avisar cambios para la sigui. Confirmar los datos de"
+     },
+     {
+      "id": "task_work_041",
+      "title": "Confirmar las notas de la reunión para la revisión antes de",
+      "status": "archived",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Ordenar los permisos para la revisión y dejar evidencia. Confirmar los permisos y dejar"
+     },
+     {
+      "id": "task_work_042",
+      "title": "Cerrar la versión de prueba para la siguiente entrega según lo acordado con los datos nuevos",
+      "status": "archived",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Publicar los respaldos antes del cierre en el documento comp. Publicar el"
+     },
+     {
+      "id": "task_work_043",
+      "title": "Confirmar el tablero sin cambiar el alcance en el documento compar",
+      "status": "archived",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Actualizar el inventario y confirmar fechas para la revisión. Corregir los datos de ejemplo con el equipo con el equipo. Definir l"
+     },
+     {
+      "id": "task_work_044",
+      "title": "Enviar la agenda del viernes sin cambiar el alcance y avisar cambios",
+      "status": "archived",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Probar la versión de prueba para la revisión y dejar evidenc. Confirmar los datos de ejemplo antes del cie"
+     },
+     {
+      "id": "task_work_045",
+      "title": "Cerrar los respaldos y confirmar fechas sin cambiar el alcance para la revisión y avisar cambios",
+      "status": "ready",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Probar la presentación sin cambiar el alcance para la revisi. Enviar la versión de prueba en el documento compartido. Probar el reporte mensual para la revisión y an"
+     },
+     {
+      "id": "task_work_046",
+      "title": "Agendar la guía de uso y anotar dudas y anotar dudas con el equipo y confirmar fechas",
+      "status": "done",
+      "project_id": "proj_work_01",
+      "project": "Producto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Publicar la presentación y anotar dudas con los datos nuevos. Resumir el calendario y confirmar fechas para la siguiente e. Actualizar la guía de uso y avisar cambios y confirmar fecha. Enviar el plan de la semana con el equipo con los datos nuev. Cerrar el contrato y avisar cambios y avisar cambios. Comparar el reporte mensual según lo acordado con los datos. Validar la propuesta inicial y anotar dudas y confirmar fech. Planear la versión de prueba "
+     },
+     {
+      "id": "task_work_047",
+      "title": "Preparar los accesos del equipo sin cambiar el alcance en el documento compartido antes del cierre para la siguiente entrega según lo acordado para la siguiente entrega antes del c",
+      "status": "done",
+      "project_id": "proj_work_01",
+      "project": "Producto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Actualizar la versión de prueba con los datos nuevos. Actualizar los respaldos y confirmar fechas antes del cierre. Publicar la agenda del viernes y anotar dudas con el equipo. Ordenar los accesos del equipo antes del cierre para la sigu. Migrar los datos de ejemplo antes del cierre y dejar evidenc. Enviar la lista de pendientes con los datos nuevos sin cambi. Definir la versión de prueba para la revisión y dejar eviden. Documentar los respaldos para la siguiente entrega y confirm. Enviar la lista de pendientes antes del cierre según lo acor. Definir los permisos en el documento compartido y avisar cam. Resumir la lista de pe"
+     },
+     {
+      "id": "task_work_048",
+      "title": "Cerrar el inventario y avisar cambios según lo acordado en el documento compartido para la siguiente entrega para la revisi",
+      "status": "done",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar la presentación y dejar evidencia y anotar dudas. Revisar la presentación antes del cierre según lo acordado. Probar la versión de prueba antes del cierre y avisar cambio. Migrar la propuesta inicial con el equipo con el equipo. Revisar el calendario sin cambiar el alcance en el documento. Agendar el tablero según lo acordado para la revisión. Revisar el plan de la semana para la siguiente entrega. Actualizar los respaldos antes del cierre para la siguiente. Planear el tablero antes del cierre antes del cierre. Agendar las facturas del mes con los datos"
+     },
+     {
+      "id": "task_work_049",
+      "title": "Agendar el reporte mensual y avisar cambios y avisar cambios y avisar cambios antes del cierre sin cambiar el alcance según lo acordado y dejar evidencia y confirmar fechas",
+      "status": "done",
+      "project_id": "proj_work_01",
+      "project": "Producto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Probar la lista de pendientes en el documento compartido. Publicar el plan de la semana antes del cierre para la sigui. Comparar los datos de ejemplo según lo acordado para la sigu. Documentar el plan de la semana antes del cierre y anotar du. Definir la agenda del viernes y confirmar fechas y dejar evi. Probar el reporte mensual con los datos nuevos y avisar camb. Probar el contrato para la siguiente entrega para la siguien. Resumir la lista de pendientes antes del cierre antes del ci. Comparar el reporte mensual con los datos nuevos para la sig. Enviar la lista de pendie"
+     },
+     {
+      "id": "task_work_050",
+      "title": "Publicar los accesos del equipo con los datos nuevos para la s",
+      "status": "done",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Revisar el calendario para la revisión y avisar cambios. Corregir las notas de la reunión según lo acordado y anotar. Confirmar la lista de pendientes para la revisión y dejar ev. Preparar la presentación sin cambiar el alcance con los dato. Comparar los datos de ejemplo y avisar cambios según lo acor. Preparar el calendario y avisar cambios y anotar dudas. Ordenar el plan de la semana y anotar dudas según lo "
+     },
+     {
+      "id": "task_work_051",
+      "title": "Validar la versión de prueba y anotar dudas y confirmar fechas y confirmar fechas para la revisión para la siguiente e",
+      "status": "done",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Confirmar el inventario para la siguiente entrega y dejar ev. Migrar la guía de uso antes del cierre con los datos nuevos. Migrar el tablero y avisar cambios para la siguiente entrega. Confirmar el calendario sin cambiar el alcance y confirmar f. Publicar el tablero y anotar dudas y anotar dudas para la si. Migrar el inventario con los datos nuevos en el documento co. Publicar los accesos del equipo en el documento compartido. Agendar la guía de uso antes del cierre en el documento "
+     },
+     {
+      "id": "task_work_052",
+      "title": "Validar la lista de pendientes sin cambiar el alcance antes del cierre y avisar cambios y confirmar fechas",
+      "status": "done",
+      "project_id": "proj_work_04",
+      "project": "Datos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Documentar el reporte mensual con los datos nuevos para la s. Corregir el contrato y avisar cambios en el documento compar. Agendar los datos de ejemplo para la revisión con el equipo. Definir la guía de uso y avisar cambios en el documento comp. Publicar los datos de ejemplo antes del cierre para la sigui. Preparar el contrato antes del cierre y anotar dudas. Cerrar las facturas del mes para la siguiente entrega. Preparar los permisos con el equipo para la siguiente entreg. Definir la guía de uso antes del cierre y avisar cambios. Comparar el inv"
+     },
+     {
+      "id": "task_work_053",
+      "title": "Validar las notas de la reunión con el equipo para la siguiente entrega con los datos nuevos",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Definir el plan de la semana según lo acordado en el documen. Planear la lista de pendientes y confirmar fechas en el docu. Definir la versión de prueba y anotar dudas y confirmar fech. Enviar las notas de la reunión en el documento compartido. Comparar el calendario sin cambiar el alcance para la revisi. Probar los accesos del equipo y anotar dudas y confirmar fec. Agendar la agenda del viernes en el documento compartido. Resumir los accesos del equip"
+     },
+     {
+      "id": "task_work_054",
+      "title": "Publicar los datos de ejemplo antes del cierre para la siguiente entrega con los datos n",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Comparar los accesos del equipo sin cambiar el alcance. Planear la lista de pendientes y confirmar fechas antes del. Preparar el reporte mensual según lo acordado y confirmar fe. Confirmar el tablero para la revisión según lo acordado. Ordenar los datos de ejemplo y confirmar fechas y anotar dud. Preparar la propuesta inicial sin cambiar el alcance. Ordenar el reporte mensual y dejar evidencia según lo acorda. Revisar la propues"
+     },
+     {
+      "id": "task_work_055",
+      "title": "Documentar los accesos del equipo y anotar dudas para la siguiente entrega y dejar evidencia sin cambiar el alcance según lo acordado y dejar evidencia y anotar dudas sin cambiar e",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Preparar las facturas del mes antes del cierre en el documen. Probar los datos de ejemplo en el documento compartido. Resumir la lista de pendientes sin cambiar el alcance. Revisar el calendario para la siguiente entrega y dejar evid. Migrar el tablero y confirmar fechas y dejar evidencia. Agendar los accesos del equipo y anotar dudas y confirmar fe. Enviar la versión de prueba según lo acordado para la revisi. Cerrar el reporte mensual antes del cierre para la revisión. Agendar la propuesta inicial y confirmar fechas con los dato. Preparar la agenda del viernes con los datos nuevos para la. Resumir las facturas del mes y dejar evidencia para la sigui. Cerr"
+     },
+     {
+      "id": "task_work_056",
+      "title": "Publicar el tablero y confirmar fechas según lo acordado para la siguiente entrega para la revisión y anotar dud",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Preparar el plan de la semana y confirmar fechas para la rev. Enviar la propuesta inicial para la siguiente entrega. Actualizar la presentación con el equipo en el documento com. Preparar la presentación con el equipo según lo acordado. Validar el calendario con el equipo con los datos nuevos. Resumir las facturas del mes para la siguiente entrega. Cerrar la agenda del viernes según lo acordado según lo acor. Definir el plan de la sem"
+     },
+     {
+      "id": "task_work_057",
+      "title": "Resumir los permisos y dejar evidencia con los datos nuevos en el documento compartido en el documento compartido en el documento compartido con los datos nuevos con el equipo",
+      "status": "done",
+      "project_id": "proj_work_08",
+      "project": "Marketing",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Definir la guía de uso para la revisión para la siguiente en. Probar la lista de pendientes antes del cierre sin cambiar e. Actualizar el calendario con el equipo según lo acordado. Definir el calendario con el equipo antes del cierre. Planear el reporte mensual antes del cierre sin cambiar el a. Enviar los datos de ejemplo para la revisión según lo acorda. Actualizar la versión de prueba para la revisión y anotar du. Revisar la guía de uso con los datos nuevos para la siguient. Agendar el contrato según lo acordado con el equipo y avisar. Preparar la presentación según lo acordado y dejar evidencia. Agendar los permisos sin cambiar el alcance y anotar dudas. Actualizar las notas de la reunión y dejar evidencia. Probar el reporte mensual y anotar dudas y avisar cambios. Publicar los datos de ejemplo para"
+     },
+     {
+      "id": "task_work_058",
+      "title": "Planear la versión de prueba según lo acordado según lo acordado para la siguiente entrega y anotar dudas para la siguiente entrega",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Probar la agenda del viernes con los datos nuevos con el equ. Documentar las facturas del mes sin cambiar el alcance. Resumir los datos de ejemplo y avisar cambios sin cambiar el. Resumir el reporte mensual en el documento compartido. Preparar las notas de la reunión en el documento compartido. Preparar la versión de prueba en el documento compartido. Validar los accesos del equipo para la siguiente entrega"
+     },
+     {
+      "id": "task_work_059",
+      "title": "Publicar la lista de pendientes y dejar evidencia y confirmar fechas según lo acordado según lo acordado sin cambiar el alcance",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Comparar los datos de ejemplo y avisar cambios en el documen. Definir el calendario con el equipo en el documento comparti. Validar los datos de ejemplo para la revisión y dejar eviden. Migrar las notas de la reunión sin cambiar el alcance. Agendar el tablero y confirmar fechas en el documento compar. Preparar el tablero antes del cierre y dejar evidencia. Preparar la presentación y dejar evidencia en el documento c. Planear el plan de la semana en el documento compartido. Actualizar el plan de la sema"
+     },
+     {
+      "id": "task_work_060",
+      "title": "Publicar la propuesta inicial para la siguiente entrega y avisar cambios y anotar dudas para la revisión en el documento compartido y dejar evidencia con los datos nuevos y avisar",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar el reporte mensual y confirmar fechas sin cambiar el. Confirmar los datos de ejemplo y avisar cambios con los dato. Corregir el tablero y anotar dudas con el equipo y dejar evi. Revisar los datos de ejemplo antes del cierre y anotar dudas. Probar los permisos para la revisión en el documento compart. Resumir el tablero y dejar evidencia con los datos nuevos. Actualizar el reporte mensual y confirmar fechas según lo ac. Corregir los permisos antes del cierre para la revisión. Ordenar el calendario sin cambiar el alcance y avisar cambio. Revisar la agenda del viernes para la siguiente entrega. Corregir los permisos y dejar evidencia para la revisión. Validar los respaldos para la revisión según lo acordado. Confirmar el tablero y anotar dudas con los datos nuevos. Resumir las notas de la reunión y avisar cambio"
+     },
+     {
+      "id": "task_work_061",
+      "title": "Resumir las notas de la reunión y confirmar fechas para la revisión para la revisión y dejar evidencia y confirmar fechas con los datos nuevos para la siguiente ent",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar los datos de ejemplo según lo acordado y dejar evide. Cerrar los respaldos antes del cierre y anotar dudas. Enviar el tablero con el equipo sin cambiar el alcance. Ordenar los respaldos en el documento compartido sin cambiar. Agendar los datos de ejemplo y dejar evidencia antes del cie. Revisar los permisos y confirmar fechas y dejar evidencia. Actualizar la guía de uso con los datos nuevos con los datos. Actualizar la lista de pendientes antes del cierre y dejar e. Migrar los datos de ejemplo "
+     },
+     {
+      "id": "task_work_062",
+      "title": "Preparar la agenda del viernes en el documento compartido antes del cierre con los datos nuevos y anotar dudas para la siguiente entrega y anotar dudas",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Publicar las facturas del mes con el equipo según lo acordad. Preparar los datos de ejemplo con los datos nuevos sin cambi. Cerrar la agenda del viernes antes del cierre sin cambiar el. Ordenar los datos de ejemplo para la revisión con el equipo. Enviar la presentación según lo acordado para la revisión. Comparar el reporte mensual y anotar dudas con los datos nue. Cerrar el reporte mensual en el documento compartido. Agendar las notas de la reunión en el docum"
+     },
+     {
+      "id": "task_work_063",
+      "title": "Cerrar la versión de prueba y confirmar fechas según lo acordado según lo acordado con el equipo sin cambiar el alcance según lo acordado para la revisión con los datos nuevos",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Planear el calendario con los datos nuevos con el equipo. Publicar los accesos del equipo para la siguiente entrega. Probar las facturas del mes y anotar dudas con el equipo. Validar los respaldos con el equipo y dejar evidencia. Documentar las notas de la reunión antes del cierre con el e. Resumir el reporte mensual y dejar evidencia y confirmar fec. Enviar el inventario para la revisión con los datos nuevos. Ordenar la guía de uso y anotar dudas y dejar evidencia. Resumir los permisos con el equipo con los datos nuevos. Resumir los datos de ejemplo y anotar dudas y dejar evidenci. Migrar los permisos antes del cierre sin cambiar el alcance. Planear la propuesta inicial y confirmar fechas para la revi. Preparar la propuesta inicial y confirmar fechas y dejar evi. Cerrar el inventario según lo acordado y a"
+     },
+     {
+      "id": "task_work_064",
+      "title": "Resumir la versión de prueba sin cambiar el alcance para la siguiente entrega con los datos nuevos y dejar evidenci",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Preparar los datos de ejemplo según lo acordado para la revi. Resumir la propuesta inicial en el documento compartido. Publicar el plan de la semana y anotar dudas y avisar cambio. Publicar el inventario con el equipo y anotar dudas en el do. Documentar los datos de ejemplo y confirmar fechas antes del. Probar el reporte mensual y anotar dudas y anotar dudas. Enviar el reporte mensual y confirmar fechas para"
+     },
+     {
+      "id": "task_work_065",
+      "title": "Documentar los accesos del equipo para la revisión sin cambiar el alcance en el documento compartido según lo acordado y confirmar fechas y avisar cambios y confirmar fechas",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Resumir la versión de prueba y avisar cambios antes del cier. Validar los respaldos antes del cierre y avisar cambios. Enviar los accesos del equipo y anotar dudas y avisar cambio. Revisar la agenda del viernes sin cambiar el alcance. Cerrar el contrato según lo acordado con los datos nuevos. Definir el tablero antes del cierre y confirmar fechas. Cerrar los permisos con los datos nuevos y avisar cambios. Ordenar el contrato y confirmar fechas en el documento compa. Corregir los respaldos en el documento compartido y confirma. Preparar el reporte mensual con los datos nuevos y avisar ca. Confirmar los datos de ejemplo y confirmar fechas en el docu. Comparar el calendario en el documento compartido con el equ. Probar la versión de prueba y anotar dudas para la revisión. Agendar las notas de la reunión con los datos nuevos. Actualizar los accesos del equipo y confirmar fechas. Cerrar las facturas del mes antes del cierre y dejar evidenc. Planear el reporte mensual según lo acordado y anotar dudas. Agendar el calendario para la siguient"
+     },
+     {
+      "id": "task_work_066",
+      "title": "Confirmar el contrato para la siguiente entrega y dejar evidencia y avisar cambios con el equipo y dejar evidencia para la siguiente entreg",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Definir la propuesta inicial para la siguiente entrega. Ordenar la guía de uso según lo acordado para la siguiente e. Documentar el reporte mensual y dejar evidencia con los dato. Enviar los datos de ejemplo sin cambiar el alcance y dejar e. Enviar las facturas del mes según lo acordado y avisar cambi. Comparar los datos de ejemplo sin cambiar el alcance. Corregir el inventario y dejar evidencia según lo acordado. Confirmar la propuesta inicial sin cambiar el alcance. Actualizar los datos de ejemplo y confirmar fechas en el doc. Enviar la versión de prueba y confirmar fechas según lo acor. Planear los permisos y anotar dudas en "
+     },
+     {
+      "id": "task_work_067",
+      "title": "Revisar la guía de uso con los datos nuevos sin cambiar el alcance y avisar cambios con el equipo según lo acordado y dejar evidencia en el documento compartido antes del cierre",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Confirmar los respaldos para la siguiente entrega y anotar d. Comparar el plan de la semana con el equipo para la siguient. Ordenar la agenda del viernes y confirmar fechas con los dat. Comparar el plan de la semana según lo acordado con los dato. Actualizar el reporte mensual y confirmar fechas con los dat. Validar la presentación en el documento compartido antes del. Enviar las facturas del mes antes del cierre con el equipo. Probar el tablero y avisar cambios con los datos nuevos. Confirmar las notas de la reunión antes del cierre y confirm. Enviar los datos de ejemplo sin cambiar el alcance en el doc. Preparar la agenda del viernes y dejar evidencia y confirmar. Corregir los permisos y avisar cambios en el documento compa. Cerrar los datos de ejemplo y anotar dudas sin cambiar el al. Confirmar las notas de la reuni"
+     },
+     {
+      "id": "task_work_068",
+      "title": "Actualizar la guía de uso con el equipo sin cambiar el alcance con los datos nuevos según lo acordado en el documento compartido y avisar cambios en el document",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Confirmar los permisos y dejar evidencia y avisar cambios. Cerrar las facturas del mes antes del cierre y avisar cambio. Agendar la agenda del viernes con el equipo en el documento. Ordenar la presentación según lo acordado con el equipo. Definir la agenda del viernes y anotar dudas para la siguien. Documentar los respaldos y anotar dudas en el documento comp. Resumir el plan de la semana para la siguiente entrega. Preparar la guía de uso con los datos nuevos y dejar evidenc. Definir las facturas del mes para la siguiente entrega. A"
+     },
+     {
+      "id": "task_work_069",
+      "title": "Corregir las notas de la reunión para la revisión con el equipo con el equipo para la revisión para la revisión y anotar dudas con los datos nuevos en el documento compartido",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Resumir el contrato antes del cierre en el documento compart. Migrar el tablero para la revisión para la siguiente entrega. Agendar los permisos y confirmar fechas según lo acordado. Cerrar la lista de pendientes en el documento compartido. Revisar la guía de uso con los datos nuevos y anotar dudas. Validar la propuesta inicial y confirmar fechas con los dato. Preparar los respaldos y anotar dudas sin cambiar el alcance. Migrar las facturas del mes y dejar evidencia y anotar dudas. Definir la guía de uso en el documento compartido antes del. Confirmar los datos de ejemplo y anotar dudas y confirmar fe. Definir los accesos del equipo sin cambiar el alcance. Publicar la propuesta inicial según lo acordado y avisar cam. Comparar la agenda del viernes para la siguiente entrega."
+     },
+     {
+      "id": "task_work_070",
+      "title": "Validar el reporte mensual con el equipo y confirmar fechas",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar la agenda del viernes y confirmar fechas con los dat. Definir el reporte mensual y confirmar fechas y dejar eviden. Actualizar la lista de pendientes para la siguiente entrega. Probar el inventario con los datos nuevos antes del cierre. Comparar los respaldos y anotar dudas y confirmar fechas. Migrar los datos de ejemplo y anotar dudas y dejar evidencia. Enviar el contrato con los datos n"
+     },
+     {
+      "id": "task_work_071",
+      "title": "Validar la guía de uso según lo acordado para la siguiente entrega y avisar cambios y anotar dudas para la revisión con el equipo antes del cierre con los datos nuevos y anotar dud",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Revisar las facturas del mes en el documento compartido. Planear el reporte mensual y avisar cambios sin cambiar el a. Preparar la presentación antes del cierre en el documento co. Comparar el inventario y confirmar fechas en el documento co. Resumir el reporte mensual para la siguiente entrega. Publicar la agenda del viernes para la revisión y dejar evid. Comparar la propuesta inicial para la revisión y anotar duda. Migrar la lista de pendientes y anotar dudas según lo acorda. Resumir las notas de la reunión y confirmar fechas para la r. Confirmar los datos de ejemplo y avisar cambios en el docume. Enviar la lista de pendientes antes del cierre y anotar duda. Definir el reporte mensual y confirmar fechas para la revisi. Comparar el plan de la semana con el equipo según lo acordad. Actualizar las notas de la reunión para la siguiente entrega. Actualizar el contrato con los datos nuevos y confirmar fech. Agendar la lista de pendientes y confirmar fechas con el equ. Revisar el plan de la semana y confirmar fechas y avisar cam. Revisar el tablero en el documento compartido y anotar dudas. Corregir las facturas del mes en el documento compartido. Publicar el contrato en el documento compartido según lo aco. Migrar las notas de la reunión sin cambiar el alcance. Validar el reporte mensual para la revisión y avisar cambios. Publicar la versión de prueba en el documento compartido."
+     },
+     {
+      "id": "task_work_072",
+      "title": "Ordenar las notas de la reunión con los datos nuevos y confirmar fechas para la siguiente entrega en el documento compartido sin cambiar el alcance y confirmar fechas con el equip",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar la agenda del viernes con el equipo antes del cierre. Publicar los respaldos y anotar dudas con el equipo para la. Publicar los accesos del equipo con los datos nuevos. Resumir los permisos y avisar cambios según lo acordado. Publicar la versión de prueba y dejar evidencia según lo aco. Definir los respaldos con el equipo con el equipo y anotar d. Cerrar los permisos con los datos nuevos con los datos nuevo. Corregir la presentación según lo acordado para la siguiente. Corregir el tablero con los datos nuevos y avisar cambios. Resumir los respaldos y dejar evidencia y anotar dudas. Preparar los permisos en el documento compartido antes del c. Probar el plan de la semana y confirmar fechas con el equipo. Preparar el tablero en el documento compartido y avisar camb. Publicar la agenda del viernes con el equipo con el equipo. Revisar las notas de la reunión y confirmar fechas para la s. Resumir las facturas del mes según lo acordado y confirmar f. Preparar lo"
+     },
+     {
+      "id": "task_work_073",
+      "title": "Migrar los accesos del equipo antes del cierre sin cambiar el alcance con el equipo y anotar dudas y avisar cambios",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Comparar el reporte mensual con los datos nuevos sin cambiar. Confirmar la propuesta inicial sin cambiar el alcance. Resumir las facturas del mes para la siguiente entrega. Planear la versión de prueba y confirmar fechas con el equip. Cerrar los accesos del equipo según lo acordado y dejar evid. Corregir el inventario y avisar cambios y anotar dudas. Resumir el plan de la semana con los datos nuevos para la si. Migrar la versión de prueba para la siguiente entrega. Cerrar la versión de prueba con el equipo con el equipo. Revisar los respaldos según lo acordado según lo acordado. Publicar la guía de uso y dejar evidencia con el eq"
+     },
+     {
+      "id": "task_work_074",
+      "title": "Revisar la propuesta inicial antes del cierre con los datos nuevos y dejar evidencia con el equipo y dejar evidencia",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Agendar los accesos del equipo y dejar evidencia para la sig. Definir el reporte mensual con el equipo con los datos nuevo. Actualizar las notas de la reunión y confirmar fechas. Migrar el inventario con los datos nuevos y confirmar fechas. Comparar el tablero antes del cierre y avisar cambios. Revisar los accesos del equipo y anotar dudas antes del cier. Agendar la agenda del viernes para la siguiente entrega. Ordenar la presentación con los datos nuevos y avisar cambio. Resumir la presentación con los datos nuevos y anotar dudas. Ordenar la lista de pendientes y confirmar "
+     },
+     {
+      "id": "task_work_075",
+      "title": "Revisar la guía de uso y anotar dudas sin cambiar el alcance sin cambiar el alcance y avisar cambios y dejar evidencia para la siguiente entrega y confirmar fechas con los datos nu",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Revisar la guía de uso para la siguiente entrega según lo ac. Enviar el inventario antes del cierre antes del cierre. Revisar los datos de ejemplo sin cambiar el alcance para la. Ordenar la versión de prueba con el equipo y anotar dudas. Migrar los permisos y avisar cambios y confirmar fechas. Planear el plan de la semana y dejar evidencia antes del cie. Cerrar los accesos del equipo sin cambiar el alcance. Agendar el inventario y dejar evidencia y confirmar fechas. Planear la presentación para la revisión según lo acordado. Publicar el inventario con los datos nuevos y anotar dudas. Probar los permisos y confirmar fe"
+     },
+     {
+      "id": "task_work_076",
+      "title": "Preparar las notas de la reunión para la siguiente entrega antes del cierre sin cambiar el alcance antes del cierre según lo acordado con el equipo",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Validar el reporte mensual con los datos nuevos sin cambiar. Actualizar las notas de la reunión en el documento compartid. Comparar la propuesta inicial con los datos nuevos y confirm. Validar el calendario con los datos nuevos y confirmar fecha. Preparar las notas de la reunión y dejar evidencia con los d. Validar el tablero y avisar cambios y dejar evidencia. Actualizar la presentación y confirmar fechas con el equipo. Probar el inventario con el equipo con el equipo con el equi. Comparar la propuesta inicial para la siguiente entrega. Resumir las factu"
+     },
+     {
+      "id": "task_work_077",
+      "title": "Actualizar el reporte mensual sin cambiar el alcance y avisar cambios en el documento compartido y avisar",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Comparar el inventario en el documento compartido para la re. Documentar el contrato y avisar cambios para la revisión. Publicar el tablero y avisar cambios y dejar evidencia. Confirmar las notas de la reunión y anotar dudas y avisar ca. Resumir la presentación y anotar dudas y anotar dudas. Publicar el calendario para la revisión y anotar dudas. Cerrar los accesos del equipo con el equipo según lo acordad. Validar el tablero antes del cierre para la siguiente entreg. Revisar el inventario y dejar evidencia en el documen"
+     },
+     {
+      "id": "task_work_078",
+      "title": "Cerrar la versión de prueba en el documento compartido sin cambiar el alcance para la siguiente entrega sin cambiar el alcance y dejar evidencia en el documento",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Cerrar la presentación para la siguiente entrega para la sig. Planear el contrato con el equipo para la siguiente entrega. Planear la presentación para la siguiente entrega y avisar c. Comparar el calendario y avisar cambios y dejar evidencia. Resumir las notas de la reunión y avisar cambios según lo ac. Preparar los accesos del equipo y anotar dudas para la revis. Publicar los datos de ejemplo con los datos nuevos y dejar e. Validar el inventario y confirmar fechas y dejar evidencia. Cerrar los respaldos y avisar cambios y confirmar fechas. Probar la guía de uso para la revisión sin"
+     },
+     {
+      "id": "task_work_079",
+      "title": "Preparar la agenda del viernes según lo acordado y anotar dudas antes del cierre",
+      "status": "done",
+      "project_id": "proj_work_05",
+      "project": "Equipo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Migrar el calendario y avisar cambios según lo acordado. Validar los permisos en el documento compartido con el equip. Cerrar el inventario para la siguiente entrega para la sigui. Validar el calendario y dejar evidencia sin cambiar el alcan. Publicar el tablero sin cambiar el alcance con los datos nue. Resumir la guía de uso y anotar dudas y dejar evidencia. Probar el tablero y anotar duda"
+     }
+    ]
+   },
+   "later_total": 58,
+   "week_group_order": [
+    "project:proj_work_08",
+    "topic_01",
+    "topic_02",
+    "topic_13"
+   ]
+  },
+  {
+   "id": "personal",
+   "label": "Personal",
+   "group_by": "project",
+   "topics": [],
+   "projects": [
+    {
+     "id": "proj_personal_00",
+     "name": "Casa"
+    },
+    {
+     "id": "proj_personal_01",
+     "name": "Salud"
+    },
+    {
+     "id": "proj_personal_02",
+     "name": "Finanzas del hogar"
+    },
+    {
+     "id": "proj_personal_03",
+     "name": "Lectura"
+    },
+    {
+     "id": "proj_personal_04",
+     "name": "Viajes"
+    },
+    {
+     "id": "proj_personal_05",
+     "name": "Familia"
+    },
+    {
+     "id": "proj_personal_06",
+     "name": "Curso de estadística"
+    },
+    {
+     "id": "proj_personal_07",
+     "name": "Curso de escritura"
+    },
+    {
+     "id": "proj_personal_08",
+     "name": "Auto"
+    },
+    {
+     "id": "proj_personal_09",
+     "name": "Trámites"
+    },
+    {
+     "id": "proj_personal_10",
+     "name": "Deporte"
+    },
+    {
+     "id": "proj_personal_11",
+     "name": "Cocina"
+    },
+    {
+     "id": "proj_personal_12",
+     "name": "Jardín"
+    },
+    {
+     "id": "proj_personal_13",
+     "name": "Música"
+    },
+    {
+     "id": "proj_personal_14",
+     "name": "Idiomas"
+    },
+    {
+     "id": "proj_personal_15",
+     "name": "Fotografía"
+    },
+    {
+     "id": "proj_personal_16",
+     "name": "Escritura"
+    },
+    {
+     "id": "proj_personal_17",
+     "name": "Voluntariado"
+    },
+    {
+     "id": "proj_personal_18",
+     "name": "Inbox · untriaged"
+    },
+    {
+     "id": "proj_personal_19",
+     "name": "Mascotas"
+    },
+    {
+     "id": "proj_personal_20",
+     "name": "Amigos"
+    },
+    {
+     "id": "proj_personal_21",
+     "name": "Regalos"
+    },
+    {
+     "id": "proj_personal_22",
+     "name": "Compras"
+    },
+    {
+     "id": "proj_personal_23",
+     "name": "Suscripciones"
+    },
+    {
+     "id": "proj_personal_24",
+     "name": "Seguros"
+    },
+    {
+     "id": "proj_personal_25",
+     "name": "Impuestos"
+    },
+    {
+     "id": "proj_personal_26",
+     "name": "Portafolio"
+    },
+    {
+     "id": "proj_personal_27",
+     "name": "Blog"
+    },
+    {
+     "id": "proj_personal_28",
+     "name": "Taller"
+    },
+    {
+     "id": "proj_personal_29",
+     "name": "Bicicleta"
+    },
+    {
+     "id": "proj_personal_30",
+     "name": "Huerto"
+    },
+    {
+     "id": "proj_personal_31",
+     "name": "Archivo"
+    },
+    {
+     "id": "proj_personal_32",
+     "name": "Eventos"
+    }
+   ],
+   "horizons": {
+    "today": [],
+    "week": [
+     {
+      "id": "task_personal_000",
+      "title": "Documentar los accesos del equipo con el equip",
+      "status": "ready",
+      "project_id": "proj_personal_23",
+      "project": "Suscripciones",
+      "topic_id": null,
+      "due_date": "2026-11-20",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Ordenar las notas de la reunión para la revisión para la rev. Actualizar la presentación antes del cierre en el documento. Definir la presentación y anotar dudas con los datos nuevos. Actualizar las notas de la reunión en el documento compartid. Validar la propuesta inicial para la revisión antes del cier. Confirmar los accesos del equipo con los datos nuevos. Publicar los"
+     },
+     {
+      "id": "task_personal_001",
+      "title": "Resumir los permisos sin cambiar el alcance",
+      "status": "ready",
+      "project_id": "proj_personal_23",
+      "project": "Suscripciones",
+      "topic_id": null,
+      "due_date": "2026-11-20",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": "Preparar los datos de ejemplo y anotar dudas con el equipo. Agendar la propuesta inicial y confirmar fechas según lo aco. Migrar los datos de ejemplo y avisar cambios según lo acorda. Confirmar la guía de uso y confirmar fechas con el equipo. Preparar las facturas del mes con el equipo con el equipo. Publicar la versión de prueba y confirmar fechas para la rev. Valid"
+     }
+    ],
+    "next": [
+     {
+      "id": "task_personal_002",
+      "title": "Documentar el inventario sin cambiar el alcance con el equipo",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_003",
+      "title": "Publicar los datos de ejemplo para la siguiente entrega",
+      "status": "done",
+      "project_id": "proj_personal_21",
+      "project": "Regalos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_004",
+      "title": "Agendar la guía de uso según lo acordado en el documento compartido y anotar dudas",
+      "status": "done",
+      "project_id": "proj_personal_30",
+      "project": "Huerto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_005",
+      "title": "Enviar los permisos y confirmar fechas",
+      "status": "done",
+      "project_id": "proj_personal_30",
+      "project": "Huerto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_006",
+      "title": "Preparar los respaldos",
+      "status": "done",
+      "project_id": "proj_personal_23",
+      "project": "Suscripciones",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_007",
+      "title": "Ordenar el reporte mensual y confirmar fechas en el documento co",
+      "status": "done",
+      "project_id": "proj_personal_30",
+      "project": "Huerto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_008",
+      "title": "Planear los datos de ejemplo antes del cierre",
+      "status": "rejected",
+      "project_id": "proj_personal_30",
+      "project": "Huerto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_009",
+      "title": "Validar los permisos antes del cierre para la siguiente entrega y confirmar fec",
+      "status": "ready",
+      "project_id": "proj_personal_08",
+      "project": "Auto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_010",
+      "title": "Revisar los accesos del equipo para la r",
+      "status": "done",
+      "project_id": "proj_personal_30",
+      "project": "Huerto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_011",
+      "title": "Confirmar las facturas del mes para la revisión con el equipo para la sig",
+      "status": "in_progress",
+      "project_id": "proj_personal_24",
+      "project": "Seguros",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_012",
+      "title": "Revisar el inventario en el documento compartido y confirmar fechas",
+      "status": "in_progress",
+      "project_id": "proj_personal_20",
+      "project": "Amigos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_013",
+      "title": "Revisar los datos de ejemplo según lo acordado y dejar evidencia y dejar evidencia",
+      "status": "in_progress",
+      "project_id": "proj_personal_07",
+      "project": "Curso de escritura",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_014",
+      "title": "Agendar la agenda del viernes para la siguiente entre",
+      "status": "in_progress",
+      "project_id": "proj_personal_26",
+      "project": "Portafolio",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_015",
+      "title": "Corregir los datos de ejemplo y anotar",
+      "status": "ready",
+      "project_id": "proj_personal_10",
+      "project": "Deporte",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_016",
+      "title": "Enviar las not",
+      "status": "ready",
+      "project_id": "proj_personal_23",
+      "project": "Suscripciones",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_017",
+      "title": "Revisar la agenda del viernes con los datos nue",
+      "status": "ready",
+      "project_id": "proj_personal_23",
+      "project": "Suscripciones",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_018",
+      "title": "Agendar la lista de pendientes",
+      "status": "ready",
+      "project_id": "proj_personal_07",
+      "project": "Curso de escritura",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_019",
+      "title": "Definir el calendario",
+      "status": "ready",
+      "project_id": "proj_personal_31",
+      "project": "Archivo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_020",
+      "title": "Migrar los respaldos con los datos nuevos",
+      "status": "ready",
+      "project_id": "proj_personal_31",
+      "project": "Archivo",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_021",
+      "title": "Ordenar la lista de pendientes y confirmar fechas y dejar evidencia antes del cierre en el documento co",
+      "status": "ready",
+      "project_id": "proj_personal_15",
+      "project": "Fotografía",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_022",
+      "title": "Comparar la versión de prueba y avisar cambio",
+      "status": "blocked",
+      "project_id": "proj_personal_08",
+      "project": "Auto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_023",
+      "title": "Comparar el plan de la semana y anotar dudas según lo aco",
+      "status": "in_progress",
+      "project_id": "proj_personal_08",
+      "project": "Auto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_024",
+      "title": "Probar el inventario y dejar evidencia y dejar evidencia",
+      "status": "blocked",
+      "project_id": "proj_personal_08",
+      "project": "Auto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_025",
+      "title": "Publicar los datos de ejemplo y anotar dudas para la siguiente entrega",
+      "status": "in_progress",
+      "project_id": "proj_personal_02",
+      "project": "Finanzas del hogar",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     }
+    ],
+    "later": [
+     {
+      "id": "task_personal_026",
+      "title": "Actualizar la presentación antes del cierre según lo ac",
+      "status": "done",
+      "project_id": null,
+      "project": "Pendientes varios extra",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_027",
+      "title": "Probar las facturas del mes",
+      "status": "running",
+      "project_id": "proj_personal_23",
+      "project": "Suscripciones",
+      "topic_id": null,
+      "due_date": "2026-11-20",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_028",
+      "title": "Resumir el calendario según lo acordado con los datos nuevos para la revisión",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_029",
+      "title": "Actualizar el reporte mensual con los datos nuevos con los datos nuevos y dejar evidencia y avisar cambios",
+      "status": "ready",
+      "project_id": "proj_personal_01",
+      "project": "Salud",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_030",
+      "title": "Planear los respaldos para la siguiente entrega y dejar e",
+      "status": "ready",
+      "project_id": "proj_personal_01",
+      "project": "Salud",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_031",
+      "title": "Enviar la lista de pendientes con los datos n",
+      "status": "ready",
+      "project_id": "proj_personal_01",
+      "project": "Salud",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_032",
+      "title": "Probar la versión de prueba para la revisión para la revisión para la revisión con el equipo",
+      "status": "ready",
+      "project_id": "proj_personal_01",
+      "project": "Salud",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_033",
+      "title": "Planear las notas de la reunión con los",
+      "status": "ready",
+      "project_id": "proj_personal_01",
+      "project": "Salud",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_034",
+      "title": "Enviar el reporte mensu",
+      "status": "done",
+      "project_id": "proj_personal_05",
+      "project": "Familia",
+      "topic_id": null,
+      "due_date": "2026-08-31",
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_035",
+      "title": "Agendar los permisos y anotar dudas en el documento compartido sin cambiar",
+      "status": "done",
+      "project_id": "proj_personal_07",
+      "project": "Curso de escritura",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_036",
+      "title": "Publicar el calendario sin cambiar el alcance con el equipo",
+      "status": "ready",
+      "project_id": "proj_personal_08",
+      "project": "Auto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_037",
+      "title": "Preparar los accesos del equipo y anotar dudas y dejar evi",
+      "status": "ready",
+      "project_id": "proj_personal_08",
+      "project": "Auto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_038",
+      "title": "Revisar la presentación con los datos nuevos y anotar dudas y confir",
+      "status": "ready",
+      "project_id": "proj_personal_08",
+      "project": "Auto",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_039",
+      "title": "Cerrar el contrato y anotar dudas para la revisión antes del cierre y dejar evid",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_040",
+      "title": "Confirmar el calendario según lo acordado según lo acordado para la siguiente entrega según lo acordado y anotar",
+      "status": "done",
+      "project_id": "proj_personal_26",
+      "project": "Portafolio",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_041",
+      "title": "Probar los accesos del equipo antes del cierre sin cambiar el alcance",
+      "status": "done",
+      "project_id": "proj_personal_01",
+      "project": "Salud",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_042",
+      "title": "Validar el plan de la semana con el equipo sin cambiar el alcance y avisar cambios",
+      "status": "done",
+      "project_id": "proj_personal_26",
+      "project": "Portafolio",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_043",
+      "title": "Ordenar los datos de ejemplo antes del cierre y confirmar fechas y avisar cambios",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_044",
+      "title": "Ordenar los datos de ejemplo sin cambiar el alcance y dejar evidencia en el documento c",
+      "status": "done",
+      "project_id": "proj_personal_21",
+      "project": "Regalos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_045",
+      "title": "Comparar la propuesta inicial y anotar dudas antes del cierre",
+      "status": "done",
+      "project_id": "proj_personal_21",
+      "project": "Regalos",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_046",
+      "title": "Corregir los datos de ejemplo y confirmar fechas con el equipo para la revisión",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_047",
+      "title": "Probar la propuesta inicial y dejar evidencia según lo acordado antes del cierre antes del cierre con el equipo",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_048",
+      "title": "Enviar los permisos según lo acordado sin cambiar el alcance",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_049",
+      "title": "Cerrar la propuesta inicial y avisar cambios en el documento compartido",
+      "status": "done",
+      "project_id": "proj_personal_13",
+      "project": "Música",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_050",
+      "title": "Cerrar el calendario con los datos nuevos y confirmar fechas según lo acordado en el documento compartido con el equipo para la revisión",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_051",
+      "title": "Ordenar la versión de prueba para la siguiente entrega y dejar evidencia antes del cierre en el documento c",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_052",
+      "title": "Validar los datos de ejemplo antes del cierre sin cambiar el alcance según lo acordado",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_053",
+      "title": "Actualizar la presentación con el equipo sin cambiar el alcance según lo acordado en el documento compartid",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_054",
+      "title": "Agendar los datos de ejemplo antes del cierre para la revisión con los datos nuevos según lo acordad",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_055",
+      "title": "Probar el reporte mensual y avisar cambios y dejar evidencia con los datos nuevos",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_056",
+      "title": "Ordenar la presentación según lo acordado sin cambiar el alcance según lo acordado",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_057",
+      "title": "Agendar el calendario para la siguiente entrega para la revisión con los datos nuevos y avisar cambios",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_058",
+      "title": "Validar las notas de la reunión con el equipo y anotar dudas sin cambiar el alcance antes del cierre sin cambiar el alcan",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_059",
+      "title": "Revisar el calendario sin cambiar el alcance antes del cierre y confirmar fechas y anotar dudas",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_060",
+      "title": "Actualizar el calendario con los datos nuevos en el documento compartido para la sig",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_061",
+      "title": "Probar la presentación para la revisión y anotar dudas y confirmar fechas con el equipo",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_062",
+      "title": "Corregir la propuesta inicial y anotar dudas antes del cierre para la siguiente entrega y dejar evidencia",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_063",
+      "title": "Ordenar las notas de la reunión según lo acordado con los datos nuevos y dejar evidencia",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_064",
+      "title": "Actualizar el plan de la semana para la siguiente",
+      "status": "done",
+      "project_id": "proj_personal_03",
+      "project": "Lectura",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_065",
+      "title": "Comparar la propuesta inicial y anotar dudas y avisar cambios",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_066",
+      "title": "Confirmar el plan de la semana según lo acordado y anotar dudas y dejar evidencia",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_067",
+      "title": "Documentar el reporte mensual y confirmar fechas y anotar dudas para la re",
+      "status": "done",
+      "project_id": null,
+      "project": "Pendientes varios extra",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_068",
+      "title": "Cerrar el contrato y dejar evidencia y avisar cambios con los datos nuevos en el documento compartido con los datos nuevos según lo acordado en el documento compart",
+      "status": "done",
+      "project_id": "proj_personal_09",
+      "project": "Trámites",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_069",
+      "title": "Comparar el contrato antes del cierre y avisar cambios con el equipo para la revisión según lo acordado",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_070",
+      "title": "Resumir el contrato sin cambiar el alcance sin cambiar el alcance antes del cierre en el documento compartido en el documento compartido antes del cierre y anotar dudas",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_071",
+      "title": "Comparar las notas de la reunión en el documento compartido y anotar",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_072",
+      "title": "Publicar la agenda del viernes y anotar dudas y anotar dudas antes del",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_073",
+      "title": "Resumir los accesos del equipo antes del cierre con los datos nuevos para la revisión sin cambiar el alcance sin cambiar",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_074",
+      "title": "Planear la agenda del viernes y avisar cambios en el documento compartido sin cambiar el alcance",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     },
+     {
+      "id": "task_personal_075",
+      "title": "Actualizar el inventario sin cambiar el alcance para la siguiente entrega y avisar cambios para la siguiente entrega con los datos nu",
+      "status": "done",
+      "project_id": "proj_personal_17",
+      "project": "Voluntariado",
+      "topic_id": null,
+      "due_date": null,
+      "starred": false,
+      "focused": false,
+      "checklist": [],
+      "body": null
+     }
+    ]
+   },
+   "later_total": 132,
+   "week_group_order": [
+    "project:proj_personal_23"
+   ]
+  }
+ ]
+}

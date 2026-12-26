@@ -12,7 +12,7 @@ It is the ETCLOVG (HarnessFix, arXiv:2606.06324) lint for THIS repo's support la
   Execution/Tool   — every bin/* tool parses, is executable, has a shebang
   Lifecycle/Govern — every tool + host adapter is wired into install.sh (deploy coverage)
   Context/Govern   — shared doctrine + Claude/Codex adapters keep load-bearing contracts
-  Verification     — mem-audit + mut still run
+  Verification     — external notes contracts + mut still run
 
 Read-only. Exit 0 = green (safe to commit a harness change), 1 = a regression to fix.
 
@@ -21,7 +21,7 @@ Usage:
   bin/harness-verify --repo <path>  # verify an explicit repo root
   bin/harness-verify --json         # machine-readable
 """
-import argparse, ast, fcntl, json, os, re, shutil, signal, subprocess, sys, tempfile, time, tomllib
+import argparse, ast, fcntl, fnmatch, hashlib, json, os, re, runpy, shutil, signal, subprocess, sys, tempfile, time, tomllib
 
 # Load-bearing doctrine CLAUDE.md must keep (substring match, case-insensitive).
 # Mostly section headings; "different model family" is a content invariant — the
@@ -29,7 +29,7 @@ import argparse, ast, fcntl, json, os, re, shutil, signal, subprocess, sys, temp
 REQUIRED_DOCTRINE = [
     "orchestrator pattern",
     "verifying worker output",
-    "memory governance",
+    "code as memory",
     "different model family",
     "codex adapter",
     # The 2026-08-12 re-entrancy incident: a verifier that can start an agent
@@ -66,10 +66,13 @@ COMPACTION_OVERRIDE_KEYS = {
 # Contract rows whose tool, test, and installer half all live only in the private fleet
 # (install-fleet.sh). In the graduated public tree they are recorded as visible skips.
 FLEET_ONLY_CONTRACTS = frozenset({
-    "worker-path-bench", "tailnet-mcp-posture", "gpu-desktop",
+    "worker-path-bench", "worker-path-bench-boundaries", "tailnet-mcp-posture", "gpu-desktop",
+    "dead-code",  # Inventory of the private tree, keyed by deploy/graduation.manifest.
     "ubuntu-launchers", "ubuntu-clipboard", "folder-sync", "project-new",
     "opendesign", "design-router", "firecrawl", "semantica",
     "install-fleet", "coder-ws",
+    # T3 is deployed by the fleet installer.
+    "agent-clients",
 })
 
 def compaction_override_msg(host, key):
@@ -127,12 +130,42 @@ def _tail(value, limit=2048):
     return _text(value)[-limit:]
 
 
+# A stage is the only evidence of where a contract was when the observer lost
+# it, so an attempt must never leave a missing stage UNEXPLAINED (lq-347293ea).
+# Two different facts used to collapse into last_stage=None: "no stage was
+# attributed" — the normal case, since 2 of ~75 contracts write markers at all —
+# and "the trace existed and could not be read", a real blind spot. A bare None
+# reads as the second, which is how a merely uninstrumented timeout got filed as
+# an observer failure.
+#
+# The explanation lives in its OWN field. stage_source is written only by this
+# observer, so no contract-authored stage name can masquerade as it; a single
+# in-band sentinel string would be forgeable by any contract that named a stage
+# after it (raised independently by three cross-family critics, 2026-09-12).
+# Each value names only what was MEASURED — the answer open() gave, or what the
+# read found — never why: ENOENT is equally consistent with a contract that
+# never instrumented, a trace removed after it was written, and a dangling
+# symlink, and the observer cannot tell those apart from here. A label that
+# picked one of those would assert an unobserved cause, which is the same sin as
+# reporting a timeout as an unreadable observer, mirrored.
+STAGE_SOURCE_TRACE = "trace"                      # a stage was attributed
+STAGE_SOURCE_ENOENT = "no-trace(ENOENT)"          # open() said it is not there
+STAGE_SOURCE_NO_MARKERS = "trace-has-no-markers"  # read fine, nothing parsed
+STAGE_SOURCE_UNSTAMPED = "unstamped"              # this observer wrote nothing
+
+
 def _active_stage(trace_path):
-    """Return the last unmatched BEGIN marker, or the last completed stage."""
+    """Return (stage, source): the last unmatched BEGIN marker or the last
+    completed stage and how it was obtained, or (None, what was measured
+    instead). The source is never None and never empty."""
     try:
         lines = open(trace_path, encoding="utf-8", errors="replace").read().splitlines()
-    except OSError:
-        return None
+    except FileNotFoundError:
+        return None, STAGE_SOURCE_ENOENT
+    except OSError as ex:
+        # A trace that exists and cannot be read is a genuine observability
+        # failure, and the only case that may read like one.
+        return None, f"trace-unreadable({type(ex).__name__})"
     stack = []
     last = None
     for line in lines[-256:]:
@@ -147,7 +180,12 @@ def _active_stage(trace_path):
             last = stage
             if stack and stack[-1] == stage:
                 stack.pop()
-    return stack[-1] if stack else last
+    stage = stack[-1] if stack else last
+    # `last` is None or non-empty (blank and markerless lines are skipped
+    # above), so this is an identity test and never a truthiness one.
+    if stage is None:
+        return None, STAGE_SOURCE_NO_MARKERS
+    return stage, STAGE_SOURCE_TRACE
 
 
 def _process_snapshot(pgid):
@@ -426,6 +464,58 @@ def contract_outcome_counts(contract_results):
     }
 
 
+# Fraction of the watcher's budget at which this verifier reds itself.
+WATCH_BUDGET_FRACTION = 0.8
+
+
+def watcher_budget_seconds(root):
+    """The budget loop-tick's watch gives this verifier; 0 = no loop-tick here, None = unknowable.
+
+    loop-tick exports its effective budget to the child; a manual run falls back
+    to the repo loop-tick's default. Unparseable means unknown, never "fine".
+    """
+    raw = os.environ.get("HARNESS_VERIFY_TIMEOUT_SECONDS")
+    if raw is None:
+        try:
+            with open(os.path.join(root, "bin", "loop-tick"), encoding="utf-8") as fh:
+                m = re.search(r'"HARNESS_VERIFY_TIMEOUT_SECONDS",\s*"(\d+)"', fh.read())
+        except FileNotFoundError:
+            return 0  # no watcher in this tree: nothing to fit
+        except OSError:
+            return None
+        raw = m.group(1) if m else None
+    try:
+        budget = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return budget if budget > 0 else None
+
+
+def watch_budget_issues(root, elapsed_seconds):
+    """Red when this run used >= WATCH_BUDGET_FRACTION of the watcher's budget.
+
+    A suite that outgrows the budget does not fail: the watcher kills it and records
+    a timeout, so from then on no red reaches the queue (lq-c9ced18f: every watch timed
+    out from 2026-09-06 while two real reds sat unqueued). Redding in the last fifth
+    of the budget is the only point where the watcher can still carry this finding.
+    The message holds no elapsed value, so it stays one idempotent queue item.
+    """
+    budget = watcher_budget_seconds(root)
+    if budget == 0:
+        return []
+    if budget is None:
+        # An error, not a warn: loop-tick enqueues errors only (lq-a597c87b), and a
+        # reformatted default would otherwise retire this tripwire without a sound.
+        return [("error", "bin/loop-tick",
+                 "watcher budget unknown — cannot check that harness-verify fits the watch")]
+    if elapsed_seconds >= budget * WATCH_BUDGET_FRACTION:
+        return [("error", "bin/loop-tick",
+                 f"harness-verify used >={int(WATCH_BUDGET_FRACTION * 100)}% of the watcher "
+                 f"budget ({budget}s) — the continuous watch is about to time out and stop "
+                 "seeing reds; trim/split slow contracts or raise the budget")]
+    return []
+
+
 def run_behavioral_contract(contract_id, command, *, timeout_seconds=30,
                             retry_observer=True, extra_env=None, scratch_parent=None):
     """Run one contract and distinguish target failure from inability to observe it.
@@ -448,6 +538,12 @@ def run_behavioral_contract(contract_id, command, *, timeout_seconds=30,
             # is what stops a contract from starting an agent session whose
             # SessionStart hook re-enters this verifier (incident 2026-08-12).
             env["ORCHESTRATORMAXXING_HARNESS_CHILD"] = "1"
+            # Historical fixtures run as an unconfigured client. The scorecard
+            # contract activates its own private cohort and tests enforcement.
+            # This is test isolation, never a runtime harness-child exemption.
+            env["DELEGATE_SCORECARD_POLICY"] = os.path.join(scratch, "fixture-policy.json")
+            for key in ("DELEGATE_SCORECARD_ATTEMPT", "DELEGATE_SCORECARD_EXECUTING", "DELEGATE_RUN_DIR", "DELEGATE_USAGE_FILE"):
+                env.pop(key, None)
             env["HARNESS_CONTRACT_ATTEMPT"] = str(number)
             env["HARNESS_TRACE_FILE"] = trace_path
             # Private, per-attempt, invented by this verifier: the only thing a
@@ -461,6 +557,16 @@ def run_behavioral_contract(contract_id, command, *, timeout_seconds=30,
                 "returncode": None,
                 "duration_ms": 0,
                 "last_stage": None,
+                # Restamped unconditionally after the attempt below, so today
+                # this seed is unreachable in any emitted record — and a
+                # contract asserts exactly that. It is here so the guarantee
+                # "a record never carries an unexplained missing stage" holds
+                # by construction rather than by reading control flow; two
+                # critics read it as dead weight, but without it a future
+                # early append would reintroduce the None this round removed.
+                # "unstamped" states only that no stamp exists here: it names
+                # no cause and blames nobody.
+                "stage_source": STAGE_SOURCE_UNSTAMPED,
                 "stdout_tail": "",
                 "stderr_tail": "",
                 "pid": None,
@@ -531,7 +637,7 @@ def run_behavioral_contract(contract_id, command, *, timeout_seconds=30,
             except Exception as ex:
                 attempt["stderr_tail"] = _tail(f"{type(ex).__name__}: {ex}")
             attempt["duration_ms"] = round((time.monotonic() - started) * 1000)
-            attempt["last_stage"] = _active_stage(trace_path)
+            attempt["last_stage"], attempt["stage_source"] = _active_stage(trace_path)
             attempts.append(attempt)
 
             if attempt["outcome"] in {"pass", "failure", "skipped"}:
@@ -754,6 +860,52 @@ def loop_queue_merge_poison_ok(root):
                row("lq-recur002", "2026-08-27T13:45:46Z", "open", recurred=True)])
         if lq_run("fsck").returncode != 0:
             fails.append("fsck flagged a legitimate recurrence pair as merge poison")
+        # 4a. ENCODING CANONICALITY (lq-18262cfe). The same rows re-serialized compact are a
+        #     whole-file diff with no semantic change — merge-poison fuel. fsck must flag them,
+        #     --fix must restore save()'s exact bytes, and a canonical file carrying literal
+        #     non-ASCII must NOT be flagged (pins ensure_ascii=False, the committed form).
+        canon_rows = [row("lq-enc00001", "2026-08-25T14:47:24Z", "open", flaw="a — b"),
+                      row("lq-enc00002", "2026-08-26T14:47:24Z", "resolved", round="2026-08-27")]
+        canon_bytes = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in canon_rows)
+        with open(qfile, "w", encoding="utf-8") as fh:
+            fh.write(canon_bytes)
+        enc = lq_run("fsck", "--json")
+        if enc.returncode != 0 or json.loads(enc.stdout or "{}").get("noncanonical_rows") != 0:
+            fails.append("fsck flagged a canonically-encoded queue (literal UTF-8) as non-canonical")
+        with open(qfile, "w", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in canon_rows))
+        enc = lq_run("fsck", "--json")
+        if enc.returncode != 1:
+            fails.append(f"fsck audit exit {enc.returncode} on a compact-encoded queue (want 1)")
+        if json.loads(enc.stdout or "{}").get("noncanonical_rows") != 2:
+            fails.append("fsck did not count the 2 compact-encoded rows as non-canonical")
+        if lq_run("fsck", "--fix").returncode != 0:
+            fails.append("fsck --fix failed on a compact-encoded queue")
+        with open(qfile, encoding="utf-8") as fh:
+            if fh.read() != canon_bytes:
+                fails.append("fsck --fix did not restore save()'s exact bytes")
+        if lq_run("fsck").returncode != 0:
+            fails.append("fsck still reports non-canonical rows after --fix")
+        # 4a'. the TERMINATOR is part of the encoding: a missing final newline is a byte diff
+        with open(qfile, "w", encoding="utf-8", newline="") as fh:
+            fh.write(canon_bytes[:-1])
+        if json.loads(lq_run("fsck", "--json").stdout or "{}").get("noncanonical_rows") != 1:
+            fails.append("fsck missed a row lacking its trailing newline")
+        # 4a''. an unparseable line is COUNTED apart from encoding drift and its drop is LOUD —
+        #       never refused (a conflict marker is the common case; dropping it is the repair).
+        with open(qfile, "w", encoding="utf-8", newline="") as fh:
+            fh.write(canon_bytes.replace("\n", "\r\n", 1) + "<<<<<<< HEAD\n")
+        rep = json.loads(lq_run("fsck", "--json").stdout or "{}")
+        if (rep.get("noncanonical_rows"), rep.get("unparseable_rows")) != (1, 1):
+            fails.append(f"fsck miscounted CRLF + conflict marker as "
+                         f"{(rep.get('noncanonical_rows'), rep.get('unparseable_rows'))} "
+                         f"(want (1, 1))")
+        dropped = lq_run("fsck", "--fix")
+        if dropped.returncode != 0 or "unparseable" not in dropped.stderr:
+            fails.append("fsck --fix dropped an unparseable line silently or failed")
+        with open(qfile, encoding="utf-8", newline="") as fh:
+            if fh.read() != canon_bytes:
+                fails.append("fsck --fix did not leave save()'s exact bytes after the drop")
         if lq_run("status", "--gate").returncode != 0:
             fails.append("gate went idle on a real open recurrence (expected 0=act)")
         # 4b. THE REAL RECURRENCE PATH, under a PINNED clock. `ts` is second-granular and
@@ -1019,10 +1171,10 @@ def intent_queue_behavior_ok(root):
 
 
 def session_log_behavior_ok(root):
-    """Behavioral self-test for session-log — the contracts the Stop/SessionStart hooks ride on.
+    """Exercise the optional external handoff CLI.
 
     Syntax-green does NOT prove: changelog prepends newest-first, the archive ROLLS past the
-    keep-cap (else docs/changelog.md grows unbounded and the SessionStart tail stops being cheap),
+    keep-cap (else the external log grows unbounded),
     WIP overwrites (sticky, not append), and `check` is both correct AND opt-in (silent on
     non-adopted repos — else the global Stop hook nags every throwaway/cloned repo). Drive it as a
     BLACK BOX: Part A against a throwaway SESSION_LOG_DIR, Part B against a real temp git repo for
@@ -1069,11 +1221,11 @@ def session_log_behavior_ok(root):
     finally:
         shutil.rmtree(docs, ignore_errors=True)
 
-    # --- Part B: `check` staleness gate + opt-in (real temp git repo; no SESSION_LOG_DIR) ---
+    # --- Part B: `check` staleness gate + opt-in (real temp git repo, external handoff directory) ---
     repo = tempfile.mkdtemp(prefix="hv-sl-git-")
     genv = dict(os.environ, SESSION_LOG_TS="2026-06-02 00:00", GIT_AUTHOR_NAME="t",
                 GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
-    genv.pop("SESSION_LOG_DIR", None)  # check must resolve docs under the git root
+    genv["SESSION_LOG_DIR"] = tempfile.mkdtemp(prefix="hv-sl-external-")
     def g(*a):
         return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, env=genv, timeout=30)
     def sl_in(*a):
@@ -1103,6 +1255,7 @@ def session_log_behavior_ok(root):
     except Exception as ex:
         fails.append(f"session-log check self-test crashed: {ex}")
     finally:
+        shutil.rmtree(genv["SESSION_LOG_DIR"], ignore_errors=True)
         shutil.rmtree(repo, ignore_errors=True)
     return fails
 
@@ -1171,13 +1324,77 @@ def loop_tick_persistence_ok(root):
         '"issues":iss,"contract_results":[r]}))\n'
     )
     INVALID = '#!/usr/bin/env python3\nprint("not json")\n'
+    # One opted-in warning next to two that must stay printed-only: an explicit
+    # actionable:false, and one with the key ABSENT — the shape an OLDER installed
+    # harness-verify emits, which must degrade to "not queueable", never to "queueable".
+    WARN_MIX = (
+        '#!/usr/bin/env python3\nimport json\n'
+        'iss=[{"severity":"warn","where":"knowledge/loop-queue.jsonl",'
+        '"message":"2 merge-duplicated incarnation(s)","actionable":True,'
+        '"key":"issue:knowledge/loop-queue.jsonl:poison"},'
+        '{"severity":"warn","where":"~/.local/bin","message":"orphaned-bridge",'
+        '"actionable":False,"key":"issue:bin:orphan"},'
+        '{"severity":"warn","where":"bin/legacy","message":"no-flag-field",'
+        '"key":"issue:bin/legacy:legacy"}]\n'
+        'print(json.dumps({"errors":0,"warnings":3,"issues":iss}))\n'
+    )
+    FLAP_WARN = (  # opted-in warning on odd calls only → must clear the persistence gate
+        '#!/usr/bin/env python3\nimport json, os\n'
+        'c=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".hv-count")\n'
+        'n=(int(open(c).read()) if os.path.isfile(c) else 0)+1\nopen(c,"w").write(str(n))\n'
+        'iss=[{"severity":"warn","where":"knowledge/loop-queue.jsonl","message":"poison",'
+        '"actionable":True,"key":"issue:q:poison"}] if n%2==1 else []\n'
+        'print(json.dumps({"errors":0,"warnings":len(iss),"issues":iss}))\n'
+    )
+    WARN_THEN_CLEAN = (  # calls 1-2 warn (tick 1 enqueues), 3+ clean (tick 2 must release)
+        '#!/usr/bin/env python3\nimport json, os\n'
+        'c=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".hv-count")\n'
+        'n=(int(open(c).read()) if os.path.isfile(c) else 0)+1\nopen(c,"w").write(str(n))\n'
+        'iss=[{"severity":"warn","where":"knowledge/loop-queue.jsonl","message":"poison",'
+        '"actionable":True,"key":"issue:q:poison"}] if n<=2 else []\n'
+        'print(json.dumps({"errors":0,"warnings":len(iss),"issues":iss}))\n'
+    )
+    # Stateful on purpose: until 2026-09-12 this fake answered only `add`/`status`, so
+    # `_releasable_reds` got unparseable output and the watcher's RELEASE half — the thing
+    # that stops the forward queue from being grow-only — had NO contract coverage at all.
     FAKE_QUEUE = (  # every queued flaw becomes actionable for dispatch-order testing
         '#!/usr/bin/env python3\n'
         'import os, sys, json\n'
-        'log = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".adds")\n'
-        'if len(sys.argv) > 1 and sys.argv[1] == "add":\n'
+        'here = os.path.dirname(os.path.abspath(__file__))\n'
+        'log = os.path.join(here, ".adds")\n'
+        'rows_p = os.path.join(here, ".qrows")\n'
+        'res_p = os.path.join(here, ".resolves")\n'
+        'def rows():\n'
+        '    if not os.path.isfile(rows_p): return []\n'
+        '    return [json.loads(l) for l in open(rows_p) if l.strip()]\n'
+        'def save(rs):\n'
+        '    open(rows_p, "w").write("".join(json.dumps(r) + "\\n" for r in rs))\n'
+        'a = sys.argv[1] if len(sys.argv) > 1 else ""\n'
+        'if a == "add":\n'
         '    open(log, "a").write(" ".join(sys.argv[2:]) + "\\n")\n'
-        'elif len(sys.argv) > 1 and sys.argv[1] == "status":\n'
+        '    rest, flags, pos = sys.argv[2:], {}, []\n'
+        '    i = 0\n'
+        '    while i < len(rest):\n'
+        '        if rest[i].startswith("--") and i + 1 < len(rest):\n'
+        '            flags[rest[i]] = rest[i + 1]; i += 2\n'
+        '        else:\n'
+        '            pos.append(rest[i]); i += 1\n'
+        '    rs = rows()\n'
+        '    rs.append({"id": "q%d" % (len(rs) + 1), "flaw": pos[0] if pos else "",\n'
+        '               "status": "open", "source": flags.get("--source", ""),\n'
+        '               "layer": flags.get("--layer", ""),\n'
+        '               "host": os.environ.get("LOOP_QUEUE_HOST", "")})\n'
+        '    save(rs)\n'
+        'elif a == "list":\n'
+        '    print(json.dumps([r for r in rows() if r.get("status") == "open"]))\n'
+        'elif a == "resolve":\n'
+        '    rid = sys.argv[2] if len(sys.argv) > 2 else ""\n'
+        '    rs = rows()\n'
+        '    for r in rs:\n'
+        '        if r.get("id") == rid: r["status"] = "resolved"\n'
+        '    save(rs)\n'
+        '    open(res_p, "a").write(rid + "\\n")\n'
+        'elif a == "status":\n'
         '    print(json.dumps({"actionable": 1 if os.path.isfile(log) else 0}))\n'
     )
     FAKE_MEM = '#!/usr/bin/env python3\nimport json\nprint(json.dumps({"issues":[]}))\n'
@@ -1187,7 +1404,7 @@ def loop_tick_persistence_ok(root):
         'open(p, "a").write("run\\n")\n'
     )
 
-    def scenario(hv_src):
+    def scenario(hv_src, ticks=1):
         d = tempfile.mkdtemp(prefix="hv-lt-")
         try:
             bind = os.path.join(d, "bin")
@@ -1207,57 +1424,111 @@ def loop_tick_persistence_ok(root):
             # harness-child marker main() sets — otherwise the tick under test
             # correctly no-ops and every assertion below fails for the wrong reason.
             genv.pop("ORCHESTRATORMAXXING_HARNESS_CHILD", None)
+            # A multi-tick scenario must actually WATCH on every tick: the watch stamp is
+            # reused for HARNESS_WATCH_TTL_SECONDS, so tick 2 would otherwise replay tick
+            # 1's cached result and assert nothing. And the host stamp has to be pinned,
+            # because the releaser only touches rows stamped with THIS host.
+            genv["HARNESS_WATCH_TTL_SECONDS"] = "0"
+            genv["LOOP_QUEUE_HOST"] = "t-host"
             subprocess.run(["git", "-C", d, "init"], capture_output=True, env=genv, timeout=30)
-            proc = subprocess.run([sys.executable, os.path.join(bind, "loop-tick"), "--quiet"],
-                                  capture_output=True, text=True, env=genv, cwd=d, timeout=90)
+            rc = 0
+            for _ in range(ticks):
+                proc = subprocess.run([sys.executable, os.path.join(bind, "loop-tick"), "--quiet"],
+                                      capture_output=True, text=True, env=genv, cwd=d, timeout=90)
+                rc = proc.returncode
             adds = os.path.join(bind, ".adds")
             runs = os.path.join(bind, ".runs")
+            resolves = os.path.join(bind, ".resolves")
             observations = os.path.join(results, "harness-observations.jsonl")
             return ((open(adds).read() if os.path.isfile(adds) else ""),
                     (open(observations).read() if os.path.isfile(observations) else ""),
-                    proc.returncode,
-                    (open(runs).read() if os.path.isfile(runs) else ""))
+                    rc,
+                    (open(runs).read() if os.path.isfile(runs) else ""),
+                    (open(resolves).read() if os.path.isfile(resolves) else ""))
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
     try:
-        flap_adds, _, flap_rc, flap_runs = scenario(FLAP)
+        flap_adds, _, flap_rc, flap_runs, _ = scenario(FLAP)
         if "harness-verify" in flap_adds:
             fails.append("transient harness-verify red was enqueued "
                          "(persistence gate broken — would manufacture a dry round)")
         if flap_rc != 0 or flap_runs:
             fails.append("transient harness-verify red did not remain an idle success "
                          f"(rc={flap_rc}, runner_calls={len(flap_runs.splitlines())})")
-        persist_adds, _, persist_rc, persist_runs = scenario(PERSIST)
+        persist_adds, _, persist_rc, persist_runs, _ = scenario(PERSIST)
         if len(persist_adds.splitlines()) != 1 or "--layer V" not in persist_adds:
             fails.append("persistent harness-verify red was NOT enqueued "
                          "(real flaws must still reach the queue)")
         if persist_rc != 2 or persist_runs:
             fails.append("persistent harness-verify red did not halt before runner dispatch")
-        recovered_adds, recovered_obs, _, _ = scenario(RECOVERED)
+        recovered_adds, recovered_obs, _, _, _ = scenario(RECOVERED)
         if "harness-verify" in recovered_adds:
             fails.append("recovered contract timeout was enqueued instead of retained as evidence")
         if '"outcome": "recovered"' not in recovered_obs or "missing-auth-offline" not in recovered_obs:
             fails.append("recovered timeout did not retain both-attempt stage evidence")
-        inconclusive_adds, inconclusive_obs, _, _ = scenario(INCONCLUSIVE)
+        inconclusive_adds, inconclusive_obs, _, _, _ = scenario(INCONCLUSIVE)
         if len(inconclusive_adds.splitlines()) != 1 or "--layer O" not in inconclusive_adds:
             fails.append("two targeted timeouts did not enqueue exactly one O-layer flaw")
         if "missing-auth-offline" in inconclusive_adds or "minimal-path-provider" in inconclusive_adds:
             fails.append("volatile stage evidence leaked into the deduplication payload")
         if '"outcome": "inconclusive"' not in inconclusive_obs or "minimal-path-provider" not in inconclusive_obs:
             fails.append("inconclusive timeout did not retain bounded stage evidence")
-        mixed_adds, mixed_obs, _, _ = scenario(MIXED)
+        mixed_adds, mixed_obs, _, _, _ = scenario(MIXED)
         if len(mixed_adds.splitlines()) != 1 or "--layer O" not in mixed_adds or "--layer V" in mixed_adds:
             fails.append("first-only target red plus changing observation details was mislabeled/double-enqueued")
         if "stage-1" not in mixed_obs or "stage-3" not in mixed_obs:
             fails.append("both verifier passes did not retain their changing diagnostic evidence")
-        invalid_adds, invalid_obs, invalid_rc, invalid_runs = scenario(INVALID)
+        invalid_adds, invalid_obs, invalid_rc, invalid_runs, _ = scenario(INVALID)
         if len(invalid_adds.splitlines()) != 1 or "--layer O" not in invalid_adds:
             fails.append("twice-unreadable verifier did not enqueue exactly one O-layer observer flaw")
         if "observer:harness-verify:unparseable-twice" not in invalid_obs:
             fails.append("twice-unreadable verifier did not retain observer-health evidence")
         if invalid_rc != 2 or invalid_runs:
             fails.append("twice-unreadable verifier did not halt before runner dispatch")
+
+        # --- opted-in WARNINGS reach the queue; every other warning still does not -------
+        # Before 2026-09-12 the watcher filtered on severity=="error" alone, so
+        # harness-verify's merge-poison audit — a real, repairable corruption of the
+        # loop's OWN forward state — was printed and never captured (lq-a597c87b).
+        warn_adds, _, warn_rc, warn_runs, _ = scenario(WARN_MIX)
+        if len(warn_adds.splitlines()) != 1:
+            fails.append(f"opted-in warning did not enqueue exactly one flaw "
+                         f"(got {len(warn_adds.splitlines())}) — either warnings are still "
+                         "unreachable, or every warning now floods the queue")
+        if "--layer G" not in warn_adds:
+            fails.append("opted-in warning was not filed as a G-layer (governed-state) flaw")
+        if "harness-verify warn @ knowledge/loop-queue.jsonl" not in warn_adds:
+            fails.append("opted-in warning was not rendered with the honest warn prefix "
+                         "(a warning filed as a 'red' misreports the harness's own state)")
+        if "orphaned-bridge" in warn_adds:
+            fails.append("an explicitly non-actionable warning was enqueued (anti-flood broken)")
+        if "no-flag-field" in warn_adds:
+            fails.append("a warning with NO actionable field was enqueued — an older installed "
+                         "harness-verify emits exactly that shape, so this floods on drift")
+        if warn_rc != 0:
+            fails.append(f"a persistent warning halted the tick (rc={warn_rc}) — only ERRORS "
+                         "may red the gate; a poisoned queue must be drained, not used to "
+                         "stop the loop that would drain it")
+        if not warn_runs:
+            fails.append("a queued warning left the tick non-actionable — the flaw would sit "
+                         "in the queue with nothing dispatched to drain it")
+
+        flapwarn_adds, _, _, _, _ = scenario(FLAP_WARN)
+        if flapwarn_adds:
+            fails.append("a transient opted-in warning was enqueued — the 2-sample "
+                         "persistence gate must apply to warnings exactly as to errors")
+
+        # Release symmetry: a queued warning that goes away must LEAVE the queue. A class
+        # that can only be added recreates the grow-only queue fixed 2026-08-14, which
+        # makes `loop-queue status --gate` permanently actionable.
+        rel_adds, _, _, _, rel_resolves = scenario(WARN_THEN_CLEAN, ticks=2)
+        if len(rel_adds.splitlines()) != 1:
+            fails.append(f"release scenario did not enqueue exactly one warning first "
+                         f"(got {len(rel_adds.splitlines())})")
+        elif not rel_resolves.strip():
+            fails.append("a queued warning that cleared on two consecutive runs was NOT "
+                         "auto-released — the warning class is grow-only")
     except Exception as ex:
         fails.append(f"loop-tick persistence self-test crashed: {ex}")
     return fails
@@ -1768,10 +2039,11 @@ def shared_memory_behavior_ok(root):
         if key1.returncode or key1.stdout.strip() != key2.stdout.strip():
             fails.append("same git remote did not resolve to the same cross-machine project key")
 
+        shared = os.path.join(home, "external-notes")
+        env["HARNESS_MEMORY_DIR"] = shared
         init = run([memoryctl, "init"])
-        shared = os.path.join(repo, ".agents", "memory")
         if init.returncode or not os.path.isfile(os.path.join(shared, "MEMORY.md")):
-            fails.append("init did not create repo-local shared memory")
+            fails.append("init did not create the requested external store")
 
         add = run([memoryctl, "add", "alpha", "--description", "first fact",
                    "--type", "project", "--source", "contract", "--body", "alpha body"])
@@ -1883,8 +2155,8 @@ def shared_memory_behavior_ok(root):
             fails.append("mem-audit shared-store JSON was invalid")
 
         # Cross-machine pull must fail closed on dirty state.
-        git(repo, "add", ".")
-        git(repo, "commit", "-m", "memory")
+        if git(repo, "status", "--porcelain").stdout.strip():
+            fails.append("external notes changed the project checkout")
         git(repo, "push", "-u", "origin", "HEAD:main")
         subprocess.run(["git", "--git-dir", remote, "symbolic-ref", "HEAD", "refs/heads/main"],
                        capture_output=True, timeout=10)
@@ -1927,7 +2199,7 @@ DOCTRINE_END = "<!-- orchestratormaxxing:orchestrator:end -->"
 DOCTRINE_SENTINELS = (
     "Frontier orchestrator workers",
     "Iron rule of verification",
-    "Memory governance:",
+    "Code as memory",
     "Compact Instructions",
 )
 
@@ -2123,6 +2395,122 @@ def retired_bin_names(root):
     return names, True
 
 
+def _capped_names(names, limit=8):
+    """`a, b, c, +N more` — ONE formatter for both name lists in the P6 block.
+
+    The unreadable warn shipped on 2026-09-12 truncated at 8 with no suffix while the
+    drift warn beside it announced its overflow, so a wide unreadable set under-reported
+    its own size (lq-c4c5db5b). Two copies of a cap is how that happens; there is now one.
+    Both current callers print the true COUNT separately, so this only ever elides names;
+    it does not itself guarantee that, which is why the contract asserts the count too.
+
+    `limit` is a KNOWN, DELIBERATE mutation survivor: bin/mut mutates 8 -> 9 and no case
+    fails, because the contract reads this default instead of restating it. That is the
+    trade, not an oversight — a case pinning the literal 8 would kill the mutant and
+    re-freeze a cosmetic constant as load-bearing (a cross-family critic rejected exactly
+    that). What the contract pins is the behaviour at whatever the cap is: the overflow is
+    announced, the true count is printed, and the boundary case stays silent.
+    """
+    shown = ", ".join(names[:limit])
+    if len(names) > limit:
+        shown += f", +{len(names) - limit} more"
+    return shown
+
+
+def deployed_bridge_drift(root, bin_dst):
+    """Deployed bridges in $BIN_DST whose bytes differ from this checkout's bin/ copy.
+
+    Returns (differing, unreadable) — two sorted name lists.
+
+    install.sh COPIES bin/ to ~/.local/bin (never symlinks; the re-sync barrier is
+    deliberate for a self-modifying loop), so the artifact that actually runs at
+    SessionStart can lag a committed fix indefinitely. That is not hypothetical: on
+    2026-09-10 a round raised loop-tick's verifier budget 300->900s and resolved
+    lq-c9ced18f; the deployed copy stayed at 300s, every watch kept timing out, and the
+    flaw re-opened as RECURRED with nothing separating "the fix regressed" from "the fix
+    is not deployed here".
+
+    A drift detector already existed for exactly this — inside bin/loop-tick's own
+    _deploy_state(). It lives in the DEPLOYED copy, so it is structurally blind precisely
+    when that copy is the stale one: it only reports drift on a machine whose loop-tick is
+    already fresh. This one runs from the repo (harness-verify is invoked through tool(),
+    which prefers <root>/bin), so it can see a lag the deployed side cannot report.
+
+    "Differs", never "older" or "stale": the checkout may be the stale side (an
+    unpushed machine, a worktree behind main), and a claim of direction is one the
+    hashes do not support. The predicate is byte inequality and the finding says so —
+    the 2026-09-12 round-5 rejection was a predicate whose docstring claimed an
+    ancestry relation it never tested.
+
+    Only top-level regular files present in BOTH directories are compared. install.sh's
+    copy set is deliberately NOT parsed: a name it never copies simply never appears in
+    $BIN_DST, so it cannot be flagged, and "never deployed" is the deploy-coverage check's
+    finding rather than drift.
+
+    A failed measurement must never render as a clean machine, and that rule is applied on
+    BOTH sides (a cross-family critic caught it applied to only one): an unreadable
+    destination file is UNREADABLE, and an unlistable repo bin/ is no signal. The first
+    draft returned an empty result there — the exact signal-vs-artifact-2026-07-19 failure
+    its own docstring invoked two lines above.
+
+    "Both sides" means both DIRECTORIES too, and that was the residual kimi-k3 raised
+    against the 2026-09-12 diff (lq-c4c5db5b): the per-FILE rule was enforced while the
+    destination DIRECTORY was only ever consulted through os.path.exists() per name. A
+    $BIN_DST that exists but cannot be searched answers False for every name, so the whole
+    scan rendered as "nothing deployed" = clean, with no no-signal state at all — the same
+    artifact-as-signal failure, one level up.
+
+    The fix is structural rather than an extra guard: the destination is ENUMERATED once,
+    and that single enumeration is both the no-signal probe and the membership predicate.
+    A separate probe would not have closed the class — a directory with r but no x lists
+    fine and still answers False to every os.path.exists(), so probe-then-exists would go
+    on rendering it clean. With one measurement there is no second predicate to disagree.
+    (Such a directory now reports its names as UNREADABLE when the bytes cannot be opened,
+    which is what it is.) Each side is measured independently and the scan returns findings
+    only when BOTH succeeded, so a half-blind run can never contribute a partial result.
+
+    Two state changes fall out of enumerating rather than exists()-ing, both declared here
+    because the second was undeclared until a cross-family critic named it: a destination
+    that is searchable but not readable (mode --x) was measurable before and is now no
+    signal — accepted, it is not a real ~/.local/bin and the trade buys 000 and r--, which
+    used to read as clean; and a BROKEN SYMLINK at a bridge's name is now UNREADABLE where
+    os.path.exists() (which follows links) called it absent and said nothing. The second is
+    a strict improvement — a deployed bridge that cannot be opened is not a match — but it
+    is a behavior change, so it is written down rather than discovered later.
+
+    Returns (differing, unreadable, src_measured, dst_measured).
+    """
+    differing, unreadable = [], []
+    src_dir = os.path.join(root, "bin")
+    src_measured, dst_measured = True, True
+    try:
+        names = os.listdir(src_dir)
+    except OSError:
+        names, src_measured = [], False
+    try:
+        deployed = set(os.listdir(bin_dst))
+    except OSError:
+        deployed, dst_measured = set(), False
+    if not (src_measured and dst_measured):
+        return differing, unreadable, src_measured, dst_measured
+    for name in names:
+        src = os.path.join(src_dir, name)
+        if not os.path.isfile(src) or name not in deployed:
+            continue
+        dst = os.path.join(bin_dst, name)
+        try:
+            with open(src, "rb") as fh:
+                mine = hashlib.sha256(fh.read()).digest()
+            with open(dst, "rb") as fh:
+                theirs = hashlib.sha256(fh.read()).digest()
+        except OSError:
+            unreadable.append(name)
+            continue
+        if mine != theirs:
+            differing.append(name)
+    return sorted(differing), sorted(unreadable), True, True
+
+
 def tailnet_mcp_posture_ok(root, home=None, status_json=None):
     """The Hermes MCP must never be reachable from the public internet.
 
@@ -2202,6 +2590,216 @@ def tailnet_mcp_posture_ok(root, home=None, status_json=None):
                                f"(run: tailscale funnel --https="
                                f"{hostport.rsplit(':', 1)[-1]} off)"))
     return issues
+
+
+
+def agent_clients_drift_ok(root, home=None, runner=None):
+    """Check the deployed T3 client. Report drift as an error and failed measurement as a warning."""
+    home = home or os.path.expanduser("~")
+    tool = os.path.join(home, ".local", "bin", "agent-clients")
+    if not os.access(tool, os.X_OK):
+        return []
+
+    def run(argv, timeout):
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return proc.returncode, proc.stderr
+
+    try:
+        rc, stderr = (runner or run)([tool, "--check"], 60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [("warn", "agent-clients", f"could not run --check ({type(exc).__name__}) — client drift unmeasured")]
+    if rc == 0:
+        return []
+    if rc == 1:
+        keys = [l[len("DRIFT "):].strip() for l in stderr.splitlines() if l.startswith("DRIFT ")]
+        return [("error", "agent-clients",
+                 "T3 client drift: " + "; ".join(keys or ["(no DRIFT lines)"])
+                 + " (run: agent-clients status; fix the drift or re-run install-fleet.sh)")]
+    tail = stderr.strip().splitlines()[-1:] or [f"exit {rc}"]
+    return [("warn", "agent-clients", f"--check could not measure (exit {rc}): {tail[0][:160]}")]
+
+
+def catalog_staleness_findings(bindir):
+    """Findings about whether knowledge/model-catalog.json is still CURRENT.
+
+    The usage-class ceiling gate above validates PRESENCE only, so a months-old
+    cache — drifted provider rows, dead usage labels — read as GREEN and the
+    ceiling check then enforced stale published facts. tests/model-catalog is
+    offline by design (C7 forbids network), so the only real-path validation of
+    `refresh` was a human remembering to run it, and nothing gated on how long
+    ago that was. Both cross-family critics of the 2026-08-30 round raised this
+    independently (lq-3bab3818).
+
+    Four deliberate constraints:
+      * ADDITIVE — this never suppresses a ceiling finding. A stale cache must
+        not be able to downgrade a real over-ceiling ERROR into a warning.
+      * `warn`, never an error and never `warn_actionable`: refreshing needs the
+        network, so an enqueued row could never be drained by an offline round
+        and would sit in the queue forever (the grow-only-queue class fixed
+        2026-08-14), and reddening the verifier over work the loop cannot do
+        would halt the loop instead of informing it.
+      * THREE distinguishable states, not two: fresh (silent), stale/undatable
+        (warn about the cache), probe unavailable (warn about the tool). "I could
+        not measure it" is neither "it is fine" nor "it failed".
+      * the threshold and the date arithmetic live ONCE, in bin/model-catalog,
+        and are read from there — never re-implemented or re-typed here. The
+        declared assumption is that bin/model-catalog does no network or other
+        I/O at import: every fetch there is verb-dispatched under main(), and
+        `runpy.run_path` names the module `<run_path>`, so its `__main__` guard
+        does not fire. A future top-level fetch in that tool would make this
+        probe reach the network — tests/model-catalog C7 is what holds that line.
+
+    A module-level function, not an inline block, so a contract can drive the
+    REAL code against fixture caches without a 7-minute full audit (the same
+    reason `deployed_host_state_ok` is one).
+    """
+    out = []
+    try:
+        mc = runpy.run_path(os.path.join(bindir, "model-catalog"))
+        path = mc["DEFAULT_CACHE"]
+        if not os.path.exists(path):
+            return out                   # absence is already reported by the caller
+        try:
+            with open(path) as fh:
+                cache = json.load(fh)
+        except Exception:
+            cache = None                 # unreadable => age is unknowable
+        age = mc["cache_age_days"](cache)
+        limit = mc["CATALOG_STALE_DAYS"]
+        if age is None:
+            out.append(("warn", "knowledge/model-catalog.json",
+                        "fetched_at absent or unparseable — cache age unknown, so "
+                        "freshness is unverifiable; run `model-catalog refresh`"))
+        elif age > limit:
+            out.append(("warn", "knowledge/model-catalog.json",
+                        f"cache is {age}d old (> {limit}d) — usage-class ceilings "
+                        "are being enforced against stale published facts; "
+                        "run `model-catalog refresh`"))
+    except Exception as ex:
+        out.append(("warn", "bin/model-catalog",
+                    f"catalog staleness probe could not run: {ex}"))
+    return out
+
+def model_priors_findings(root, bindir, timeout=30):
+    """Pinned model ids vs the providers' cached live lists (bin/model-priors).
+
+    Offline and LLM-free: the tool only reads caches already on disk. Always
+    `warn` — a stale pin is fixed by an editing round, but a refresh needs the
+    network, and reddening the verifier over either would halt the loop instead
+    of informing it (same reasoning as catalog_staleness_findings). Three
+    distinguishable states: drift (warn with the rows), cannot-measure (warn
+    about the source), tool unavailable (warn about the tool). Absent tool = silent.
+    """
+    tool = os.path.join(bindir, "model-priors")
+    if not os.path.isfile(tool):
+        return []
+    try:
+        proc = subprocess.run([sys.executable, tool, "check", "--json", "--root", root],
+                              capture_output=True, text=True, timeout=timeout)
+        data = json.loads(proc.stdout or "{}")
+    except Exception as ex:
+        return [("warn", "bin/model-priors", f"pin-drift probe could not run: {ex}")]
+    out = []
+    rows = data.get("findings", [])
+    for f in rows[:5]:
+        where = f"{f['file']}:{f['line']}" if f.get("line") else f["file"]
+        out.append(("warn", where, f"{f['kind']}: {f['id']} -> {f['to']} (run /model-refresh)"))
+    if len(rows) > 5:
+        out.append(("warn", "bin/model-priors", f"... +{len(rows) - 5} more pinned-model findings"))
+    for note in (data.get("unmeasured", []) + data.get("stale", [])):
+        out.append(("warn", "bin/model-priors", f"cannot fully measure: {note}"))
+    return out
+
+
+def graduation_gate_findings(root, bindir, timeout=120):
+    """The graduation gate, at HEAD and on the pending change. Returns (sev, where, msg) rows.
+
+    HEAD (lq-306d7d1f recurred): the loop cron graduates after every green sync, but a
+    gate-blocked graduation is only a WARN line in ~/.config/orchestratormaxxing/loop-cron.log: a
+    tenant literal committed outside a tenant block on 2026-09-13 blocked every graduation for
+    4 days while this verifier stayed green. Checks the COMMITTED tree (exactly what graduation
+    publishes), so untracked scratch can never red it. Exit 2/3 = the gate itself says no →
+    error; anything else (timeout, gitleaks trouble, a crash) is "could not measure" → warn,
+    never read as clean or as red.
+
+    Pending change (lq-c3cc7128): because the HEAD check is blind to uncommitted work, a round
+    that verifies BEFORE committing reported 0 errors while its own new test file carried a
+    blocklisted hostname — and the commit then red the gate (round 2026-09-25 #8). So when HEAD
+    is clean but the tree is dirty, the same gate runs once more on the working tree
+    (`core-export --check --worktree`: tracked + untracked, .gitignore honoured — a brand-new
+    file is exactly the case that leaked, so untracked cannot be skipped). A block there is a
+    plain `warn`, never an error and never `warn_actionable`: uncommitted scratch must not red
+    the verifier or enqueue a phantom flaw, but the round about to commit it must see it."""
+    tool = os.path.join(bindir, "core-export")
+
+    def gate(extra):
+        proc = subprocess.run([sys.executable, tool, "--repo", root, "--check", *extra],
+                              capture_output=True, text=True, timeout=timeout)
+        tail = [ln for ln in (proc.stderr + proc.stdout).splitlines()
+                if " BLOCK " in ln or "gate blocked" in ln or "invalid" in ln][:5]
+        tail = tail or (proc.stderr or proc.stdout).strip().splitlines()[-1:]
+        return proc, " | ".join(tail)
+
+    where = "deploy/graduation.manifest"
+    try:
+        proc, tail = gate([])
+    except Exception as ex:
+        return [("warn", where, f"graduation gate could not run: {ex}")]
+    if proc.returncode in (2, 3):
+        return [("error", where,
+                 f"graduation gate red at HEAD (core-export --check exit {proc.returncode}); "
+                 "every loop-cron graduation is blocked until fixed: " + tail)]
+    if proc.returncode != 0:
+        return [("warn", where,
+                 f"graduation gate could not be measured (core-export --check exit "
+                 f"{proc.returncode}): {(proc.stderr or proc.stdout).strip()[-200:]}")]
+    try:
+        dirty = subprocess.run(["git", "-C", root, "status", "--porcelain"],
+                               capture_output=True, text=True, timeout=30)
+        if dirty.returncode != 0:
+            return [("warn", where, "graduation gate on the pending change could not be measured "
+                     f"(git status exit {dirty.returncode})")]
+        if not dirty.stdout.strip():
+            return []
+        proc, tail = gate(["--worktree"])
+    except Exception as ex:
+        return [("warn", where, f"graduation gate on the pending change could not run: {ex}")]
+    if proc.returncode in (2, 3):
+        return [("warn", where,
+                 f"graduation gate is green at HEAD but red on the UNCOMMITTED working tree "
+                 f"(core-export --check --worktree exit {proc.returncode}); committing this "
+                 "change would block every loop-cron graduation — fix it first (or it is "
+                 "untracked scratch that will never be committed): " + tail)]
+    if proc.returncode != 0:
+        return [("warn", where,
+                 f"graduation gate on the pending change could not be measured (core-export "
+                 f"--check --worktree exit {proc.returncode}): "
+                 f"{(proc.stderr or proc.stdout).strip()[-200:]}")]
+    return []
+
+
+def roster_liveness_findings(oll_mod, catalog):
+    """Findings for pinned worker models the catalog no longer lists as live.
+
+    The usage-ceiling gate reads catalog['models'], which never covered the
+    fanout pool and keeps a retired id's facts, so qwen3.5:397b and
+    deepseek-v4-flash:0731 were retired (HTTP 410) with this verifier green
+    (lq-eac5ad89). `warn_actionable`, not an error: re-pointing a pinned role
+    is a SELECT routing change a round must not auto-commit, so a red would
+    halt every unrelated round on work only a human may do — while a plain
+    warn is the "printed where nobody reads" silence that let this through.
+    It bites only as fresh as the cache (staleness is gated separately).
+    Module-level so tests/oll-roster-liveness drives the real code.
+    """
+    retired = oll_mod["retired_pinned_models"](catalog)
+    if retired is None:
+        return [("warn", "knowledge/model-catalog.json",
+                 "live_ids absent or empty — pinned-model retirement is unverifiable; "
+                 "run `model-catalog refresh`")]
+    return [("warn_actionable", "bin/oll",
+             f"{model} (pinned by {', '.join(roles)}) is absent from the catalog's "
+             "live_ids — retired by the provider; re-point those roles (SELECT)")
+            for model, roles in retired]
 
 
 def deployed_host_state_ok(root, home=None):
@@ -2336,10 +2934,22 @@ def deployed_host_state_ok(root, home=None):
         shipped_hook_tools = tuple(os.listdir(os.path.join(root, "bin")))
     except OSError:
         shipped_hook_tools = ()
+    # Task-kit installs this hook from orchestrator/scripts, outside bin/.
+    # Recognize only the exact command backed by the shipped bytes.
+    task_hook = '"$HOME/.local/bin/task-autoupdate" hook --host claude'
+    task_source = os.path.join(root, "orchestrator", "scripts", "task-autoupdate")
+    task_copy = os.path.join(home, ".local", "bin", "task-autoupdate")
     for event, groups in ((settings or {}).get("hooks") or {}).items():
         for group in groups if isinstance(groups, list) else []:
             for hook in (group or {}).get("hooks", []):
                 command = (hook or {}).get("command", "")
+                if command == task_hook and os.path.isfile(task_copy) and os.path.isfile(task_source):
+                    try:
+                        with open(task_source, "rb") as source, open(task_copy, "rb") as installed:
+                            if installed.read() == source.read():
+                                continue
+                    except OSError:
+                        pass  # An unverifiable hook still gets the warning below.
                 if command and not _hook_command_is_owned(command, root, shipped_hook_tools):
                     issues.append(("warn", "~/.claude/settings.json",
                                    f"unrecognized {event} hook fires in every project: "
@@ -2471,14 +3081,332 @@ def deployed_host_state_ok(root, home=None):
                                f"bin/{name} — install.sh never prunes; remove it with "
                                f"`rm ~/.local/bin/{name}`"))
 
+    # --- P6: deployed bridges that no longer match this checkout's bin/ (lq-c9ced18f) ---
+    # The sibling of the orphan check above: that one sees a name the repo DROPPED, this
+    # one sees a name whose deployed BYTES lag. Both exist because install.sh copies.
+    # ONE aggregated finding, not one per bridge: the 2026-09-10 budget fix drifted four
+    # bridges at once here, and four rows saying the same thing is the flood the orphan
+    # check's neighbour was shaped to avoid.
+    # warn, printed-only (no actionable flag), on purpose and with the ceiling stated:
+    # knowledge/loop-queue.jsonl is COMMITTED and synced across machines, so enqueueing a
+    # machine-local deployed-state row reproduces the three phantom Mac-only "tmux missing"
+    # flaws this harness already paid for. A human (or a round) reading harness-verify sees
+    # it; the watcher does not queue it. Seeing it from the repo side is the whole delta —
+    # bin/loop-tick's own _deploy_state() cannot, because it ships inside the stale copy.
+    if os.path.isdir(bin_dst):
+        differing, unreadable, src_ok, dst_ok = deployed_bridge_drift(root, bin_dst)
+        # Each side reports its OWN blindness. A single "measured" bool could only say the
+        # scan failed, and the two sides call for opposite actions: an unlistable repo bin/
+        # is a broken checkout, an unlistable $BIN_DST is a broken install target.
+        for side, where, ok in (("repo bin/", "bin/", src_ok),
+                                ("$BIN_DST", "~/.local/bin", dst_ok)):
+            if not ok:
+                issues.append(("warn", where,
+                               f"bridge-drift scan did not run ({side} unlistable) — this "
+                               f"is no signal, not a clean result; a lagging deployed copy "
+                               f"would be invisible"))
+        if differing:
+            shown = _capped_names(differing)
+            # The text says ONLY what byte inequality establishes. An earlier draft asserted
+            # "the deployed copy is what runs at SessionStart", which a cross-family critic
+            # refuted with this file as the counterexample: loop-tick resolves tools through
+            # tool(), which prefers <root>/bin, so the REPO harness-verify runs the watch
+            # while the deployed one is what a bare `harness-verify` on PATH runs. Claiming a
+            # causal story the predicate cannot establish is what sank the 2026-09-12 round-5
+            # candidate; the claim is dropped rather than narrowed.
+            issues.append(("warn", "~/.local/bin",
+                           f"{len(differing)} deployed bridge(s) differ from this "
+                           f"checkout's bin/: {shown} — install.sh copies rather than "
+                           f"symlinks, so a committed fix may be undeployed here or this "
+                           f"checkout may be the stale side (two checkouts on one machine "
+                           f"read as drift from whichever is behind). Direction is not "
+                           f"claimed, only that the bytes differ; re-run ./install.sh from "
+                           f"the checkout you intend to deploy"))
+        if unreadable:
+            issues.append(("warn", "~/.local/bin",
+                           f"{len(unreadable)} deployed bridge(s) could not be compared "
+                           f"with bin/: {_capped_names(unreadable)} — this is no signal, "
+                           f"not a match; drift there would be invisible"))
+
     return issues
+
+
+# A machine-local WIP rescue copy (`<file>.<host>-wip-<YYYY-MM-DD>`) is not source. A
+# cross-machine "commit the pending work" sweep committed one (d3261eb), and its stale tenant
+# literals blocked every graduation for days (lq-306d7d1f). ONE glob, matched with core-export's
+# fnmatch semantics, drives both this detector and the graduation manifest's exclude, so what
+# the verifier calls a sidecar and what graduation drops cannot drift apart.
+WIP_SIDECAR_GLOB = "*-wip-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+
+
+def tracked_wip_sidecars(root):
+    """Tracked paths shaped like a WIP rescue sidecar. Raises when git cannot answer, so the
+    caller can tell "none found" from "could not look" (signal-vs-artifact)."""
+    out = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True,
+                         timeout=20, check=True).stdout
+    return sorted(p for p in out.decode("utf-8", "replace").split("\0")
+                  if p and fnmatch.fnmatchcase(p, WIP_SIDECAR_GLOB))
+
+
+def wip_sidecar_detector_ok(root):
+    """Behavioral self-test for tracked_wip_sidecars: it must flag committed sidecars from any
+    host and nothing else, so the real-tree WARN cannot pass by consulting nothing (always
+    empty) or fire on the docs/WIP.md handoff note, an untracked rescue copy, or a legitimate
+    name that merely contains "-wip-". Where the graduation manifest exists (never in the public
+    projection), core-export's OWN selection must drop every flagged sidecar while still shipping
+    its base file — the coupling that makes the detector and the exclude one rule."""
+    fails = []
+    flagged = {"skills/stack.json.mac-wip-2026-09-06": "skills/stack.json",
+               "bin/tool.ubuntu-wip-2026-09-11": "bin/tool",
+               "tests/x/run.sh.my-host-wip-2026-09-06": "tests/x/run.sh"}
+    clean = {"skills/stack.json", "skills/design.mac-wip-history.md",
+             "skills/wip-notes-2026-09-06.md", "docs/WIP.md"}
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    with tempfile.TemporaryDirectory() as td:
+        for rel in set(flagged) | clean | {"untracked.mac-wip-2026-09-06"}:
+            os.makedirs(os.path.dirname(os.path.join(td, rel)), exist_ok=True)
+            with open(os.path.join(td, rel), "w") as fh:
+                fh.write("x\n")
+        try:
+            subprocess.run(["git", "init", "-q", td], env=env, check=True, capture_output=True)
+            subprocess.run(["git", "-C", td, "add", "--", *sorted(set(flagged) | clean)],
+                           env=env, check=True, capture_output=True)
+            got = set(tracked_wip_sidecars(td))
+        except Exception as ex:
+            return [f"WIP-sidecar self-test could not run: {ex}"]
+    if got != set(flagged):
+        fails.append(f"WIP-sidecar detector flagged {sorted(got)}, expected {sorted(flagged)}")
+    manifest = os.path.join(root, "deploy", "graduation.manifest")
+    if os.path.isfile(manifest):
+        try:
+            import importlib.machinery, importlib.util
+            loader = importlib.machinery.SourceFileLoader(
+                "_hv_core_export", os.path.join(root, "bin", "core-export"))
+            ce = importlib.util.module_from_spec(
+                importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(ce)
+            m = ce.Manifest.parse(open(manifest).read(), manifest)
+        except Exception as ex:
+            return fails + [f"WIP-sidecar coupling could not load core-export/manifest: {ex}"]
+        for side, base in sorted(flagged.items()):
+            if ce.selected(side, m) or not ce.selected(base, m):
+                fails.append(f"graduation manifest does not drop sidecar {side} while shipping "
+                             f"{base} — add `exclude {WIP_SIDECAR_GLOB}`")
+        if not ce.selected("skills/design.mac-wip-history.md", m):
+            fails.append("graduation manifest over-excludes skills/design.mac-wip-history.md")
+    return fails
+
+
+# A cross-machine "commit the pending work" sweep can commit a stale working copy and silently
+# revert a fix that landed elsewhere hours earlier: d3261eb set bin/agent-done-notify back to
+# its pre-e184cef blob, byte-identical, and only that tool's own contract noticed, four days
+# later (lq-644de3c8). A file with no behavioral contract would stay reverted indefinitely.
+# Signature: a MODIFIED path whose new blob equals a blob one of the commit's ANCESTORS held.
+# Ancestry, not log order, is load-bearing: on the last 400 commits a log-order scan matched 63
+# commits and ancestry only 7 — the rest were the same bytes landing on both sides of a merge.
+# Three things are history rather than signal and never warn: a subject that announces the
+# return (revert/restore/roll back/undo/back out/take X's), machine-written queue state, and a
+# revert a later commit already undid. It is a WARN, never a gate: an intended but unannounced
+# return still reads as this signature. Scope limits, stated rather than hidden: M-status paths
+# of non-merge commits only (a sweep resolved inside a merge, or a delete+re-add, is not seen),
+# and the window is committer-date based.
+REVERT_SIGNATURE_SINCE = "14.days"
+REVERT_ACK_RE = re.compile(
+    r"\b(revert(?:s|ed|ing)?|restor(?:e|es|ed|ing|ation)|roll(?:ed|ing|s)?[ -]?back"
+    r"|undo(?:es|ne|ing)?|undid|back(?:ed|s)? out"
+    r"|take (?:ours|theirs|(?:the )?\S+'s))\b", re.I)  # take ...: a rebase conflict side-pick
+# harness-sync's STATE_PATHS (the files it autocommits); the self-test pins the two together.
+REVERT_STATE_PATHS = ("knowledge/intent-queue.jsonl", "knowledge/loop-queue.jsonl")
+
+
+def _git_out(root, *args, stdin=None):
+    """stdout of one git call; a failure raises with git's own first stderr line instead of the
+    whole argv, which for a path-list call would bury the reason under hundreds of paths."""
+    p = subprocess.run(["git", "-C", root, "-c", "core.quotePath=false", *args], input=stdin,
+                       capture_output=True, text=True, timeout=30)
+    if p.returncode != 0:
+        why = (p.stderr.strip().splitlines() or ["no stderr"])[0]
+        raise RuntimeError(f"git {args[0]} exited {p.returncode}: {why}")
+    return p.stdout
+
+
+def _path_blobs(root, rev_args, path):
+    """[(commit, blob)] newest-first for every commit in `rev_args` that touched `path`;
+    commits where the path does not exist are dropped."""
+    shas = _git_out(root, "log", "--full-history", "--format=%H", *rev_args, "--", path).split()
+    if not shas:
+        return []
+    bc = _git_out(root, "cat-file", "--batch-check=%(objectname)",
+                  stdin="".join(f"{h}:{path}\n" for h in shas))
+    return [(h, line) for h, line in zip(shas, bc.splitlines())
+            if line and not line.endswith(" missing")]
+
+
+def revert_signatures(root, since=REVERT_SIGNATURE_SINCE):
+    """Unannounced commits since `since` that set a modified path back to content one of their
+    ancestors already held. Raises when git cannot answer, so the caller can tell "none found"
+    from "could not look" (signal-vs-artifact)."""
+    def git(*args):
+        return _git_out(root, *args)
+    window = []  # (commit, subject, path, old_blob, new_blob), newest first
+    cur = None
+    for line in git("log", "--no-merges", "--no-renames", "--raw", "--no-abbrev",
+                    f"--since={since}", "--format=C %H %s", "HEAD").splitlines():
+        if line.startswith("C "):
+            _, sha, *subject = line.split(" ", 2)
+            cur = (sha, subject[0] if subject else "")
+        elif line.startswith(":") and cur and "\t" in line:
+            meta, path = line.split("\t", 1)
+            f = meta.split()
+            if len(f) >= 5 and f[4] == "M" and path not in REVERT_STATE_PATHS \
+                    and not REVERT_ACK_RE.search(cur[1]):
+                window.append((cur[0], cur[1], path, f[2], f[3]))
+    if not window:
+        return []
+    # Cheap superset first, in one pass: oldest-first topo order puts every ancestor before
+    # the commit, so "the new blob was already seen" keeps all real reverts. Unordered, every
+    # path's blob reappears as the NEXT commit's old side and the exact check runs everywhere.
+    wanted = {(w[0], w[2]) for w in window}
+    candidates, seen, cur_sha = set(), {}, None
+    for line in git("log", "--full-history", "--no-renames", "--raw", "--no-abbrev",
+                    "--topo-order", "--reverse", "--format=tformat:C %H", "HEAD", "--",
+                    *sorted({w[2] for w in window})).splitlines():
+        if line.startswith("C "):
+            cur_sha = line[2:]
+        elif line.startswith(":") and "\t" in line:
+            meta, path = line.split("\t", 1)
+            f = meta.split()
+            if (cur_sha, path) in wanted and f[3] in seen.get(path, ()):
+                candidates.add((cur_sha, path))
+            seen.setdefault(path, set()).update(f[2:4])
+    found = []
+    for sha, subject, path, old, new in window:
+        if (sha, path) not in candidates:
+            continue
+        if subprocess.run(["git", "-C", root, "rev-parse", "--verify", "-q", f"{sha}^"],
+                          capture_output=True, timeout=10).returncode != 0:
+            continue  # root or shallow boundary: no ancestry to compare against
+        ancestors = _path_blobs(root, [f"{sha}^"], path)
+        blobs = [b for _, b in ancestors]
+        if new not in blobs:
+            continue  # same bytes exist only on a non-ancestor line: a merge artifact
+        hit = blobs.index(new)
+        # A later commit already put the overwritten content back: fixed, not live. There is
+        # deliberately no "this commit restores what a revert removed" exemption: in a chain
+        # fix → sweep → restore → sweep the restore and the second sweep have the same shape,
+        # so the exemption silenced a repeated sweep. An unannounced restore warns instead.
+        if old in (b for _, b in _path_blobs(root, ["--ancestry-path", f"{sha}..HEAD"], path)):
+            continue
+        found.append({"commit": sha, "subject": subject, "path": path,
+                      "reverted_to": ancestors[hit][0], "undone": hit})
+    return found
+
+
+def revert_signature_detector_ok(root):
+    """Behavioral self-test for revert_signatures on a fixture repo: it must flag the d3261eb
+    shape (fix, then an unannounced sweep back to the pre-fix bytes) and nothing else — not an
+    announced revert, not machine-written queue state, not a revert already undone nor the undo
+    itself, not bytes that exist only on a merged side branch, and not a sweep outside the
+    window. Where bin/harness-sync ships, its STATE_PATHS must equal REVERT_STATE_PATHS."""
+    fails = []
+    old_date = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 60 * 86400))
+    base_env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                    GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                    GIT_COMMITTER_EMAIL="t@t")
+    with tempfile.TemporaryDirectory() as td:
+        def git(*args, env=base_env):
+            return subprocess.run(["git", "-C", td, *args], env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        def commit(path, body, msg, env=base_env):
+            full = os.path.join(td, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w") as fh:
+                fh.write(body)
+            git("add", "--", path, env=env)
+            git("commit", "-q", "-m", msg, env=env)
+            return git("rev-parse", "HEAD")
+
+        try:
+            git("init", "-q", "-b", "main")
+            old = dict(base_env, GIT_AUTHOR_DATE=old_date, GIT_COMMITTER_DATE=old_date)
+            commit("o.txt", "v1\n", "add o", env=old)
+            commit("o.txt", "v2\n", "fix(o): v2", env=old)
+            commit("o.txt", "v1\n", "chore: sweep pending work", env=old)
+            f_add = commit("f.txt", "v1\n", "add f")
+            commit("f.txt", "v2\n", "fix(f): v2")
+            f_sweep = commit("f.txt", "v1\n", "chore(mac): commit the pending work")
+            commit("g.txt", "v1\n", "add g")
+            commit("g.txt", "v2\n", "fix(g): v2")
+            commit("g.txt", "v1\n", "Revert \"fix(g): v2\"")
+            commit("k.txt", "v1\n", "add k")
+            commit("k.txt", "v2\n", "fix(k): v2")
+            commit("k.txt", "v1\n", "fix(rebase): take the Mac's evolved k")
+            commit("h.txt", "v1\n", "add h")
+            commit("h.txt", "v2\n", "fix(h): v2")
+            commit("h.txt", "v1\n", "chore: sweep pending work")
+            commit("h.txt", "v2\n", "fix(h): restore the v2 writer")
+            commit("j.txt", "v1\n", "add j")
+            commit("j.txt", "v2\n", "fix(j): v2")
+            commit("j.txt", "v1\n", "chore: sweep pending work")
+            commit("j.txt", "v2\n", "fix(j): restore the v2 writer")
+            j_resweep = commit("j.txt", "v1\n", "chore: undocumented sweep of pending work")
+            commit("knowledge/loop-queue.jsonl", "a\n", "add queue")
+            commit("knowledge/loop-queue.jsonl", "b\n", "chore(state): autocommit")
+            commit("knowledge/loop-queue.jsonl", "a\n", "chore(state): autocommit")
+            commit("t.txt", "v1\n", "add t")
+            git("checkout", "-q", "-b", "side")
+            commit("t.txt", "v2\n", "side: v2")
+            commit("t.txt", "v3\n", "side: v3")
+            git("checkout", "-q", "main")
+            commit("t.txt", "v3\n", "main: v3")
+            commit("t.txt", "v2\n", "main: v2")
+            git("merge", "-q", "-s", "ours", "-m", "merge side", "side")
+            got = revert_signatures(td)
+        except Exception as ex:
+            return [f"revert-signature self-test could not run: {ex}"]
+    flagged = sorted((r["path"], r["commit"]) for r in got)
+    if flagged != [("f.txt", f_sweep), ("j.txt", j_resweep)]:
+        fails.append(f"revert-signature detector flagged {flagged}, expected only the f.txt "
+                     "sweep and the j.txt sweep over a restore")
+    else:
+        f_row = next(r for r in got if r["path"] == "f.txt")
+        if (f_row["reverted_to"], f_row["undone"]) != (f_add, 1):
+            fails.append(f"revert-signature detector reported reverted_to="
+                         f"{f_row['reverted_to'][:8]} undone={f_row['undone']}, "
+                         f"expected {f_add[:8]} and 1")
+    sync = os.path.join(root, "bin", "harness-sync")
+    if os.path.isfile(sync):
+        m = re.search(r"^STATE_PATHS = (\([^)]*\))", open(sync).read(), re.M)
+        if not m or ast.literal_eval(m.group(1)) != REVERT_STATE_PATHS:
+            fails.append("bin/harness-sync STATE_PATHS no longer equals REVERT_STATE_PATHS — "
+                         "machine-written queue state would read as a silent revert")
+    return fails
 
 
 def audit(root):
     issues = []  # (severity, where, message)
+    # Issue keys the machine WATCHER may capture into the forward queue. A side-channel
+    # set rather than a 4th tuple slot on purpose: several helpers below build their own
+    # 3-tuples and `issues.extend()` them, so widening the tuple would break producers
+    # that never learn about the new field.
+    actionable = set()
     contract_results = []
     def err(w, m): issues.append(("error", w, m))
     def warn(w, m): issues.append(("warn", w, m))
+    def warn_actionable(w, m):
+        """A WARN loop-tick should CAPTURE, not merely print.
+
+        Errors are actionable by definition. Warnings are not, because most of them
+        describe machine-local deployed-state drift whose remedy is an `rm` on a possibly
+        different machine — auto-queueing every warning would flood the forward queue and
+        drown real signal (the same failure mode the research-intake cap exists to stop).
+        This opt-in is for the rare warning that is a real, deterministically repairable
+        condition in state the LOOP ITSELF reads, where "printed on a channel nobody
+        reads" is indistinguishable from silent.
+        """
+        warn(w, m)
+        actionable.add(f"issue:{w}:{m}")
 
     def fn_contract(contract_id, fn, where, tools,
                     prefix="behavioral contract failed"):
@@ -2677,23 +3605,23 @@ def audit(root):
             except Exception as ex:
                 err(rel, f"invalid TOML: {ex}")
 
-        sol_planner = os.path.join(codex_agent_dir, "sol-planner.toml")
-        if os.path.isfile(sol_planner):
-            with open(sol_planner, "rb") as fh:
-                sol = tomllib.load(fh)
-            if sol.get("model") != "gpt-5.6-sol" or sol.get("model_reasoning_effort") != "ultra":
-                err(".codex/agents/sol-planner.toml",
-                    "Codex planner must pin gpt-5.6-sol with ultra reasoning")
-            if sol.get("sandbox_mode") != "read-only":
-                err(".codex/agents/sol-planner.toml", "Codex planner must stay read-only")
-            if "EXECUTION SHAPE" not in sol.get("developer_instructions", ""):
-                err(".codex/agents/sol-planner.toml",
+        astra_planner = os.path.join(codex_agent_dir, "astra-planner.toml")
+        if os.path.isfile(astra_planner):
+            with open(astra_planner, "rb") as fh:
+                astra = tomllib.load(fh)
+            if astra.get("model") != "gpt-6.3-astra" or astra.get("model_reasoning_effort") != "max":
+                err(".codex/agents/astra-planner.toml",
+                    "Codex planner must pin gpt-6.3-astra with max reasoning")
+            if astra.get("sandbox_mode") != "read-only":
+                err(".codex/agents/astra-planner.toml", "Codex planner must stay read-only")
+            if "EXECUTION SHAPE" not in astra.get("developer_instructions", ""):
+                err(".codex/agents/astra-planner.toml",
                     "Codex planner must classify root-direct versus fanout execution")
         else:
-            err(".codex/agents/sol-planner.toml", "missing Codex Sol planner")
+            err(".codex/agents/astra-planner.toml", "missing Codex Astra planner")
         if os.path.isfile(os.path.join(codex_agent_dir, "fable-planner.toml")):
             err(".codex/agents/fable-planner.toml",
-                "Fable planner is Claude-only; Codex must use sol-planner")
+                "Fable planner is Claude-only; Codex must use astra-planner")
 
     # Context compaction is host-native and stays that way. This guard is unconditional and
     # standalone on purpose: on 2026-07-17 we shipped a `context-lifecycle` tool that wrote
@@ -2825,11 +3753,11 @@ def audit(root):
             err("plugins/orchestratormaxxing",
                 "install.sh must register, install, and verify the plugin is installed+enabled")
         prompts = (manifest.get("interface") or {}).get("defaultPrompt") or []
-        sol_i = next((i for i, p in enumerate(prompts) if "$orchestratormaxxing:solplan" in p), None)
+        astra_i = next((i for i, p in enumerate(prompts) if "$orchestratormaxxing:astraplan" in p), None)
         fan_i = next((i for i, p in enumerate(prompts) if "$orchestratormaxxing:fanout" in p), None)
-        if sol_i is None or fan_i is None or sol_i >= fan_i:
+        if astra_i is None or fan_i is None or astra_i >= fan_i:
             err("plugins/orchestratormaxxing/.codex-plugin/plugin.json",
-                "default prompts must prioritize solplan before fanout")
+                "default prompts must prioritize astraplan before fanout")
         if "EXPECTED_PLUGIN_VERSION" not in install_txt or 'p.get("version") == expected' not in install_txt:
             err("install.sh", "Codex plugin install must verify the exact manifest version")
 
@@ -2845,7 +3773,7 @@ def audit(root):
         startup_helper = os.path.join(root, "bin", "codex-session-start")
         startup_text = open(startup_helper).read() if os.path.isfile(startup_helper) else ""
         lifecycle_text = hook_text + "\n" + startup_text
-        for command in ("codex-session-start", "mem-audit", "loop-tick", "session-log",
+        for command in ("codex-session-start", "loop-tick",
                         "agent-tab-status", "warp-agent-event", "warp-agent-recovery",
                         "codex-stop-hook"):
             if command not in lifecycle_text:
@@ -2853,17 +3781,17 @@ def audit(root):
         hook_commands = [hook.get("command", "") for phase in hooks.values()
                          for group in phase for hook in group.get("hooks", [])]
         # The agent-guard pre/post hooks are the one deliberate exception: a
-        # bounded Solplan child gets the seatbelt too, so they carry no
+        # bounded Astraplan child gets the seatbelt too, so they carry no
         # short-circuit (tests/agent-guard/run.sh C13 pins the absence).
         guard_commands = [c for c in hook_commands
                           if 'agent-guard" pre' in c or 'agent-guard" post' in c]
         lifecycle_commands = [c for c in hook_commands if c not in guard_commands]
         if any("SOLPLAN_CHILD" not in command for command in lifecycle_commands):
             err("plugins/orchestratormaxxing/hooks/hooks.json",
-                "every lifecycle hook must skip bounded Solplan children")
+                "every lifecycle hook must skip bounded Astraplan children")
         if any("SOLPLAN_CHILD" in command for command in guard_commands):
             err("plugins/orchestratormaxxing/hooks/hooks.json",
-                "agent-guard hooks must not skip bounded Solplan children")
+                "agent-guard hooks must not skip bounded Astraplan children")
         loop_hooks = [hook for group in hooks.get("SessionStart", [])
                       for hook in group.get("hooks", [])
                       if ("loop-tick" in hook.get("command", "")
@@ -2888,15 +3816,17 @@ def audit(root):
     if os.path.isdir(plugin_skills):
         skills = [d for d in sorted(os.listdir(plugin_skills))
                   if os.path.isdir(os.path.join(plugin_skills, d))]
-        required = {"fanout", "ideas", "self-improve", "wrap-up", "solplan", "astraplan", "memory", "graduate"}
+        required = {"fanout", "ideas", "self-improve", "wrap-up", "astraplan", "graduate"}
         if fleet_present:
             required.add("product-manager")   # Hermes roadmap/kanban role: fleet-only
+        for retired in {"solplan", "memory"} & set(skills):
+            err(f"plugins/orchestratormaxxing/skills/{retired}", "retired workflow is discoverable")
         missing = required - set(skills)
         if missing:
             err("plugins/orchestratormaxxing/skills", f"missing skills: {', '.join(sorted(missing))}")
         if "fableplan" in skills:
             err("plugins/orchestratormaxxing/skills/fableplan",
-                "Fableplan is Claude-only; the Codex plugin must expose solplan")
+                "Fableplan is Claude-only; the Codex plugin must expose astraplan")
         for name in skills:
             rel = f"plugins/orchestratormaxxing/skills/{name}/SKILL.md"
             path = os.path.join(root, rel)
@@ -2922,7 +3852,7 @@ def audit(root):
                          "(needs `gauntlet-judge` + 'promotes, never accepts')")
         # Gauntlet positioning: incremental division ONE STEP BEFORE planning
         # (Ricardo, 2026-08-01 v2 — rolled back from default-execution-shape).
-        # It divides the WHAT; fableplan/solplan keep the HOW. If a surface
+        # It divides the WHAT; fableplan/astraplan keep the HOW. If a surface
         # drops the positioning, the loop drifts back into a planning layer.
         for rel, token in ((".claude/commands/gauntlet.md", "one step BEFORE planning"),
                            ("plugins/orchestratormaxxing/skills/gauntlet/SKILL.md", "one step BEFORE planning"),
@@ -2934,8 +3864,8 @@ def audit(root):
             if token not in text:
                 err(rel, f"gauntlet intake positioning missing (needs {token!r})")
         routing_contract = {
-            "solplan": ("Prioritize this before $orchestratormaxxing:fanout", "EXECUTION SHAPE"),
-            "fanout": ("Use only after planning is complete", "invoke `$orchestratormaxxing:solplan`"),
+            "astraplan": ("Prioritize this before $orchestratormaxxing:fanout", "EXECUTION SHAPE"),
+            "fanout": ("Use only after planning is complete", "invoke `$orchestratormaxxing:astraplan`"),
         }
         for name, tokens in routing_contract.items():
             path = os.path.join(plugin_skills, name, "SKILL.md")
@@ -2948,10 +3878,9 @@ def audit(root):
             if "planning" not in ui_text.lower() and "plan " not in ui_text.lower():
                 err(f"plugins/orchestratormaxxing/skills/{name}/agents/openai.yaml",
                     "UI metadata must state the planning phase")
-        # Body budget (docs/skill-style-guide.md). A skill body is charged on every turn
-        # it is offered, so an over-budget skill is a permanent tax — worst for an
-        # always-on one. Warn, not error: the budget is a convention we chose, and the
-        # honest severity for a convention is a warning.
+        # Body budget (docs/skill-style-guide.md). Discovery loads metadata. Keep the
+        # instructions economical when the skill is invoked, especially for
+        # frequently used skills. This project budget is advisory.
         for name in skills:
             path = os.path.join(plugin_skills, name, "SKILL.md")
             if not os.path.isfile(path):
@@ -2977,13 +3906,13 @@ def audit(root):
             if weakest_guard not in text:
                 err(rel, f"missing selection invariant: {weakest_guard}")
 
-        sol_runner = os.path.join(plugin_skills, "solplan", "scripts", "run_solplan.py")
-        if not os.path.isfile(sol_runner):
-            err("plugins/orchestratormaxxing/skills/solplan/scripts/run_solplan.py",
-                "missing bounded Solplan runner")
+        astra_runner = os.path.join(plugin_skills, "astraplan", "scripts", "run_astraplan.py")
+        if not os.path.isfile(astra_runner):
+            err("plugins/orchestratormaxxing/skills/astraplan/scripts/run_astraplan.py",
+                "missing bounded Astraplan runner")
         else:
-            runner_text = open(sol_runner).read()
-            runner_contract = ('model_reasoning_effort="ultra"', '"--ignore-user-config"',
+            runner_text = open(astra_runner).read()
+            runner_contract = ('model_reasoning_effort="max"', '"--ignore-user-config"',
                                '"--enable"', '"multi_agent"', '"agents.max_threads=4"',
                                '"agents.max_depth=1"', "subprocess.DEVNULL",
                                '"--json"', "start_new_session=True", "validate_plan",
@@ -2991,18 +3920,18 @@ def audit(root):
                                "terminate_process_group", "JsonlFramer",
                                "MAX_EVENT_BYTES", "MAX_PLAN_BYTES", "O_NOFOLLOW")
             if any(token not in runner_text for token in runner_contract):
-                err("plugins/orchestratormaxxing/skills/solplan/scripts/run_solplan.py",
-                    "runner must stay Ultra, delegation-bounded, observable, cancellable, stdin-closed, and validated")
+                err("plugins/orchestratormaxxing/skills/astraplan/scripts/run_astraplan.py",
+                    "runner must stay Max, delegation-bounded, observable, cancellable, stdin-closed, and validated")
             if "timeout_seconds" in runner_text or "--timeout-seconds" in runner_text:
-                err("plugins/orchestratormaxxing/skills/solplan/scripts/run_solplan.py",
-                    "runner must not impose a wall-clock deadline on Sol Ultra")
+                err("plugins/orchestratormaxxing/skills/astraplan/scripts/run_astraplan.py",
+                    "runner must not impose a wall-clock deadline on Astra Max")
             if "dangerously-bypass-hook-trust" in runner_text:
-                err("plugins/orchestratormaxxing/skills/solplan/scripts/run_solplan.py",
+                err("plugins/orchestratormaxxing/skills/astraplan/scripts/run_astraplan.py",
                     "bounded planner must not force unrelated user hooks")
-            runner_test = os.path.join(root, "tests", "solplan-runner", "test_solplan_runner.py")
+            runner_test = os.path.join(root, "tests", "astraplan-runner", "test_astraplan_runner.py")
             if not os.path.isfile(runner_test):
-                err("tests/solplan-runner/test_solplan_runner.py",
-                    "missing focused Solplan runner contract")
+                err("tests/astraplan-runner/test_astraplan_runner.py",
+                    "missing focused Astraplan runner contract")
             else:
                 test_env = os.environ.copy()
                 test_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -3013,19 +3942,19 @@ def audit(root):
                         capture_output=True, text=True, timeout=30,
                     )
                 except subprocess.TimeoutExpired:
-                    err("tests/solplan-runner/test_solplan_runner.py",
-                        "focused Solplan runner contract timed out")
+                    err("tests/astraplan-runner/test_astraplan_runner.py",
+                        "focused Astraplan runner contract timed out")
                 else:
                     if result.returncode:
                         tail = "\n".join((result.stdout + result.stderr).splitlines()[-20:])
-                        err("tests/solplan-runner/test_solplan_runner.py",
-                            f"focused Solplan runner contract failed:\n{tail}")
+                        err("tests/astraplan-runner/test_astraplan_runner.py",
+                            f"focused Astraplan runner contract failed:\n{tail}")
     else:
         err("plugins/orchestratormaxxing/skills", "missing")
 
     # Shell adapters are sourced rather than executed, but still require syntax
     # checks and install coverage. zsh is checked when present.
-    for rel in ("shell/claude-c.sh", "shell/codex-g.sh", "shell/opencode-o.sh"):
+    for rel in ("shell/claude-c.sh", "shell/codex-g.sh", "shell/opencode-o.sh", "shell/omp-om.sh"):
         path = os.path.join(root, rel)
         if not os.path.isfile(path):
             err(rel, "missing")
@@ -3115,7 +4044,7 @@ def audit(root):
     # forever. Observed live 2026-08-10 — hermes-strategic-brief.sh (unlike its sibling
     # loop-cron.sh) never cd'd, so $HOME/knowledge/intent-queue.jsonl accumulated 3 open
     # load-bearing SELECT intents over 3 weeks that no gate, watcher, or human ever read.
-    repo_scoped = ("hermes-watch", "intent-queue", "loop-queue", "loop-tick", "win-log", "session-log", "kpi-brief")
+    repo_scoped = ("hermes-watch", "intent-queue", "loop-queue", "loop-tick", "win-log", "kpi-brief")
     if os.path.isdir(deploy_dir):
         for f in sorted(os.listdir(deploy_dir)):
             if not f.endswith(".sh"):
@@ -3179,55 +4108,25 @@ def audit(root):
 
     # --- Tool/Governance: normal fanout has one executable model policy ---
     oll_policy_path = os.path.join(bindir, "oll")
-    expected_workers = ("deepseek-v4-flash:0731", "glm-5.3", "kimi-k3", "kimi-k2.7-code", "qwen3.5:397b")
-    expected_replacements = {
-        "glm-4.7": "glm-5.3",
-        "glm-5": "glm-5.3",
-        "glm-5.1": "glm-5.3",
-        "glm-5.2": "glm-5.3",
-        "kimi-k2.5": "kimi-k2.7-code",
-        "kimi-k2.6": "kimi-k2.7-code",
-        "kimi-k2-thinking": "kimi-k2.7-code",
-        "qwen3-coder-next": "qwen3.5:397b",
-        "qwen3-coder:480b": "qwen3.5:397b",
-        "qwen3-vl:235b": "qwen3.5:397b",
-    }
-    legacy_workers = tuple(expected_replacements)
+    expected_workers = ("opencode-go/muse-ember-1.1", "deepseek-v4.1-flash:1214")
+    legacy_workers = (
+        "deepseek-v4-flash:0731", "qwen3.5:397b", "glm-4.7",
+        "glm-5", "glm-5.1", "glm-5.2",
+        "kimi-k2.5", "kimi-k2.6", "kimi-k2-thinking",
+        "qwen3-coder-next", "qwen3-coder:480b", "qwen3-vl:235b",
+    )
     try:
-        tree = ast.parse(open(oll_policy_path, errors="replace").read(), filename=oll_policy_path)
-        policy = {}
-        wanted = {
-            "DEFAULT_MODEL", "REASONING_MODEL", "NORMAL_WORKER_MODELS",
-            "LEGACY_MODEL_REPLACEMENTS",
-        }
-        for node in tree.body:
-            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-                continue
-            target = node.targets[0]
-            if isinstance(target, ast.Name) and target.id in wanted:
-                policy[target.id] = ast.literal_eval(node.value)
-        if policy.get("DEFAULT_MODEL") != "deepseek-v4-flash:0731":
-            err("bin/oll", "normal default must be deepseek-v4-flash:0731")
-        if policy.get("NORMAL_WORKER_MODELS") != expected_workers:
+        oll_mod = runpy.run_path(oll_policy_path)
+        for key in ("DEFAULT_MODEL", "OLLAMA_DEFAULT_MODEL", "REASONING_MODEL", "LONG_HORIZON_MODEL"):
+            expected = expected_workers[0 if key == "DEFAULT_MODEL" else 1]
+            if oll_mod.get(key) != expected:
+                err("bin/oll", f"{key} must be {expected}")
+        if oll_mod.get("NORMAL_WORKER_MODELS") != expected_workers:
             err("bin/oll", f"normal worker pool must be exactly {expected_workers!r}")
-        replacements = policy.get("LEGACY_MODEL_REPLACEMENTS")
-        if replacements != expected_replacements:
-            err("bin/oll", "legacy replacement map drifted from the modern worker pool")
-    except Exception as ex:
-        err("bin/oll", f"could not load worker model policy: {ex}")
+        if oll_mod.get("LEGACY_MODEL_REPLACEMENTS") != dict.fromkeys(legacy_workers, expected_workers[1]):
+            err("bin/oll", "legacy replacement map drifted from the worker pool")
 
-    # --- Governance: no role may exceed its usage-class ceiling (lq-faefaa8c) ---
-    # This is the check whose absence let commit a7e7a7b9 put the routine-fanout
-    # default on the provider's most expensive tier for a week, on the strength
-    # of a "medium usage" label that was simply wrong. Prose could not contradict
-    # it; a comparison against the published catalog can.
-    try:
-        # ONE dict for globals and locals: with separate namespaces a
-        # module-level `import os` binds into locals, while the functions
-        # defined there capture globals — so they cannot see their own imports.
-        oll_mod = {"__name__": "_oll_policy_probe", "__file__": oll_policy_path}
-        exec(compile(open(oll_policy_path, errors="replace").read(),
-                     oll_policy_path, "exec"), oll_mod)
+        # Compare the actual route table with the provider's published usage classes.
         catalog = oll_mod["load_model_catalog"]()
         if catalog is None:
             warn("knowledge/model-catalog.json",
@@ -3242,8 +4141,16 @@ def audit(root):
                     warn("bin/oll",
                          f"role '{v['role']}' uses {v['model']}, which the published "
                          "catalog does not cover — refresh before trusting the ceiling")
+            for _sev, _where, _msg in roster_liveness_findings(oll_mod, catalog):
+                (warn_actionable if _sev == "warn_actionable" else warn)(_where, _msg)
     except Exception as ex:
         err("bin/oll", f"usage-ceiling gate could not run: {ex}")
+
+    # --- Verification: a cached catalog must also be CURRENT (lq-3bab3818) ---
+    for _sev, _where, _msg in catalog_staleness_findings(bindir):
+        (err if _sev == "error" else warn)(_where, _msg)
+    for _sev, _where, _msg in model_priors_findings(root, bindir):
+        warn(_where, _msg)
 
     baseline_surfaces = (
         "CLAUDE.md", "README.md", ".claude/commands/fanout.md",
@@ -3281,13 +4188,13 @@ def audit(root):
             if h not in low:
                 warn("CLAUDE.md", f"missing load-bearing doctrine section: '{h}'")
         if "codex plan-first routing" not in low:
-            err("CLAUDE.md", "Codex adapter must prioritize solplan before fanout")
+            err("CLAUDE.md", "Codex adapter must prioritize astraplan before fanout")
     else:
         err("CLAUDE.md", "missing")
 
-    if not os.path.isfile(codex_design) or "routes nontrivial unplanned work through `$orchestratormaxxing:solplan` first" not in open(codex_design).read():
+    if not os.path.isfile(codex_design) or "routes nontrivial unplanned work through `$orchestratormaxxing:astraplan` first" not in open(codex_design).read():
         err("knowledge/codex-harness-design.md",
-            "Codex design must document solplan-before-fanout routing")
+            "Codex design must document astraplan-before-fanout routing")
 
     # --- Governance: doc-inventory policy (lq-1f8b2552) ---
     # CLAUDE.md's tools section and README's table are explicitly CURATED, not
@@ -3321,6 +4228,45 @@ def audit(root):
                 warn(inventory_rel, f"`{name}` is curated in CLAUDE.md/README.md and still in "
                                     "the manifest — drop the manifest line")
 
+    # --- Governance: tracked WIP rescue sidecars (lq-306d7d1f) ---
+    # A tracked sidecar is a DATA condition (someone's WIP copy that still needs salvaging), so
+    # it WARNs rather than reds; an audit that cannot run also warns, never reads as clean.
+    fn_contract("wip-sidecar-detector", wip_sidecar_detector_ok, "bin/harness-verify",
+                ("bin/core-export",))
+    if os.path.exists(os.path.join(root, ".git")):
+        try:
+            for rel in tracked_wip_sidecars(root):
+                warn(rel, "tracked machine-local WIP sidecar (a rescue copy, not source) — "
+                          f"graduation drops it (`exclude {WIP_SIDECAR_GLOB}`), but it still "
+                          "needs salvaging: move what is still wanted into the real file, then "
+                          "`git rm` it (lq-306d7d1f)")
+        except Exception as ex:
+            warn(".", f"WIP-sidecar audit could not run: {ex}")
+
+    # --- Governance: the graduation gate at HEAD (lq-306d7d1f recurred) + the pending change ---
+    if (os.path.isfile(os.path.join(root, "deploy", "graduation.manifest"))
+            and os.path.exists(os.path.join(root, ".git"))):
+        for _sev, _where, _msg in graduation_gate_findings(root, bindir):
+            (err if _sev == "error" else warn)(_where, _msg)
+
+    # --- Governance: silent revert signatures (lq-644de3c8) ---
+    # Recent history, so the WARN ages out on its own; an audit that cannot run warns too.
+    fn_contract("revert-signature-detector", revert_signature_detector_ok, "bin/harness-verify",
+                ("bin/harness-sync",))
+    if os.path.exists(os.path.join(root, ".git")):
+        try:
+            if _git_out(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+                raise RuntimeError("shallow clone — ancestors past the boundary are invisible, "
+                                   "so an empty result would not mean none")
+            for r in revert_signatures(root):
+                warn(r["path"], f"{r['commit'][:8]} (\"{r['subject'][:60]}\") set this file back to "
+                                f"its {r['reverted_to'][:8]} bytes, undoing {r['undone']} later "
+                                "commit(s), and its subject does not say revert/restore — check it "
+                                "was not a stale-copy sweep (the d3261eb class); if the undone work "
+                                "is wanted, restore it (lq-644de3c8)")
+        except Exception as ex:
+            warn(".", f"revert-signature audit could not run: {ex}")
+
     # --- command frontmatter sanity ---
     if os.path.isdir(cmd_dir):
         for f in sorted(os.listdir(cmd_dir)):
@@ -3331,20 +4277,13 @@ def audit(root):
                 if not t.startswith("---"):
                     warn(f".claude/commands/{f}", "no frontmatter block")
 
-    # --- Verification layer: mem-audit + mut still execute ---
-    for tool, args in (("mem-audit", ["--json"]), ("mut", ["--help"])):
-        p = os.path.join(bindir, tool)
-        if os.path.isfile(p):
-            try:
-                r = subprocess.run([sys.executable, p, *args] if open(p).readline().find("python") > 0
-                                   else [p, *args], capture_output=True, text=True, timeout=30)
-                if tool == "mem-audit" and args == ["--json"]:
-                    try:
-                        json.loads(r.stdout)
-                    except Exception:
-                        err("bin/mem-audit", "--json did not emit valid JSON")
-            except Exception as ex:
-                err(f"bin/{tool}", f"failed to run: {ex}")
+    # Note CLI contracts run only on fixtures. Do not audit operator notes.
+    mut_path = os.path.join(bindir, "mut")
+    if os.path.isfile(mut_path):
+        try:
+            subprocess.run([sys.executable, mut_path, "--help"], capture_output=True, check=True, timeout=30)
+        except Exception as ex:
+            err("bin/mut", f"failed to run: {ex}")
 
     # --- Verification layer: loop tools' BEHAVIOR (gate exit-code + idempotent add) ---
     # Syntax-green ≠ contract-green; exercise loop-queue's load-bearing contracts as a black box.
@@ -3373,12 +4312,29 @@ def audit(root):
             env=dict(os.environ, ORCHESTRATORMAXXING_HARNESS_CHILD="1"))
         _rep = json.loads(_fsck.stdout or "{}")
         if _rep.get("poisoned_incarnations"):
-            warn("knowledge/loop-queue.jsonl",
+            # warn_actionable, not warn: this is the loop's OWN forward state, the repair
+            # is one deterministic command, and until 2026-09-12 the finding reached only a
+            # human reading this output — loop-tick enqueued errors only, so automated
+            # detection of a poisoned queue did not exist (lq-a597c87b).
+            warn_actionable("knowledge/loop-queue.jsonl",
                  f"{_rep['poisoned_incarnations']} merge-duplicated incarnation(s) "
                  f"({', '.join(_rep.get('ids') or [])}) — a git line-merge resurrected a stale "
                  f"row; repair with `loop-queue fsck --fix`")
+        if _rep.get("noncanonical_rows"):
+            # Same class, earlier in the chain: a re-encoded file is the whole-file diff that
+            # makes every row a merge-conflict candidate on the next sync (lq-18262cfe).
+            warn_actionable("knowledge/loop-queue.jsonl",
+                 f"{_rep['noncanonical_rows']} row(s) not in loop-queue's canonical encoding — "
+                 f"a foreign writer re-serialized the queue; repair with `loop-queue fsck --fix`")
+        if _rep.get("unparseable_rows"):
+            # Plain warn: the next save() drops these, so a human must look before a tick does.
+            warn("knowledge/loop-queue.jsonl",
+                 f"{_rep['unparseable_rows']} unparseable line(s) — the next queue write drops "
+                 f"them; inspect before any mutating loop-queue verb runs")
     except Exception as ex:
-        warn("knowledge/loop-queue.jsonl", f"merge-poison audit could not run: {ex}")
+        # Equally actionable: "I could not measure it" must never render as "clean", and an
+        # audit that cannot run is exactly as invisible as one nobody reads.
+        warn_actionable("knowledge/loop-queue.jsonl", f"merge-poison audit could not run: {ex}")
 
     # intent-queue (the proactive layer's forward state): gate exit-code + idempotent add +
     # sticky-dismiss (no re-nag). Same black-box posture as loop-queue.
@@ -3439,18 +4395,23 @@ def audit(root):
 
     # Safe experiments and context policy stay gated by offline/proposal-only contracts.
     # These make no network calls and mutate only disposable fixture homes.
-    for contract_id, rel, where, timeout_seconds in (
+    registry = (
         ("worker-path-bench", "experiments/worker-path-bench/contract.sh", "bin/worker-path-bench", 30),
         ("ticket-route", "tests/ticket-route/run.sh", "bin/ticket-route", 30),
+        ("dead-code", "tests/dead-code/run.sh", "tests/dead-code/orphan_lint.py", 60),
+        ("postmortem-miner", "tests/postmortem-miner/run.sh", "bin/postmortem-mine", 60),
         ("portable-examples", "tests/portable-examples/run.sh", "examples/portable-orchestration", 30),
         ("public-improve", "tests/public-improve/run.sh", "plugins/orchestratormaxxing/skills/public-improve-security", 30),
         ("worker-path-bench-boundaries", "tests/worker-path-bench-boundaries/run.sh", "bin/worker-path-bench", 30),
         # Provider-capacity CLI: loopback Hermes fixture + fake official Codex
         # app-server protocol. No egress, tmux, credentials, or live provider state.
         ("capacity", "tests/capacity/run.sh", "bin/capacity", 15),
+        ("attention-budget", "tests/attention-budget/run.sh", "bin/attention-budget", 90),
         # Cross-host pre/post security hooks. C3 is the proof of red: a patterns file with
         # one rule removed must let its command through, so a guard matching nothing cannot pass.
-        ("agent-guard", "tests/agent-guard/run.sh", "bin/agent-guard", 120),
+        # 180s: measured 74s on 2026-11-07 after C24 (omp hooks under bun, incl. an 8s
+        # hung-guard fail-open case); keep headroom for a loaded full run.
+        ("agent-guard", "tests/agent-guard/run.sh", "bin/agent-guard", 180),
         # Chapter-18 token audit + loop-portfolio ledger. Fixture $HOME (so
         # .claude.json, transcripts and systemd user units are all fixtures),
         # fixture repo, pinned clock. The load-bearing assertions discriminate
@@ -3458,11 +4419,14 @@ def audit(root):
         # measuring nothing: inventorying only `mcpServers` (4 of 17 surfaces)
         # and counting a prose mention of a tool as a call.
         ("token-ledger", "tests/token-ledger/run.sh", "bin/token-ledger", 30),
+        ("context-tax", "tests/context-tax/run.sh", "bin/context-tax", 30),
+        ("tool-use-eval", "tests/tool-use-eval/run.sh", "bin/tool-use-eval", 30),
         # The routing substrate. C5 and C6 are the load-bearing pair and both were
         # proven red before their guard landed: a low-N cell must OMIT
         # preferred_lane (not caveat it), and infra failures must stay out of the
         # pass_rate denominator so a transport hang can never demote a lane.
         ("delegate-ledger", "tests/delegate-ledger/run.sh", "bin/delegate-ledger", 30),
+        ("delegation-scorecard", "tests/delegation-scorecard/run.sh", "lib/delegation_scorecard.py", 60),
         # "The Hermes MCP is never public." C1 is the literal config this host ran
         # on 2026-08-16 with the 172-tool MCP surface funnelled to the open web —
         # so the red proof is history, not a hypothetical. C4 pins the gate's
@@ -3490,6 +4454,11 @@ def audit(root):
         # wire, so a look-alike body copied back into oll-council reds it.
         ("oll-council-effort", "tests/oll-council-effort/run.sh", "bin/oll-council", 20),
         ("model-catalog", "tests/model-catalog/run.sh", "bin/model-catalog", 20),
+        ("model-priors", "tests/model-priors/run.sh", "bin/model-priors", 20),
+        # Pinned roster vs the catalog's live_ids: qwen3.5:397b and the volume
+        # default retired (HTTP 410) with this verifier green (lq-eac5ad89).
+        ("oll-roster-liveness", "tests/oll-roster-liveness/run.sh", "bin/oll", 20),
+        ("graduation-worktree-probe", "tests/graduation-worktree-probe/run.sh", "bin/harness-verify", 60),
         # Raw eval rows are machine-local run evidence in gitignored
         # .results/model-eval/<spec_hash>.jsonl — never knowledge/, which the
         # loop cron autocommits and merges silently reverted a finished run
@@ -3498,8 +4467,7 @@ def audit(root):
         ("pipefail-lint", "tests/pipefail-lint/run.sh", "bin/harness-verify", 20),
         ("model-routing-consistency", "tests/model-routing-consistency/run.sh", "knowledge/delegation-playbook.md", 10),
         # One bounded formatter owns Codex's human-visible SessionStart context.
-        # Oversized UTF-8 fixtures prove required memory/queue/changelog/WIP state
-        # survives under the 16 KiB ceiling while the watcher fires exactly once.
+        # Verify bounded queue output without automatic notes or handoffs.
         ("codex-session-start", "tests/codex-session-start/run.sh", "bin/codex-session-start", 15),
         ("agent-tab-status", "tests/agent-tab-status/run.sh", "bin/agent-tab-status", 30),
         ("warp-agent-event", "tests/warp-agent-event/run.sh", "bin/warp-agent-event", 15),
@@ -3511,6 +4479,10 @@ def audit(root):
         # retain >5k lines while Darwin-local Codex keeps fullscreen behavior.
         # Proven red pre-fix on nested Claude (alternate=1, history=0).
         ("agent-scrollback", "tests/agent-scrollback/run.sh", "shell/codex-g.sh", 30),
+        # Real mouse selection + OSC52 and bracketed paste through a PTY.
+        # Cover both mode key tables without changing application-owned mouse
+        # controls, copy-mode navigation, or the existing wheel routing.
+        ("agent-clipboard", "tests/agent-clipboard/run.sh", "shell/tmux.conf", 30),
         ("gpu-desktop", "tests/gpu-desktop/run.sh", "bin/gpu-desktop", 30),
         # Local ~/Dev -> Ubuntu ~/dev launcher mapping. Fake SSH executes the
         # real remote command string against installed-style launcher fixtures.
@@ -3550,6 +4522,30 @@ def audit(root):
         # node/bun and pipe its actual payload through the real tool. Proven red
         # against the pre-fix plugin that ignored permission.asked (lq-3c820901).
         ("agent-done-notify", "tests/agent-done-notify/run.sh", "bin/agent-done-notify", 30),
+        # OpenCode lifecycle parity with the Claude/Codex Warp treatment: the
+        # orchestratormaxxing-notify plugin must bridge OpenCode's runtime events
+        # (session.created/status busy-idle, permission + question asked/
+        # replied) into the exact agent-tab-status + warp-agent-event pairs the
+        # other two hosts' hooks emit. Proven red against the pre-parity plugin
+        # (no tab/warp calls at all) 2026-09-13.
+        ("opencode-v2", "tests/opencode-v2/run.sh", "bin/opencode-compat", 30),
+        ("opencode-event-plugin", "tests/opencode-event-plugin/run.sh", "opencode/plugins/orchestratormaxxing-notify.js", 30),
+        ("code-as-memory", "tests/code-as-memory/run.sh", "bin/memoryctl", 30),
+        # Stateful-worker reasoning budget (lq-aad4ca5a): `o delegate --effort` must reach
+        # the wire. Real opencode against a loopback fake OpenAI-compatible endpoint — the
+        # request body is the only honest witness (a provider can accept and ignore a key).
+        ("o-delegate-effort", "tests/o-delegate-effort/run.sh", "shell/opencode-o.sh", 90),
+        # Worker panes inherit the CALLER's PATH: a non-interactive caller has no
+        # ~/.opencode/bin, so o run-turn died 127 and o handoff waited out its whole
+        # timeout (lq-d6806487, measured live 2026-09-17). Fake binaries under env -i;
+        # proven red against the PATH-only resolver.
+        ("o-opencode-resolve", "tests/o-opencode-resolve/run.sh", "shell/opencode-o.sh", 30),
+        # A worker pane that exits before binding a terminal event can never hand
+        # off: o handoff must type it `worker_exited` instead of waiting out its
+        # timeout as `pending=1`, and o close must survive a dead pane with no turn
+        # pidfile without signalling its stale pane_pid (lq-b6a9dbca, 2026-09-17).
+        # Private tmux server; proven red on HEAD, 4/4 targeted mutants killed.
+        ("o-dead-pane", "tests/o-dead-pane/run.sh", "shell/opencode-o.sh", 60),
         ("warp-agent-install", "tests/warp-agent-install/run.sh", "install.sh", 30),
         # Zed↔Ollama-Cloud config merger: user-state preservation, key-never-
         # stored, Zed-less no-op. C1/C3 proven red pre-implementation.
@@ -3560,10 +4556,17 @@ def audit(root):
         # python processes, and a snug timeout on a spawn-bound contract is how
         # lq-58557e2e's phantom flaws get manufactured under a loaded full run.
         ("zed-setup", "tests/zed-setup/run.sh", "bin/zed-setup", 45),
+        # omp (oh-my-pi) host configurer: real omp config get/set under a temp HOME,
+        # real `oll --route-profile`, sentinel-key leak checks; proven red by three
+        # mutants (literal key written, seeded roles owned, TTY guard dropped).
+        ("omp-setup", "tests/omp-setup/run.sh", "bin/omp-setup", 60),
+        # `om` launcher: private tmux server + recording omp stub (session naming,
+        # yolo injection/opt-out, headless/one-shot argv, exact-name ls).
+        ("omp-om", "tests/omp-om/run.sh", "shell/omp-om.sh", 45),
         # Warp model pin: settings.toml-targeted, ownership-guarded reconciler. The contract
         # (C1-C10) existed since 2026-08-24 but was never registered, so its fixture rotted
         # silently when the default worker changed — registered 2026-09-01 with the fixture
-        # bound to bin/oll's current DEFAULT_MODEL.
+        # bound to bin/oll's current OLLAMA_DEFAULT_MODEL.
         ("warp-model-pin", "tests/warp-model-pin/run.sh", "bin/warp-model-pin", 120),
         # Pinned third-party skill stack: fixture Git source only, no network.
         # Proves four-host deployment, production-Hermes gating, provenance,
@@ -3571,14 +4574,15 @@ def audit(root):
         ("skill-stack-install", "tests/skill-stack-install/run.sh", "bin/sync-agent-skills", 20),
         # OpenCode K3 migration: execute the installer's real config program in
         # an isolated HOME, preserving custom fields while refreshing shipped
-        # defaults and deploying the bounded kimiplan assets.
+        # defaults and removing retired planner assets.
         ("opencode-install", "tests/opencode-install/run.sh", "install.sh", 20),
         # macOS close-of-day maintenance + a lightweight login catch-up that
         # retries only while digest/fleet-push fail. Fixture PATH, no network.
         ("cogload-schedule", "tests/cogload-schedule/run.sh", "deploy/cogload-catchup.sh", 15),
         # Real tmux, no injected fakes. This contract physically crosses the transport
         # boundary and was proven red against the pre-fix sender.
-        ("tmux-send", "tests/tmux-send/run.sh", "bin/tmux-send", 30),
+        # 45s: the omp cases add a ~12s proof-of-red (3 retries against a deaf pane).
+        ("tmux-send", "tests/tmux-send/run.sh", "bin/tmux-send", 45),
         ("tmux-guard", "tests/tmux-guard/run.sh", "bin/tmux-guard", 20),
         ("task-plan", "tests/task-plan/run.sh", "bin/task-plan", 30),
         ("project-new", "tests/project-new/run.sh", "bin/project-new", 20),
@@ -3587,8 +4591,12 @@ def audit(root):
         # doctrine, lane primitives resolve. Proven red 4 ways (tag-strip,
         # dangling ref, superseded marker, doctrine-token strip) 2026-08-12.
         ("cheap-delegate", "tests/cheap-delegate/run.sh", "knowledge/delegation-playbook.md", 30),
+        # The worker matrix keeps long-horizon execution separate from host planning.
+        ("kimi-k3-routing", "tests/kimi-k3-routing/run.sh", "bin/oll", 20),
         ("occ", "tests/occ/run.sh", "bin/occ", 30),
-        ("o", "tests/o/run.sh", "bin/o", 60),
+        # The full tmux lifecycle includes the live reliability probe. On macOS
+        # the old 60 s limit interrupted its final in-flight close and forced a retry.
+        ("o", "tests/o/run.sh", "bin/o", 90),
         # In-place mutation is crash-safe + serialized: interrupted runs auto-recover,
         # concurrent runs are refused (lq-cd123ac1 — a mutant twice masqueraded as a
         # real regression to concurrent readers of the source).
@@ -3599,6 +4607,11 @@ def audit(root):
         # Real temp git repo — the contract crosses the git boundary for real.
         # Proven red (C1/C6) against the pre-guard tool.
         ("mut-scope-guard", "tests/mut-scope-guard/run.sh", "bin/mut", 60),
+        # --isolate PREVENTS a mutant's write into the repo (bwrap, worktree read-only)
+        # instead of only reporting it; refuses (exit 2) rather than degrading to an
+        # unisolated run or to a false 1.0 when the pristine contract needs repo writes.
+        # Proven red vs HEAD and 4 seeded mutants (lq-9ada1420). SKIPs (77) without bwrap.
+        ("mut-isolate", "tests/mut-isolate/run.sh", "bin/mut", 60),
         # Blind pairwise gate: stub judges (GAUNTLET_OLL), so green also proves
         # the unblinding bookkeeping. Proven red vs a seeded accept-at-2/4 bug.
         ("gauntlet-judge", "tests/gauntlet-judge/run.sh", "bin/gauntlet-judge", 30),
@@ -3612,6 +4625,53 @@ def audit(root):
         # proven red against a deliberately over-broad releaser (C5/C6/C7/C9 vs dropped
         # host/source/measured filters; C4/C8 vs a dropped still-red filter and --status all).
         ("loop-queue-release", "tests/loop-queue-release/run.sh", "bin/loop-tick", 120),
+        # The other half of the same defect: a queue that only grows pins `--gate` at ACT
+        # forever. The releaser can only retire MACHINE-enqueued reds; a human-sourced flaw
+        # is resolved by judgement, so dormancy (stop firing rounds, stay fully visible) is
+        # what bounds ITS residence. Proven red 19/23 against the pre-fix pair, with C12
+        # ("a 44d backlog fires no round") red and its control green.
+        ("loop-queue-dormancy", "tests/loop-queue-dormancy/run.sh", "bin/loop-queue", 120),
+        # The mirror of dormancy, on the half doctrine PARKS work in. Dormancy bounded how
+        # long an OPEN item may pin the gate; a CLAIMED item was already invisible to the
+        # gate and exempt from dormancy, so it had no floor and no report at all (measured:
+        # a claim held 68d while `status` printed only `claimed=3`). The fix is reporting
+        # only — C3/C4/C10e/C11c exist to fail if a stale claim is ever promoted into a
+        # trigger. Proven red 23/34 against the pre-fix pair; the 11 that pass at HEAD are
+        # exactly those gate-does-not-move guards.
+        ("loop-queue-stale-claim", "tests/loop-queue-stale-claim/run.sh", "bin/loop-queue", 120),
+        # lq-ed9be620: a claim names its holder (round identity from harness-agent-run, else
+        # user@host); claimed_by stays a MUTABLE field so fsck still collapses poisoned twins.
+        # Proven red 8/8 against the pre-fix pair; C6 red with claimed_by dropped from MUTABLE_FIELDS,
+        # C7 red with the launcher inheriting an outer LOOP_QUEUE_CLAIMANT.
+        ("loop-queue-claimant", "tests/loop-queue-claimant/run.sh", "bin/loop-queue", 120),
+        # An item BOUND (`loop-queue bind --host`) to another machine never holds this
+        # machine's gate open: Mac-only reds kept the Ubuntu gate ACT and fired two dry rounds on
+        # 2026-09-25. Proven red 10/13 against the pre-fix tool; C9 red with bound_host dropped
+        # from MUTABLE_FIELDS.
+        ("loop-queue-bound-host", "tests/loop-queue-bound-host/run.sh", "bin/loop-queue", 120),
+        # Both threshold knobs above read the environment through the SAME reader, and this
+        # pins that they do. The old `max(0, int(...))` coerced a NEGATIVE value into 0 —
+        # which is the explicit off-switch — so DAYS=-1 silently disabled the report while
+        # `banana` correctly fell back to the default: the two unusable-value paths
+        # disagreed and the one that disagreed chose silence. C5 is why this is not
+        # cosmetic: at the pre-fix pair the gate exit code itself moved (0 vs 1), i.e. a
+        # typo re-armed ACT on a 40d backlog. Proven red 10/29 against the pre-fix pair, and
+        # C4 (symmetry, each knob read ALONE) is proven to fail a ONE-SIDED patch: reverting
+        # stale_claim_days() alone reds 6 cases and C4 names the knob that drifted
+        # (stale='0 0' vs dormant='30 1') — that divergence, not the negative value, is the
+        # durable hazard.
+        ("loop-queue-thresholds", "tests/loop-queue-thresholds/run.sh", "bin/loop-queue", 120),
+        # Both notions above are computed at READ time and never stored, so the surfaces that
+        # report them are the only place they exist — and `list --json` reported neither: a
+        # machine consumer iterating items could not tell a 68d abandoned hold from a fresh
+        # one, while `status --json` counted both (237 rows, 0 occurrences, measured
+        # 2026-09-21). This pins the projection AND the thing that made the gap possible: one
+        # computation feeding both surfaces (C7 compares badge against JSON item by item, C8
+        # aggregates list --json into status --json), the stored row passed through unchanged
+        # (C1d), and read-time state never written back as data (C10/C10b). Proven red 27/33
+        # against the pre-fix tool, and a plausible SECOND implementation of the same rules
+        # reds 7 with C7 naming the items that drifted.
+        ("loop-queue-list-json", "tests/loop-queue-list-json/run.sh", "bin/loop-queue", 120),
         ("harness-verify-selfconsistency", "tests/harness-verify-selfconsistency/run.sh", "bin/harness-verify", 60),
         ("harness-observation", "tests/harness-observation/run.sh", "bin/harness-verify", 30),
         # An unreadable observer must queue an ATTRIBUTABLE flaw: the queue is the only
@@ -3627,6 +4687,12 @@ def audit(root):
         # assertion (C6) was proven red by mounting ~/.claude into the compose override,
         # which is the exact edit that would re-arm start_run into unsandboxed RCE.
         ("opendesign", "tests/opendesign/run.sh", "bin/opendesign", 30),
+        # Exercise the T3 resolver against a real loopback descriptor server.
+        ("agent-clients", "tests/agent-clients/run.sh", "bin/agent-clients", 90),
+        # The drift catcher that runs the DEPLOYED agent-clients --check (drift = error, can't-measure
+        # = warn, absent = silent). Proven red before agent_clients_drift_ok existed; C6 is a real
+        # subprocess crossing.
+        ("agent-clients-watch", "tests/agent-clients-watch/run.sh", "bin/harness-verify", 30),
         # Second fleet-service resolver. Fakes npx+ssh and stands a throwaway
         # loopback listener in for "the stack is up" — no container, no egress.
         # Eval-set INTEGRITY (not the eval itself — that calls models and can never
@@ -3683,11 +4749,6 @@ def audit(root):
         # and byte-identical rollback after every replacement.
         ("memoryctl-consolidate", "tests/memoryctl-consolidate/run.sh",
          "bin/memoryctl", 20),
-        # Governed N-to-1 memory consolidation. Proved red against the prior
-        # one-to-one-only CLI; exercises exact backlinks, active/index counts,
-        # invalid preflights, and byte-identical rollback after every replace.
-        ("memoryctl-consolidate", "tests/memoryctl-consolidate/run.sh",
-         "bin/memoryctl", 20),
         # The SKIP protocol: a contract that could not RUN on this host is a named
         # warning, never an error, so a machine-local environment gap is not
         # enqueued as a harness flaw the other machine can never reproduce.
@@ -3709,7 +4770,22 @@ def audit(root):
         # Proven red against the pre-fix wrapper — it reproduced the actual
         # double-run (both machines fired the same day, lq-10d88328).
         ("loop-claim", "tests/loop-claim/run.sh", "deploy/loop-cron.sh", 30),
-    ):
+        ("ugly-inputs", "tests/ugly-inputs/run.sh", "tests/ugly-inputs", 120),
+        ("dataflow-invariants", "tests/dataflow-invariants/run.sh", "tests/dataflow-invariants", 60),
+    )
+    # One id, one contract (lq-99489692). 6e98326 registered memoryctl-consolidate
+    # twice in one commit and nothing noticed for 17 days: every pass ran it twice
+    # (wall-clock the watcher budget cannot spare) and --json carried a duplicate id,
+    # which anything indexing contract_results by id silently collapses. Checked on
+    # the registry itself, so a duplicate whose test file is missing is caught too.
+    seen, dups = set(), set()
+    for contract_id, *_ in registry:
+        (dups if contract_id in seen else seen).add(contract_id)
+    if dups:
+        err("bin/harness-verify",
+            f"contract id registered more than once: {', '.join(sorted(dups))} — each "
+            "duplicate runs twice per pass and collides by id in contract_results")
+    for contract_id, rel, where, timeout_seconds in registry:
         if contract_id in FLEET_ONLY_CONTRACTS and not fleet_present:
             # The graduated public tree has no fleet half: the tool, its test, and the
             # installer that would ship it are all absent by design. Recorded as a visible
@@ -3747,8 +4823,9 @@ def audit(root):
     # Silent no-op when the harness is not installed on this machine.
     issues.extend(deployed_host_state_ok(root))
     issues.extend(tailnet_mcp_posture_ok(root))
+    issues.extend(agent_clients_drift_ok(root))
 
-    return issues, contract_results
+    return issues, contract_results, actionable
 
 
 def main():
@@ -3759,7 +4836,10 @@ def main():
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
     root = repo_root(args.repo)
-    issues, contract_results = audit(root)
+    started = time.monotonic()
+    issues, contract_results, actionable_keys = audit(root)
+    elapsed_seconds = time.monotonic() - started
+    issues.extend(watch_budget_issues(root, elapsed_seconds))
     n_err = sum(1 for s, _, _ in issues if s == "error")
     n_warn = sum(1 for s, _, _ in issues if s == "warn")
     # Counted and printed on purpose: a contract that stopped being measurable must
@@ -3771,11 +4851,17 @@ def main():
     if args.json:
         print(json.dumps({
             "repo": root, "errors": n_err, "warnings": n_warn,
+            "elapsed_seconds": round(elapsed_seconds, 1),
             "inconclusive": n_inconclusive,
             "skipped": n_skipped,
             "issues": [
                 {"severity": s, "where": w, "message": m,
-                 "key": f"issue:{w}:{m}"}
+                 "key": f"issue:{w}:{m}",
+                 # Producer-declared: may the machine watcher capture this into the forward
+                 # queue? Errors always; warnings only via `warn_actionable`. Declaring it
+                 # HERE keeps the policy with the code that knows what the finding means —
+                 # a consumer-side path match would let the two tools disagree.
+                 "actionable": s == "error" or f"issue:{w}:{m}" in actionable_keys}
                 for s, w, m in issues
             ],
             "contract_results": contract_results,
@@ -3791,7 +4877,12 @@ def main():
             print(f"{mark} [{sev}] {w}: {m}")
         for result in contract_results:
             if result.get("outcome") in {"recovered", "inconclusive", "skipped"}:
-                stages = [a.get("last_stage") for a in result.get("attempts", [])]
+                # An absent stage prints the reason it is absent: "stages=[None,
+                # None]" is what made an uninstrumented contract read as a
+                # broken observer (lq-347293ea).
+                stages = [a.get("last_stage") if a.get("last_stage") is not None
+                          else f"<{a.get('stage_source') or 'unknown'}>"
+                          for a in result.get("attempts", [])]
                 print(f"· [observation:{result['outcome']}] {result['id']}: "
                       f"{len(result['attempts'])} attempt(s), stages={stages}")
     sys.exit(1 if n_err else (2 if n_inconclusive else 0))

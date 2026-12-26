@@ -34,9 +34,7 @@ out="$(printf '%s' "$payload" | PATH="$TMP/bin:/usr/bin:/bin" "$TOOL")" || fail 
 python3 - "$out" <<'PY'
 import json, sys
 obj = json.loads(sys.argv[1])
-assert set(obj) <= {"systemMessage"}
-assert "stale project memory" in obj.get("systemMessage", "")
-assert "/wrap-up" in obj.get("systemMessage", "")
+assert obj == {}
 assert "SECRET RESPONSE" not in json.dumps(obj)
 PY
 grep -Fq 'warp-agent-event codex stop' "$HOOK_CALLS" || fail 'completion event not emitted'
@@ -70,7 +68,7 @@ out="$(printf '%s' "$payload" | PATH="$TMP/bin:/usr/bin:/bin" "$TOOL")" || fail 
 python3 - "$out" <<'PY'
 import json, sys
 obj = json.loads(sys.argv[1])
-assert set(obj) <= {"systemMessage"}
+assert obj == {}
 assert "SECRET RESPONSE" not in json.dumps(obj)
 PY
 grep -Fq 'agent-done-notify --agent codex' "$HOOK_CALLS" || \

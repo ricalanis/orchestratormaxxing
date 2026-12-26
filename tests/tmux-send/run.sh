@@ -75,4 +75,33 @@ esac
 [ "$oc_rc" -eq 0 ] || fail "opencode executing marker not recognized (rc=$oc_rc)"
 tmux kill-session -t "=$OC_TARGET" 2>/dev/null || true
 
+# omp (oh-my-pi): fast Ollama models finish the turn inside the wait window, so the
+# AFTER snapshot shows a COMPLETED turn — the sent text as a transcript line and an
+# empty "╰─" composer — never a working marker. The fake renders exactly that
+# shape (captured live from omp 18.18.0, 2026-11-07). It must confirm (rc 0).
+OMP_TARGET="omp-tmux-send-$$"
+tmux new-session -d -s "$OMP_TARGET" -c "$ROOT" \
+  sh -c 'printf " π > model\n╰─\n"; while IFS= read -r l; do printf " %s\n π > model\n╰─\n" "$l"; done'
+sleep 1
+OMP_MARKER="TMUX-SEND-OMP-$$"
+set +e
+"$ROOT/bin/tmux-send" "$OMP_TARGET" "$OMP_MARKER" >/dev/null 2>&1
+omp_rc=$?
+set -e
+[ "$omp_rc" -eq 0 ] || fail "omp completed-turn shape not recognized (rc=$omp_rc)"
+tmux kill-session -t "=$OMP_TARGET" 2>/dev/null || true
+
+# Proof of red for the completed-turn rule: an omp-* pane that swallows input (the
+# text never becomes a transcript line) must NOT be confirmed.
+OMP_DEAF="omp-tmux-send-deaf-$$"
+tmux new-session -d -s "$OMP_DEAF" -c "$ROOT" \
+  sh -c 'stty -echo 2>/dev/null; printf " π > model\n╰─\n"; exec cat >/dev/null'
+sleep 1
+set +e
+"$ROOT/bin/tmux-send" "$OMP_DEAF" "TMUX-SEND-OMP-DEAF-$$" >/dev/null 2>&1
+deaf_rc=$?
+set -e
+[ "$deaf_rc" -ne 0 ] || fail "omp pane that swallowed the text was confirmed (false green)"
+tmux kill-session -t "=$OMP_DEAF" 2>/dev/null || true
+
 printf 'tmux-send: real tmux transport verified\n'

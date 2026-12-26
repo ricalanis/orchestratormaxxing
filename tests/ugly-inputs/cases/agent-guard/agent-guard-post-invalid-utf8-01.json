@@ -1,0 +1,23 @@
+{
+ "argv": [
+  "post"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "agent-guard-post-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "origin": "synthetic",
+ "stdin": "base64:eyJob29rX//+ZXZlbnRfbmFtZSI6ICJQb3N0VG9vbFVzZSIsICJ0b29sX25hbWUiOiAiV3JpdGUiLCAidG9vbF9pbnB1dCI6IHsiZmlsZV9wYXRoIjogImFwcC9zZXR0aW5ncy5weSIsICJjb250ZW50IjogImltcG9ydCBwaWNrbGVcbnBpY2tsZS5sb2FkcyhibG9iKVxuIn19",
+ "surface": "bin/agent-guard"
+}

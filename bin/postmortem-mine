@@ -1,0 +1,809 @@
+#!/usr/bin/env python3
+"""postmortem-mine - deterministic miner of repeated fixes.
+
+Reads git history, agent session transcripts, the flaw queue and the delegation
+ledger, and prints ranked clusters of fixes that keep repeating. Each cluster
+has a signature, a count, a spread, first and last seen, and references (a
+commit, a transcript file and line, a queue or ledger id).
+
+It captures and ranks. It never names a cause and never calls a model: the
+judgment (is this one class of mistake, and what is the cheapest thing that
+would have prevented it) belongs to a separate step, see the /correct skill.
+
+  postmortem-mine mine    [--repo DIR] [--transcripts DIR ...] [--until DATE]
+  postmortem-mine holdout --cutoff DATE [--repo DIR] [--top 10]
+
+Signals (all structural):
+  fix-hotspot   git      a path touched by fix commits (subject starts with
+                         fix, hotfix or bugfix); annotated with total touches,
+                         a smoothed fix share, and fixes landing within 48 h
+                         or 7 days of a feature commit on the same path
+  revert        git      a path touched by revert commits
+  flaw          queue    queue rows naming the same repository path
+  lane-failure  ledger   fail or infra rows for the same lane and task class
+  tool-error    sessions the same tool failing with the same error class
+  rework        sessions a path edited, a failure, the same path edited again
+  reopened      sessions a path edited before a human turn and again after it
+
+A cluster needs --min-count events (default 3) on --min-spread distinct days,
+or distinct sessions for the session signals (default 2). Session clusters are
+marked weak and never outrank a strong one: successful runs are full of errors,
+and a reopened path is usually ordinary iteration.
+
+Not counted: merge commits, commits touching 30 or more paths, and bookkeeping
+paths (changelogs, handoff notes, queue and ledger files, the memory store,
+lock files). Use --include-bookkeeping to count the last group.
+
+Privacy: the output carries signatures, counts and references only. Commit
+messages and transcript text are read to classify an event and are never
+printed. A transcript path outside the repository is printed as a hash.
+
+Output depends only on the inputs and flags: no clock, no network, standard
+library only. Queue rows are dated by their creation time and their mutable
+fields are never read, so a later edit cannot change an earlier mine.
+
+Exit: 0 ok; 1 unreadable repository or bad argument.
+"""
+import argparse
+import collections
+import datetime
+import fnmatch
+import hashlib
+import json
+import pathlib
+import random
+import re
+import subprocess
+import sys
+
+SCHEMA = "postmortem-mine/1"
+HOLDOUT_SCHEMA = "postmortem-mine-holdout/1"
+FIX_RE = re.compile(r"^(fix|hotfix|bugfix)\b", re.IGNORECASE)
+REVERT_RE = re.compile(r"^revert\b", re.IGNORECASE)
+REVERT_BODY = "This reverts commit"
+FEAT_RE = re.compile(r"^(feat|feature)\b", re.IGNORECASE)
+SWEEP_PATHS = 30
+BOOKKEEPING = (
+    "docs/changelog.md", "docs/changelog-archive/*", "docs/WIP.md", "CHANGELOG.md",
+    "knowledge/*.jsonl", "knowledge/self-improve-log.md", "knowledge/loop-claim",
+    ".agents/memory/*", "MEMORY.md", "*/MEMORY.md", "*.lock", "*.lock.json", "*-lock.json",
+)
+DEFAULT_TOP_DIRS = ("bin", "tests", "docs", "knowledge", "shell", "deploy", "skills",
+                    "plugins", "orchestrator", "opencode", "lib", "src")
+EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
+              "NotebookEdit": "notebook_path"}
+ERROR_CLASSES = (
+    ("not-git-repo", re.compile(r"not a git repository")),
+    ("string-not-found", re.compile(r"String to replace not found")),
+    ("not-read-first", re.compile(r"File has not been read yet")),
+    ("file-missing", re.compile(r"File does not exist")),
+    ("no-such-file", re.compile(r"No such file or directory")),
+    ("permission-denied", re.compile(r"[Pp]ermission denied|EACCES")),
+    ("command-not-found", re.compile(r"command not found")),
+    ("timeout", re.compile(r"[Tt]imed out|timeout")),
+    ("python-traceback", re.compile(r"Traceback \(most recent call last\)")),
+    ("syntax-error", re.compile(r"SyntaxError|syntax error")),
+    ("disk-full", re.compile(r"Disk quota exceeded|No space left on device")),
+    ("input-validation", re.compile(r"InputValidationError")),
+    ("user-rejected", re.compile(r"doesn't want to proceed|was rejected")),
+    ("interrupted", re.compile(r"[Ii]nterrupted")),
+)
+SHELL_PREFIXES = {"cd", "export", "source", ".", "set", "pushd", "popd", "unset"}
+SAFE_NAME = re.compile(r"[A-Za-z0-9._+-]{1,48}")
+
+Event = collections.namedtuple("Event", "signature kind source strength ts epoch ref spread subject")
+Commit = collections.namedtuple("Commit", "sha ts epoch day kind paths")
+
+
+class MineError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- time
+
+
+def parse_ts(text):
+    """ISO 8601 with an offset or a trailing Z -> (canonical UTC string, epoch seconds)."""
+    raw = str(text).strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    moment = datetime.datetime.fromisoformat(raw)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.timezone.utc)
+    moment = moment.astimezone(datetime.timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ"), int(moment.timestamp())
+
+
+def parse_day(text):
+    """YYYY-MM-DD -> epoch seconds at midnight UTC."""
+    try:
+        day = datetime.date.fromisoformat(text)
+    except ValueError as exc:
+        raise MineError(f"bad date {text!r}: want YYYY-MM-DD") from exc
+    return int(datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc).timestamp())
+
+
+# ---------------------------------------------------------------- git
+
+
+def _git(repo, *args):
+    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, errors="replace")
+    if result.returncode != 0:
+        raise MineError(f"git {args[0]} failed in {repo}: {result.stderr.strip()[:200]}")
+    return result.stdout
+
+
+def is_bookkeeping(path):
+    return any(fnmatch.fnmatchcase(path, glob) for glob in BOOKKEEPING)
+
+
+def read_commits(repo, rev, include_bookkeeping, stats):
+    out = _git(repo, "-c", "core.quotepath=false", "log", rev,
+               "--format=%x1e%H%x1f%P%x1f%aI%x1f%s%x1f%b%x1f", "--name-only")
+    commits = []
+    stats.update(commits_read=0, merge_commits_excluded=0, sweep_commits_excluded=0,
+                 sweep_touches_excluded=0, bookkeeping_touches_excluded=0, fix_commits=0,
+                 revert_commits=0, path_touches=0)
+    for chunk in out.split("\x1e")[1:]:
+        fields = chunk.split("\x1f", 5)
+        if len(fields) < 6:
+            continue
+        sha, parents, date, subject, body, rest = fields
+        stats["commits_read"] += 1
+        if len(parents.split()) > 1:
+            stats["merge_commits_excluded"] += 1
+            continue
+        raw_paths = [line for line in rest.split("\n") if line.strip()]
+        if len(raw_paths) >= SWEEP_PATHS:
+            stats["sweep_commits_excluded"] += 1
+            stats["sweep_touches_excluded"] += len(raw_paths)
+            continue
+        paths = []
+        for path in raw_paths:
+            if not include_bookkeeping and is_bookkeeping(path):
+                stats["bookkeeping_touches_excluded"] += 1
+            else:
+                paths.append(path)
+        if REVERT_RE.match(subject) or REVERT_BODY in body:
+            kind = "revert"
+            stats["revert_commits"] += 1
+        elif FIX_RE.match(subject):
+            kind = "fix"
+            stats["fix_commits"] += 1
+        elif FEAT_RE.match(subject):
+            kind = "feat"
+        else:
+            kind = "other"
+        ts, epoch = parse_ts(date)
+        stats["path_touches"] += len(paths)
+        commits.append(Commit(sha, ts, epoch, ts[:10], kind, tuple(paths)))
+    commits.sort(key=lambda c: (c.epoch, c.sha))
+    return commits
+
+
+def git_events(commits):
+    events = []
+    for commit in commits:
+        if commit.kind not in ("fix", "revert"):
+            continue
+        label = "fix-hotspot" if commit.kind == "fix" else "revert"
+        for path in commit.paths:
+            events.append(Event(f"git:{commit.kind}:{path}", label, "git", "strong",
+                                commit.ts, commit.epoch, commit.sha[:10], commit.day, path))
+    return events
+
+
+def annotate_git(clusters, commits, until):
+    """Adds touches, a smoothed fix share and the quick-fix counts to git clusters."""
+    in_range = [c for c in commits if until is None or c.epoch < until]
+    repairs = sum(1 for c in in_range if c.kind in ("fix", "revert"))
+    base = repairs / len(in_range) if in_range else 0.0
+    touches = collections.Counter()
+    feats = collections.defaultdict(list)
+    fixes = collections.defaultdict(list)
+    for commit in in_range:
+        for path in commit.paths:
+            touches[path] += 1
+            if commit.kind == "feat":
+                feats[path].append(commit.epoch)
+            elif commit.kind == "fix":
+                fixes[path].append(commit.epoch)
+    for cluster in clusters:
+        if cluster["source"] != "git":
+            continue
+        path = cluster["_subject"]
+        cluster["touches"] = touches[path]
+        cluster["fix_share"] = round((cluster["count"] + 5 * base) / (touches[path] + 5), 4)
+        if cluster["kind"] == "fix-hotspot":
+            for label, window in (("quick_fix_48h", 48 * 3600), ("quick_fix_7d", 7 * 86400)):
+                cluster[label] = sum(
+                    1 for fix in fixes[path] if any(0 < fix - feat <= window for feat in feats[path]))
+    return base
+
+
+# ---------------------------------------------------------------- sessions
+
+
+def transcript_files(dirs):
+    seen, files = set(), []
+    for directory in dirs:
+        root = pathlib.Path(directory)
+        for path in sorted(root.glob("*.jsonl")) + sorted(root.glob("*/subagents/*.jsonl")):
+            key = str(path.resolve())
+            if key not in seen:
+                seen.add(key)
+                files.append(path)
+    return sorted(files, key=lambda p: (p.name, str(p)))
+
+
+def flatten(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
+    return ""
+
+
+def error_class(text):
+    head = text[:4000]
+    match = re.match(r"\s*Exit code (\d+)", head)
+    exit_part = f"exit-{match.group(1)}" if match else "exit-none"
+    for name, pattern in ERROR_CLASSES:
+        if pattern.search(head):
+            return exit_part, name
+    return exit_part, "other"
+
+
+def first_command(command):
+    """The program a shell line runs, skipping cd, exports and VAR=value prefixes."""
+    for part in re.split(r"&&|\|\||;|\n", command):
+        tokens = part.strip().split()
+        while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+            tokens.pop(0)
+        if not tokens or tokens[0] in SHELL_PREFIXES:
+            continue
+        name = tokens[0].rsplit("/", 1)[-1]
+        return name if SAFE_NAME.fullmatch(name) else "other"
+    return "other"
+
+
+def repo_relative(path, roots):
+    for root in roots:
+        if path.startswith(root + "/"):
+            return path[len(root) + 1:]
+    return "outside:" + hashlib.sha256(path.encode("utf-8", "replace")).hexdigest()[:10]
+
+
+def is_human_turn(record, content, subagent_file):
+    if subagent_file or record.get("isMeta") or record.get("isSidechain"):
+        return False
+    if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+        return False
+    text = flatten(content).lstrip()
+    return bool(text) and not text.startswith("<")
+
+
+def transcript_events(dirs, roots, include_bookkeeping, stats):
+    events = []
+    stats.update(transcript_files=0, transcript_records=0, transcript_bad_lines=0,
+                 tool_results=0, tool_errors=0, human_turns=0)
+    for path in transcript_files(dirs):
+        stats["transcript_files"] += 1
+        subagent_file = path.parent.name == "subagents"
+        session = path.parent.parent.name if subagent_file else path.stem
+        tools, last_edit, error_since = {}, {}, {}
+        segment, last_ts = 0, None
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for number, line in enumerate(handle, 1):
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    stats["transcript_bad_lines"] += 1
+                    continue
+                if not isinstance(record, dict) or record.get("type") not in ("user", "assistant"):
+                    continue
+                message = record.get("message")
+                if not isinstance(message, dict):
+                    continue
+                stats["transcript_records"] += 1
+                if record.get("timestamp"):
+                    try:
+                        last_ts = parse_ts(record["timestamp"])
+                    except ValueError:
+                        pass
+                content = message.get("content")
+                ref = f"{path.name}:{number}"
+
+                def emit(signature, kind, subject=None):
+                    if last_ts is not None:
+                        events.append(Event(signature, kind, "sessions", "weak", last_ts[0], last_ts[1],
+                                            ref, session, subject))
+
+                if record["type"] == "assistant":
+                    for block in content if isinstance(content, list) else ():
+                        if isinstance(block, dict) and block.get("type") == "tool_use":
+                            name = str(block.get("name", ""))
+                            tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
+                            detail = None
+                            if name in EDIT_TOOLS and isinstance(tool_input.get(EDIT_TOOLS[name]), str):
+                                detail = repo_relative(tool_input[EDIT_TOOLS[name]], roots)
+                            elif name == "Bash" and isinstance(tool_input.get("command"), str):
+                                detail = first_command(tool_input["command"])
+                            tools[block.get("id")] = (name if SAFE_NAME.fullmatch(name) else "other", detail)
+                    continue
+                if is_human_turn(record, content, subagent_file):
+                    segment += 1
+                    stats["human_turns"] += 1
+                    continue
+                for block in content if isinstance(content, list) else ():
+                    if not isinstance(block, dict) or block.get("type") != "tool_result":
+                        continue
+                    stats["tool_results"] += 1
+                    name, detail = tools.get(block.get("tool_use_id"), ("unknown", None))
+                    if block.get("is_error") is True:
+                        stats["tool_errors"] += 1
+                        exit_part, klass = error_class(flatten(block.get("content")))
+                        if name == "Bash":
+                            emit(f"tx:tool-error:Bash:{detail or 'other'}:{exit_part}:{klass}", "tool-error")
+                        else:
+                            emit(f"tx:tool-error:{name}:{klass}", "tool-error")
+                        for edited in error_since:
+                            error_since[edited] = True
+                        continue
+                    if name in EDIT_TOOLS and detail:
+                        if not include_bookkeeping and is_bookkeeping(detail):
+                            continue
+                        if detail in last_edit:
+                            if error_since.get(detail):
+                                emit(f"tx:rework:{detail}", "rework", detail)
+                            if last_edit[detail] < segment:
+                                emit(f"tx:reopened:{detail}", "reopened", detail)
+                        last_edit[detail] = segment
+                        error_since[detail] = False
+    return events
+
+
+# ---------------------------------------------------------------- queue and ledger
+
+
+def read_jsonl(path, bad_key, stats):
+    rows = []
+    try:
+        handle = pathlib.Path(path).open(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise MineError(f"cannot read {path}: {exc.strerror}") from exc
+    with handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                stats[bad_key] = stats.get(bad_key, 0) + 1
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+    return rows
+
+
+def queue_events(path, top_dirs, stats):
+    """One event per queue row, keyed by the first repository path its flaw names.
+
+    Only id, ts and flaw are read. status, recurred and reopen_count change
+    after the row is written, so reading them would leak the future into a
+    mine that is cut off at an earlier date.
+    """
+    stats.update(queue_rows=0, queue_rows_without_path=0)
+    stats.setdefault("queue_bad_rows", 0)
+    names = "|".join(re.escape(d) for d in sorted(top_dirs, key=lambda d: (-len(d), d)))
+    finder = re.compile(r"(?<![A-Za-z0-9_./-])((?:" + names + r")/[A-Za-z0-9_./-]*[A-Za-z0-9_-])") if names else None
+    events = []
+    for row in read_jsonl(path, "queue_bad_rows", stats):
+        stats["queue_rows"] += 1
+        match = finder.search(str(row.get("flaw", ""))) if finder else None
+        try:
+            ts, epoch = parse_ts(row.get("ts"))
+        except (ValueError, TypeError):
+            stats["queue_bad_rows"] += 1
+            continue
+        if not match:
+            stats["queue_rows_without_path"] += 1
+            continue
+        target = match.group(1)
+        events.append(Event(f"queue:flaw:{target}", "flaw", "queue", "strong", ts, epoch,
+                            str(row.get("id", "?"))[:40], ts[:10], target))
+    return events
+
+
+def ledger_events(path, stats):
+    stats.update(ledger_rows=0)
+    stats.setdefault("ledger_bad_rows", 0)
+    events = []
+    for row in read_jsonl(path, "ledger_bad_rows", stats):
+        stats["ledger_rows"] += 1
+        verdict = row.get("verdict")
+        if verdict not in ("fail", "infra"):
+            continue
+        try:
+            ts, epoch = parse_ts(row.get("ts"))
+        except (ValueError, TypeError):
+            stats["ledger_bad_rows"] += 1
+            continue
+        lane = str(row.get("lane", "?"))
+        task_class = str(row.get("task_class", "?"))
+        lane = lane if SAFE_NAME.fullmatch(lane) else "other"
+        task_class = task_class if SAFE_NAME.fullmatch(task_class) else "other"
+        events.append(Event(f"ledger:{verdict}:{lane}:{task_class}", "lane-failure", "ledger", "strong",
+                            ts, epoch, str(row.get("id", "?"))[:40], ts[:10], None))
+    return events
+
+
+# ---------------------------------------------------------------- clustering
+
+
+def cluster_key(event):
+    """The one place that decides which events count as the same repeated fix."""
+    return event.signature  # MUTATION-ANCHOR cluster-key
+
+
+def build_clusters(events, min_count, min_spread):
+    groups = collections.defaultdict(list)
+    for event in events:
+        groups[cluster_key(event)].append(event)
+    clusters = []
+    for key, members in groups.items():
+        spread = len({e.spread for e in members})
+        if len(members) < min_count or spread < min_spread:
+            continue
+        members.sort(key=lambda e: (e.epoch, e.ref))
+        clusters.append({
+            "signature": key,
+            "kind": members[0].kind,
+            "source": members[0].source,
+            "strength": members[0].strength,
+            "count": len(members),
+            "spread": spread,
+            "first_seen": members[0].ts,
+            "last_seen": members[-1].ts,
+            "_subject": members[0].subject,
+            "_last_epoch": members[-1].epoch,
+            "_refs": [e.ref for e in members],
+        })
+    return clusters
+
+
+def rank_clusters(clusters, mode):
+    def key(cluster):
+        weak = 0 if cluster["strength"] == "strong" else 1
+        if mode == "share":
+            share = cluster.get("fix_share")
+            return (weak, 0 if share is not None else 1, -(share or 0.0), -cluster["count"],
+                    -cluster["_last_epoch"], cluster["signature"])
+        return (weak, -cluster["count"], -cluster["_last_epoch"], cluster["signature"])
+    return sorted(clusters, key=key)
+
+
+def public(cluster, refs_limit):
+    out = {k: v for k, v in cluster.items() if not k.startswith("_")}
+    refs = cluster["_refs"]
+    out["refs_total"] = len(refs)
+    out["refs"] = refs if refs_limit == 0 else refs[:refs_limit]
+    return out
+
+
+# ---------------------------------------------------------------- collection
+
+
+def collect(args, stats):
+    """Returns (events, commits). commits is [] when git is off."""
+    events, commits = [], []
+    repo = None
+    if not args.no_git or not (args.no_queue and args.no_ledger):
+        target = pathlib.Path(args.repo)
+        if not target.is_dir():
+            raise MineError(f"repository not found: {args.repo}")
+        repo = pathlib.Path(_git(target, "rev-parse", "--show-toplevel").strip())
+    if not args.no_git:
+        commits = read_commits(repo, args.rev, args.include_bookkeeping, stats)
+        events += git_events(commits)
+    top_dirs = sorted({p.split("/", 1)[0] for c in commits for p in c.paths if "/" in p}) or list(DEFAULT_TOP_DIRS)
+    queue = args.queue or (repo / "knowledge" / "loop-queue.jsonl" if repo else None)
+    if not args.no_queue and queue and (args.queue or pathlib.Path(queue).is_file()):
+        events += queue_events(queue, top_dirs, stats)
+    ledger = args.ledger or (repo / "knowledge" / "delegation-ledger.jsonl" if repo else None)
+    if not args.no_ledger and ledger and (args.ledger or pathlib.Path(ledger).is_file()):
+        events += ledger_events(ledger, stats)
+    if args.transcripts:
+        roots = [str(pathlib.Path(r).resolve()) for r in ([repo] if repo else []) + list(args.path_root or [])]
+        events += transcript_events(args.transcripts, roots, args.include_bookkeeping, stats)
+    return events, commits
+
+
+def sources_used(args):
+    used = []
+    if not args.no_git:
+        used.append("git")
+    if not args.no_queue:
+        used.append("queue")
+    if not args.no_ledger:
+        used.append("ledger")
+    if args.transcripts:
+        used.append("sessions")
+    return used
+
+
+# ---------------------------------------------------------------- mine
+
+
+def cmd_mine(args):
+    stats = {}
+    events, commits = collect(args, stats)
+    until = parse_day(args.until) if args.until else None
+    since = parse_day(args.since) if args.since else None
+    events = [e for e in events if (until is None or e.epoch < until) and (since is None or e.epoch >= since)]
+    clusters = build_clusters(events, args.min_count, args.min_spread)
+    base = annotate_git(clusters, commits, until)
+    clusters = rank_clusters(clusters, args.rank)
+    if args.top:
+        clusters = clusters[:args.top]
+    stats["repo_fix_share"] = round(base, 4)
+    stats["events_by_kind"] = dict(sorted(collections.Counter(e.kind for e in events).items()))
+    stats["clusters_by_kind"] = dict(sorted(collections.Counter(c["kind"] for c in clusters).items()))
+    stats["clusters"] = len(clusters)
+    report = {
+        "schema": SCHEMA,
+        "params": {"min_count": args.min_count, "min_spread": args.min_spread, "until": args.until,
+                   "since": args.since, "rank": args.rank, "top": args.top,
+                   "include_bookkeeping": args.include_bookkeeping, "sources": sources_used(args)},
+        "stats": dict(sorted(stats.items())),
+        "clusters": [public(c, args.refs) for c in clusters],
+    }
+    if args.json:
+        sys.stdout.write(json.dumps(report, indent=2) + "\n")
+        return 0
+    print(f"# postmortem-mine: {len(clusters)} clusters from {len(events)} events "
+          f"(min-count {args.min_count}, min-spread {args.min_spread}, rank {args.rank})")
+    print(f"{'#':>3}  {'count':>5}  {'spread':>6}  {'share':>6}  {'first':<10}  {'last':<10}  {'kind':<12}  signature")
+    for index, cluster in enumerate(report["clusters"], 1):
+        share = f"{cluster['fix_share']:.2f}" if "fix_share" in cluster else "-"
+        mark = "" if cluster["strength"] == "strong" else "  (weak)"
+        print(f"{index:>3}  {cluster['count']:>5}  {cluster['spread']:>6}  {share:>6}  "
+              f"{cluster['first_seen'][:10]:<10}  {cluster['last_seen'][:10]:<10}  "
+              f"{cluster['kind']:<12}  {cluster['signature']}{mark}")
+    return 0
+
+
+# ---------------------------------------------------------------- holdout
+
+
+def rate(part, whole):
+    return round(part / whole, 4) if whole else None
+
+
+def summary(values):
+    values = sorted(v for v in values if v is not None)
+    if not values:
+        return {"n": 0, "min": None, "median": None, "max": None}
+    middle = len(values) // 2
+    median = values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2
+    return {"n": len(values), "min": round(values[0], 4), "median": round(median, 4), "max": round(values[-1], 4)}
+
+
+def shuffled(rng, items):
+    """Fisher-Yates on rng.random(), which is stable for a seed across Python versions."""
+    out = list(items)
+    for i in range(len(out) - 1, 0, -1):
+        j = int(rng.random() * (i + 1))
+        out[i], out[j] = out[j], out[i]
+    return out
+
+
+def evaluate(pre, post, pre_labels, post_labels, top, min_count, min_spread):
+    """Ranks paths on the pre-cut-off commits and scores each ranking on the post ones.
+
+    pre_labels and post_labels say which commits are repairs (fix or revert).
+    Passing shuffled labels gives one draw of the random-label null.
+    """
+    fixes, days, last = collections.Counter(), collections.defaultdict(set), {}
+    touches = collections.Counter()
+    for commit, repair in zip(pre, pre_labels):
+        for path in commit.paths:
+            touches[path] += 1
+            if repair:
+                fixes[path] += 1
+                days[path].add(commit.day)
+                last[path] = commit.epoch
+    base = (sum(pre_labels) / len(pre)) if pre else 0.0
+    post_fixes, post_touches = collections.Counter(), collections.Counter()
+    for commit, repair in zip(post, post_labels):
+        for path in commit.paths:
+            post_touches[path] += 1
+            if repair:
+                post_fixes[path] += 1
+    candidates = [p for p in fixes if fixes[p] >= min_count and len(days[p]) >= min_spread]
+    share = {p: (fixes[p] + 5 * base) / (touches[p] + 5) for p in candidates}
+    rankings = {
+        "count_ranking": sorted(candidates, key=lambda p: (-fixes[p], -last[p], p))[:top],
+        "share_ranking": sorted(candidates, key=lambda p: (-share[p], -fixes[p], p))[:top],
+        "churn_ranking": sorted(touches, key=lambda p: (-touches[p], p))[:top],
+    }
+    out = {}
+    for name, paths in rankings.items():
+        recurred = sum(1 for p in paths if post_fixes[p])
+        later_fixes = sum(post_fixes[p] for p in paths)
+        later_touches = sum(post_touches[p] for p in paths)
+        out[name] = {
+            "k": len(paths), "recurred": recurred, "rate": rate(recurred, len(paths)),
+            "post_fix_share": rate(later_fixes, later_touches),
+            "top": [{"path": p, "pre_fixes": fixes[p], "pre_touches": touches[p],
+                     "post_fixes": post_fixes[p], "post_touches": post_touches[p]} for p in paths],
+        }
+    with_fix = [p for p in fixes if fixes[p] >= 1]
+    again = sum(1 for p in with_fix if post_fixes[p])
+    out["base_rate"] = {"paths_with_pre_fix": len(with_fix), "recurred": again, "rate": rate(again, len(with_fix))}
+    return out
+
+
+def git_holdout(commits, cutoff, args):
+    pre = [c for c in commits if c.epoch < cutoff]
+    post = [c for c in commits if c.epoch >= cutoff]
+    repair = lambda c: c.kind in ("fix", "revert")  # noqa: E731
+    pre_labels, post_labels = [repair(c) for c in pre], [repair(c) for c in post]
+    observed = evaluate(pre, post, pre_labels, post_labels, args.top, args.min_count, args.min_spread)
+
+    rng = random.Random(args.seed)
+    tracked = [("count_ranking", "recurred"), ("share_ranking", "recurred"),
+               ("count_ranking", "post_fix_share"), ("share_ranking", "post_fix_share")]
+    draws = {pair: [] for pair in tracked}
+    for _ in range(args.null_draws):
+        drawn = evaluate(pre, post, shuffled(rng, pre_labels), shuffled(rng, post_labels),
+                         args.top, args.min_count, args.min_spread)
+        for ranking, field in tracked:
+            draws[(ranking, field)].append(drawn[ranking][field] or 0)
+    null = {"draws": args.null_draws, "seed": args.seed,
+            "method": "repair labels shuffled within the pre and post periods; paths and dates kept"}
+    for ranking, field in tracked:
+        seen = observed[ranking][field] or 0
+        values = draws[(ranking, field)]
+        at_least = sum(1 for v in values if v >= seen)
+        null[f"{ranking}_{field}"] = {
+            "observed": seen,
+            "null_mean": round(sum(values) / len(values), 4) if values else None,
+            "p": round((1 + at_least) / (1 + len(values)), 4),
+        }
+
+    rolls = collections.defaultdict(list)
+    origins = 0
+    for start in range(args.roll_start, len(commits) - args.roll_window + 1, args.roll_step):
+        head, tail = commits[:start], commits[start:start + args.roll_window]
+        scored = evaluate(head, tail, [repair(c) for c in head], [repair(c) for c in tail],
+                          args.top, args.min_count, args.min_spread)
+        origins += 1
+        for ranking in ("count_ranking", "share_ranking", "churn_ranking"):
+            rolls[ranking].append(scored[ranking]["rate"])
+            rolls[ranking + "_post_fix_share"].append(scored[ranking]["post_fix_share"])
+    rolling = {"step": args.roll_step, "window": args.roll_window, "start": args.roll_start, "origins": origins}
+    for name in ("count_ranking", "share_ranking", "churn_ranking", "count_ranking_post_fix_share",
+                 "share_ranking_post_fix_share", "churn_ranking_post_fix_share"):
+        rolling[name] = summary(rolls[name])
+
+    observed["commits"] = {"pre": len(pre), "post": len(post), "pre_repairs": sum(pre_labels),
+                           "post_repairs": sum(post_labels)}
+    observed["null"] = null
+    observed["rolling"] = rolling
+    return observed
+
+
+def cmd_holdout(args):
+    stats = {}
+    events, commits = collect(args, stats)
+    cutoff = parse_day(args.cutoff)
+    pre = [e for e in events if e.epoch < cutoff]
+    post = [e for e in events if e.epoch >= cutoff]
+    clusters = rank_clusters(build_clusters(pre, args.min_count, args.min_spread), "count")[:args.top]
+    after = collections.defaultdict(list)
+    for event in post:
+        after[cluster_key(event)].append(event)
+
+    def score(limit):
+        rows, recurred = [], 0
+        for cluster in clusters:
+            later = [e for e in after.get(cluster["signature"], []) if limit is None or e.epoch < limit]
+            later.sort(key=lambda e: (e.epoch, e.ref))
+            recurred += 1 if later else 0
+            rows.append({"signature": cluster["signature"], "kind": cluster["kind"], "strength": cluster["strength"],
+                         "pre_count": cluster["count"], "recurred": bool(later), "post_events": len(later),
+                         "first_post": later[0].ts if later else None,
+                         "post_refs": [e.ref for e in later[:args.refs]] if args.refs else [e.ref for e in later]})
+        return {"k": len(clusters), "recurred": recurred, "rate": rate(recurred, len(clusters)), "top": rows}
+
+    report = {
+        "schema": HOLDOUT_SCHEMA,
+        "params": {"cutoff": args.cutoff, "top": args.top, "min_count": args.min_count,
+                   "min_spread": args.min_spread, "null_draws": args.null_draws, "seed": args.seed,
+                   "include_bookkeeping": args.include_bookkeeping, "sources": sources_used(args)},
+        "events": {"pre": len(pre), "post": len(post)},
+        "primary": score(None),
+        "horizon_30d": {k: v for k, v in score(cutoff + 30 * 86400).items() if k != "top"},
+    }
+    if commits:
+        report["git"] = git_holdout(commits, cutoff, args)
+    if args.json:
+        sys.stdout.write(json.dumps(report, indent=2) + "\n")
+        return 0
+    primary = report["primary"]
+    print(f"# postmortem-mine holdout at {args.cutoff}: {primary['recurred']} of {primary['k']} top clusters recurred")
+    for row in primary["top"]:
+        print(f"  {'yes' if row['recurred'] else 'no ':<3}  pre {row['pre_count']:>3}  post {row['post_events']:>3}  {row['signature']}")
+    if "git" in report:
+        git = report["git"]
+        null = git["null"]["count_ranking_recurred"]
+        print(f"# git paths: count ranking {git['count_ranking']['recurred']}/{git['count_ranking']['k']}, "
+              f"share ranking {git['share_ranking']['recurred']}/{git['share_ranking']['k']}, "
+              f"churn ranking {git['churn_ranking']['recurred']}/{git['churn_ranking']['k']}, "
+              f"base rate {git['base_rate']['rate']}")
+        print(f"# random-label null for the count ranking: mean {null['null_mean']}, p {null['p']}")
+    return 0
+
+
+# ---------------------------------------------------------------- cli
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="postmortem-mine", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def common(p):
+        p.add_argument("--repo", default=".", help="repository to mine (default: the current one)")
+        p.add_argument("--rev", default="HEAD", help="revision whose history is read (default HEAD)")
+        p.add_argument("--transcripts", action="append", metavar="DIR",
+                       help="directory of session JSONL files; repeatable; off by default")
+        p.add_argument("--path-root", action="append", metavar="DIR",
+                       help="another checkout of the repository whose paths appear in transcripts")
+        p.add_argument("--queue", metavar="FILE", help="flaw queue (default knowledge/loop-queue.jsonl)")
+        p.add_argument("--ledger", metavar="FILE", help="ledger (default knowledge/delegation-ledger.jsonl)")
+        p.add_argument("--no-git", action="store_true")
+        p.add_argument("--no-queue", action="store_true")
+        p.add_argument("--no-ledger", action="store_true")
+        p.add_argument("--include-bookkeeping", action="store_true")
+        p.add_argument("--min-count", type=int, default=3)
+        p.add_argument("--min-spread", type=int, default=2)
+        p.add_argument("--top", type=int, default=0, help="keep the first N clusters (0 = all)")
+        p.add_argument("--refs", type=int, default=5, help="references printed per cluster (0 = all)")
+        p.add_argument("--json", action="store_true")
+
+    mine = sub.add_parser("mine", help="ranked clusters of repeated fixes")
+    common(mine)
+    mine.add_argument("--until", metavar="YYYY-MM-DD", help="only events before this day (UTC)")
+    mine.add_argument("--since", metavar="YYYY-MM-DD", help="only events from this day (UTC)")
+    mine.add_argument("--rank", choices=("count", "share"), default="count")
+    mine.set_defaults(func=cmd_mine)
+
+    holdout = sub.add_parser("holdout", help="mine before a cut-off and count what recurred after it")
+    common(holdout)
+    holdout.add_argument("--cutoff", required=True, metavar="YYYY-MM-DD")
+    holdout.add_argument("--null-draws", type=int, default=2000)
+    holdout.add_argument("--seed", type=int, default=0)
+    holdout.add_argument("--roll-step", type=int, default=50)
+    holdout.add_argument("--roll-window", type=int, default=150)
+    holdout.add_argument("--roll-start", type=int, default=200)
+    holdout.set_defaults(func=cmd_holdout, top=10)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    if args.command == "holdout" and not args.top:
+        args.top = 10
+    try:
+        return args.func(args)
+    except MineError as exc:
+        print(f"postmortem-mine: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

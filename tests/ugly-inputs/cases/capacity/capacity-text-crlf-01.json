@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "--url",
+  "http://127.0.0.1:{PORT}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "codex-reply.txt": "{\"id\": {ID}, \"result\": {\"rateLimits\": {\"limitId\": \"codex\", \"limitName\": null, \"primary\": {\"usedPercent\": 69, \"windowDurationMins\": 10080, \"resetsAt\": 1766900000}, \"secondary\": {\"usedPercent\": 12, \"windowDurationMins\": 300, \"resetsAt\": 1766600000}}}}"
+ },
+ "id": "capacity-text-crlf-01",
+ "kinds": [
+  "crlf"
+ ],
+ "note": "the ugliness is in the Hermes usage reply",
+ "origin": "synthetic",
+ "serve": {
+  "/api/usage": "{\r\n \"claude\": {\r\n  \"available\": true,\r\n  \"limits\": {\r\n   \"weekly\": {\r\n    \"pct\": 41.5,\r\n    \"resets_at\": \"2026-12-28T07:00:00Z\"\r\n   },\r\n   \"session\": {\r\n    \"pct\": 12,\r\n    \"resets_at\": \"2026-12-24T18:00:00Z\"\r\n   },\r\n   \"raw\": [\r\n    {\r\n     \"kind\": \"weekly_scoped\",\r\n     \"label\": \"Fable\",\r\n     \"pct\": 30,\r\n     \"resets_at\": \"2026-12-28T07:00:00Z\"\r\n    }\r\n   ]\r\n  }\r\n },\r\n \"ollama\": {\r\n  \"available\": true,\r\n  \"capacity\": {\r\n   \"weekly\": {\r\n    \"pct\": 6,\r\n    \"resets_at\": \"2026-12-28T00:00:00Z\"\r\n   },\r\n   \"session\": {\r\n    \"pct\": 1,\r\n    \"resets_at\": null\r\n   },\r\n   \"tier\": \"pro\"\r\n  }\r\n }\r\n}"
+ },
+ "stdin": "",
+ "surface": "bin/capacity"
+}

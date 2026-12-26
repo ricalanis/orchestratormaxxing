@@ -25,24 +25,30 @@ expected = {
     "anti-slop-design", "humanizer", "creator", "filler", "improver",
     "reviewer", "hallmark", "unslop-ui", "avoid-ai-design",
     "orchestration-practices", "research-prompt", "agent-guard",
-    "decisions", "next-decision",
+    "decisions", "next-decision", "review-triage",
     "cheap-delegate", "fanout", "gauntlet", "i-have-adhd",
-    "ideas", "memory", "self-improve", "solplan", "wrap-up",
-    "worktree", "no-slop",
+    "ideas", "self-improve", "astraplan", "wrap-up",
+    "worktree",
+    "verify", "review", "ketchup", "correct", "model-check",
+    "no-slop",
 }
 assert {item["name"] for item in data["skills"]} == expected
 assert all(re.fullmatch(r"[0-9a-f]{40}", item["commit"]) for item in data["skills"])
 workflow = {
     "cheap-delegate", "fanout", "gauntlet", "i-have-adhd",
-    "ideas", "memory", "self-improve", "solplan", "wrap-up",
+    "ideas", "self-improve", "astraplan", "wrap-up",
     "worktree",
 }
 for item in data["skills"]:
-    if item["name"] not in workflow:
-        assert item["targets"] == ["Claude", "Codex", "OpenCode", "Hermes", "Warp"], item
+    if item["name"] == "review":
+        # Claude is left out: gstack ships its own `review` skill there, and a
+        # same-name unmanaged skill aborts the whole sync.
+        assert item["targets"] == ["Codex", "OpenCode", "Omp", "Hermes", "Warp"], item
+    elif item["name"] not in workflow:
+        assert item["targets"] == ["Claude", "Codex", "OpenCode", "Omp", "Hermes", "Warp"], item
     else:
-        portable = item['name'] in {'cheap-delegate', 'memory', 'wrap-up', 'i-have-adhd', 'ideas'}
-        assert item["targets"] == ["OpenCode", "Hermes"] + (["Warp"] if portable else []), item
+        portable = item['name'] in {'cheap-delegate', 'wrap-up', 'i-have-adhd', 'ideas'}
+        assert item["targets"] == ["OpenCode", "Omp", "Hermes"] + (["Warp"] if portable else []), item
 # The private fleet stack (never graduated) carries exactly the client-anchored and
 # Hermes-bound skills; the two manifests are disjoint.
 import os
@@ -56,14 +62,53 @@ if os.path.exists(fleet_p):
     assert not (fleet_names & expected)
     for item in fleet["skills"]:
         if item["name"] == "plan-to-repo":
-            assert item["targets"] == ["OpenCode"], item
+            assert item["targets"] == ["OpenCode", "Omp"], item
         elif item["name"] in {"fleet-service", "open-design", "product-manager", "graduate",
                               "coder-workspace"}:
-            assert item["targets"] == ["OpenCode", "Hermes"], item
+            assert item["targets"] == ["OpenCode", "Omp", "Hermes"], item
         else:
             assert "targets" not in item, item
 unslop = next(item for item in data["skills"] if item["name"] == "unslop-ui")
 assert unslop["repo"] == "https://github.com/JCarterJohnson/vibecoded-design-tells.git"
+
+# New upstream versions invoke these files at runtime. A correct digest of an
+# incomplete selection would still leave a broken installed skill.
+by_name = {s["name"]: s for s in data["skills"]}
+for name, required in {
+    "hallmark": ["scripts/theme.mjs", "scripts/photos.json", "scripts/sloplint.mjs",
+                 "scripts/sloplint-render.mjs", "references/flow.md"],
+    "avoid-ai-design": ["scripts/detect.mjs", "references/ai-tells-catalog.md"],
+    "decisions": ["agents/openai.yaml"],
+}.items():
+    for path in required:
+        assert any(path == inc or path.startswith(inc + "/")
+                   for inc in by_name[name]["include"]), (name, path)
+
+# Exercise the portable single-line subset even on stdlib-only hosts. Parse
+# the complete documents as YAML as well where the parser is installed.
+from pathlib import Path
+root = Path(sys.argv[1]).resolve().parents[1]
+try:
+    import yaml
+except ImportError:
+    yaml = None
+owned = [*root.glob("skills/*/SKILL.md"), *root.glob("plugins/*/skills/*/SKILL.md")]
+assert owned
+for path in owned + list(root.glob(".claude/commands/*.md")):
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("---\n") and "\n---\n" in text[4:], path
+    header = text[4:].split("\n---\n", 1)[0]
+    if yaml:
+        assert isinstance(yaml.safe_load(header)["description"], str), path
+    if path.name != "SKILL.md":
+        continue
+    name = path.parent.name
+    assert len(name) <= 64 and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name), path
+    assert f"name: {name}" in header.splitlines(), path
+    desc, = re.findall(r"^description: (.+)$", header, re.M)
+    assert ": " not in desc or desc.startswith(("'", '"')), path
+    assert 0 < len(desc.strip(chr(34) + chr(39)).strip()) <= 1024, path
+    assert not set("<>") & set(desc), path
 PY
 ok "production manifest pins the general and orchestratormaxxing workflow stacks"
 
@@ -170,6 +215,24 @@ printf 'user owned\n' > "$HOME_WARP/.agents/skills/warp-only/SKILL.md"
 if run_sync "$HOME_WARP" > "$TMP/warp-collision.out" 2>&1; then fail "unmanaged Warp collision accepted"; fi
 grep -q 'user owned' "$HOME_WARP/.agents/skills/warp-only/SKILL.md" || fail "unmanaged Warp content lost"
 ok "Warp CLI presence, explicit selection, idempotence and collision refusal"
+
+# C3c: omp (oh-my-pi) is live iff ~/.omp/agent exists. Live: default-target and
+# explicitly-Omp skills land in its native ~/.omp/agent/skills with provenance and
+# the anti-slop doctrine reaches ~/.omp/agent/AGENTS.md idempotently; a skill whose
+# explicit targets omit Omp stays out. Absent (C3's HOME2): no ~/.omp footprint.
+test ! -e "$HOME2/.omp" || fail "omp absent must not create ~/.omp"
+HOME_OMP="$TMP/home-omp"
+mkdir -p "$HOME_OMP/.omp/agent"
+run_sync "$HOME_OMP" > "$TMP/omp.out"
+test -f "$HOME_OMP/.omp/agent/skills/sample/.orchestratormaxxing-source.json" || fail "omp default-target skill missing"
+test -f "$HOME_OMP/.omp/agent/skills/anti-slop-design/SKILL.md" || fail "omp router skill missing"
+test ! -e "$HOME_OMP/.omp/agent/skills/open-hermes" || fail "OpenCode+Hermes-only skill leaked into omp"
+test ! -e "$HOME_OMP/.omp/agent/skills/warp-only" || fail "Warp-only skill leaked into omp"
+grep -q 'Omp' "$TMP/omp.out" || fail "omp target not reported"
+cp "$HOME_OMP/.omp/agent/AGENTS.md" "$TMP/omp-rules"
+run_sync "$HOME_OMP" > "$TMP/omp-repeat.out"
+cmp "$TMP/omp-rules" "$HOME_OMP/.omp/agent/AGENTS.md" || fail "omp doctrine not idempotent"
+ok "omp presence gate, native skill root, explicit-target exclusion, idempotent doctrine"
 
 # C4: an unmanaged same-name skill aborts during preflight before any sibling
 # target is written; the installer never destroys user-owned skill content.

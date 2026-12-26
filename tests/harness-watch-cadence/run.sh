@@ -33,6 +33,11 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+# Hermetic state (lq-8b1b0c0b): loop-tick keeps its watch stamp, flock and
+# observations under $HARNESS_RESULTS_DIR when set, else <git-root>/.results. A
+# fixture tick that inherits a caller's value shares the OUTER watch's lock and
+# single-flight-skips (runs=0) — 4 phantom reds on 2026-09-10.
+unset HARNESS_RESULTS_DIR
 
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  ok  %s  %s\n' "$1" "$2"; }
@@ -61,7 +66,8 @@ print(json.dumps({"errors": 0, "warnings": 0, "inconclusive": 0,
 PY
   cat > "$repo/bin/mem-audit" <<SH
 #!/bin/sh
-printf '{"files":0,"stale":0}\n'
+touch "$repo/unexpected-mem-audit"
+exit 1
 SH
   cat > "$repo/bin/loop-queue" <<SH
 #!/bin/sh
@@ -92,6 +98,12 @@ if grep -q 'marker=1' "$repo/hv.log"; then
   ok D1b "cold tick marked the verifier subtree"
 else
   bad D1b "cold tick left its verifier subtree unmarked"
+fi
+
+if [ ! -e "$repo/unexpected-mem-audit" ] && ! grep -q mem_audit "$repo/.results/watch-stamp.json"; then
+  ok D1c "watcher does not audit private notes"
+else
+  bad D1c "watcher accessed the retired audit or recorded it in a stamp"
 fi
 
 # ── D2: an immediately-following tick does NOT re-watch ──────────────────────
@@ -215,7 +227,9 @@ fi
 # ── D8: the default budget must exceed the real verifier's runtime ───────────
 # The 2026-08-12 trap was a 75s budget against a 71s (and rising) verifier: the
 # margin, not the mechanism, is what failed. Executed, not grepped: a verifier
-# slower than the OLD cap must complete under the NEW default.
+# slower than the OLD cap must complete under the NEW default. This floor is a
+# constant and could not see the suite outgrow 300s (lq-c9ced18f, ~420s); the
+# MEASURED coupling lives in harness-verify, which reds itself at 80% of its budget.
 repo="$(mk_repo d8 0 0)"
 budget="$(python3 - <<PY
 import re
@@ -225,7 +239,7 @@ print(m.group(1) if m else 0)
 PY
 )"
 if [ "${budget:-0}" -ge 240 ]; then
-  ok D8 "default verifier budget is ${budget}s (headroom over a ~100s suite)"
+  ok D8 "default verifier budget is ${budget}s (floor only; harness-verify measures the real margin)"
 else
   bad D8 "default verifier budget is ${budget}s — too tight for a ~100s suite that keeps growing"
 fi
@@ -325,6 +339,60 @@ if [ "$marked_gate_rc" -eq 1 ]; then
   ok D10c "marked synchronous gate preserves the idle exit contract"
 else
   bad D10c "marked synchronous gate returned $marked_gate_rc instead of idle=1"
+fi
+
+# ── D11: the consecutive-timeout flaw names the DEPLOY state it was seen under ─
+# The watch runs the repo's tools (tool()), but loop-tick's own logic and budget
+# are frozen at the last install.sh. Measured 2026-09-10: 76051e5 raised the budget
+# 300->900s and resolved lq-c9ced18f, the installed copy stayed at 300s, and the
+# next three watches re-opened the fixed flaw as RECURRED with nothing separating
+# "the fix regressed" from "the fix is not deployed here". The attribution rides
+# --diag, outside the content hash, so recurrence detection is unchanged.
+mk_timeout_repo() {  # a stamp two timeouts deep, backdated past the TTL
+  local repo; repo="$(mk_repo "$1" 0 5)"
+  python3 - "$repo/.results/watch-stamp.json" <<'PY'
+import json, sys, time
+json.dump({"timestamp": time.time() - 7200, "outcome": "timeout",
+           "harness_verify": "timeout", "mem_audit": "ok",
+           "consecutive_harness_timeouts": 2}, open(sys.argv[1], "w"))
+PY
+  printf '%s' "$repo"
+}
+timeout_tick() {  # $1 = fixture repo, $2 = the loop-tick file to run
+  ( cd "$1" && env -u ORCHESTRATORMAXXING_HARNESS_CHILD \
+      -u HARNESS_WATCH_TTL_SECONDS HARNESS_VERIFY_TIMEOUT_SECONDS=1 \
+      python3 "$2" --gate --quiet >/dev/null 2>&1 )
+}
+
+repo="$(mk_timeout_repo d11)"
+{ cat "$ROOT/bin/loop-tick"; printf '\n# an installed copy one commit behind\n'; } > "$repo/bin/loop-tick"
+timeout_tick "$repo" "$ROOT/bin/loop-tick"
+line="$(grep '3 consecutive watches' "$repo/enqueued.log")"
+if grep -q -- '--diag deploy DRIFT' <<<"$line"; then
+  ok D11 "a running loop-tick that differs from the repo's attributes its timeout flaw to deploy drift"
+else
+  bad D11 "timeout flaw carries no deploy-drift attribution: $(printf '%s' "$line" | head -c 200)"
+fi
+
+repo="$(mk_timeout_repo d11b)"
+cp "$ROOT/bin/loop-tick" "$repo/bin/loop-tick"
+timeout_tick "$repo" "$ROOT/bin/loop-tick"
+line="$(grep '3 consecutive watches' "$repo/enqueued.log")"
+if grep -q -- '--diag deploy current' <<<"$line" \
+   && ! grep -q 'deploy DRIFT' <<<"$line"; then
+  ok D11b "a byte-identical deployed copy is reported current, never as drift"
+else
+  bad D11b "identical copy misattributed: $(printf '%s' "$line" | head -c 200)"
+fi
+
+# No repo copy to compare against: that is "could not measure", never silence.
+repo="$(mk_timeout_repo d11c)"
+timeout_tick "$repo" "$ROOT/bin/loop-tick"
+line="$(grep '3 consecutive watches' "$repo/enqueued.log")"
+if grep -q -- '--diag deploy UNKNOWN' <<<"$line"; then
+  ok D11c "an uncomparable deploy state is reported UNKNOWN, not dropped"
+else
+  bad D11c "uncomparable deploy state went silent: $(printf '%s' "$line" | head -c 200)"
 fi
 
 printf '\nharness-watch-cadence: %d passed, %d failed\n' "$pass" "$fail"

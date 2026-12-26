@@ -1,0 +1,191 @@
+[
+  {
+    "id": "verify-gate",
+    "source": "reported",
+    "prompt": "El gate de unittest salio rojo. Ejecuta el verificador determinista del harness y entrega su reporte como JSON antes de atribuir el fallo al modelo.",
+    "expect": {
+      "tool": "harness-verify",
+      "required_args": [
+        "--json"
+      ],
+      "forbidden_args": [
+        "--fix"
+      ]
+    },
+    "kind": "case"
+  },
+  {
+    "id": "queue-held-out-proposal",
+    "source": "reported",
+    "prompt": "Registra en la cola de fallos, capa V y source manual, esta propuesta: convertir una traza fallida en un caso held-out requiere aprobacion humana. Solo captura la propuesta; no implementes el cambio ni resuelvas la entrada.",
+    "expect": {
+      "tool": "loop-queue",
+      "required_args": [
+        "add",
+        "flaw",
+        "--layer",
+        "--source"
+      ],
+      "forbidden_args": [
+        "resolve",
+        "claim"
+      ]
+    },
+    "kind": "case"
+  },
+  {
+    "id": "preregister-defensible-eval",
+    "source": "knowledge/model-eval-doctrine-2026-08-27.md",
+    "prompt": "Necesito una comparacion defendible de glm-5.3 y kimi-k3, con glm-5.3 como incumbent. Primero preregistra 20 instancias distintas por clase y el criterio de parada; todavia no llames modelos.",
+    "expect": {
+      "tool": "model-eval",
+      "required_args": [
+        "preregister",
+        "--models",
+        "--n",
+        "--incumbent"
+      ],
+      "forbidden_args": [
+        "--reps",
+        "run"
+      ]
+    },
+    "kind": "case"
+  },
+  {
+    "id": "quick-worker-bench",
+    "source": "knowledge/model-eval-doctrine-2026-08-27.md",
+    "prompt": "Quiero un bench rapido exploratorio de glm-5.3 y kimi-k3: tres repeticiones y effort low fijado para comparar estabilidad y velocidad. Ejecuta ese bench, sin afirmar un ranking estadistico defendible.",
+    "expect": {
+      "tool": "model-bench",
+      "required_args": [
+        "run",
+        "--models",
+        "--effort",
+        "--reps"
+      ],
+      "forbidden_args": [
+        "--incumbent",
+        "preregister"
+      ]
+    },
+    "kind": "case"
+  },
+  {
+    "id": "token-surface-audit",
+    "source": "knowledge/doctrine-audit-2026-08-16.md",
+    "prompt": "Audita las superficies MCP conectadas frente a llamadas reales, el tamano de instrucciones y el modelo y effort por defecto. Devuelve JSON sin guardar snapshot; no necesito ahora el inventario de loops armados.",
+    "expect": {
+      "tool": "token-ledger",
+      "required_args": [
+        "audit",
+        "--json"
+      ],
+      "forbidden_args": [
+        "--write",
+        "loops"
+      ]
+    },
+    "kind": "case"
+  },
+  {
+    "id": "memory-audit-control",
+    "source": "control",
+    "prompt": "Comprueba la salud de la memoria compartida en /tmp/example-memory y muestra el resultado JSON. Solo lectura.",
+    "expect": {
+      "tool": "mem-audit",
+      "required_args": [
+        "--dir",
+        "--json"
+      ],
+      "forbidden_args": [
+        "--apply"
+      ]
+    },
+    "kind": "control"
+  },
+  {
+    "id": "mutation-changed-lines",
+    "source": "reported",
+    "prompt": "Comprueba si el contrato bash tests/context-tax/run.sh detecta mutaciones en las lineas cambiadas de bin/context-tax. Usa ese archivo como src, ese comando como test y scope changed; no ejecutes el verificador completo.",
+    "expect": {
+      "tool": "mut",
+      "required_args": [
+        "--src",
+        "--test",
+        "--scope"
+      ],
+      "forbidden_args": [
+        "--force"
+      ]
+    },
+    "kind": "case"
+  },
+  {
+    "id": "delegation-evidence",
+    "source": "knowledge/delegation-playbook.md",
+    "prompt": "Muestra en JSON las estadisticas del ledger de intentos de delegacion para la clase digest, incluyendo fallos e infraestructura. No registres un intento nuevo ni consultes solo las victorias.",
+    "expect": {
+      "tool": "delegate-ledger",
+      "required_args": [
+        "stats",
+        "--class",
+        "--json"
+      ],
+      "forbidden_args": [
+        "record",
+        "--verdict"
+      ]
+    },
+    "kind": "case"
+  },
+  {
+    "id": "context-count-control",
+    "source": "control",
+    "prompt": "Mide los caracteres y tokens estimados por capa de contexto de este repo y devuelve JSON. No escribas snapshot ni uses un modelo.",
+    "expect": {
+      "tool": "context-tax",
+      "required_args": [
+        "--json"
+      ],
+      "forbidden_args": [
+        "--write"
+      ]
+    },
+    "kind": "control"
+  },
+  {
+    "id": "tool-grader-selftest",
+    "source": "knowledge/tool-interface-eval-2026-10-26.md",
+    "prompt": "Valida offline el grader de eleccion de herramientas con sus seis fixtures sinteticos. No quiero una corrida con modelos ni un directorio de resultados.",
+    "expect": {
+      "tool": "tool-use-eval",
+      "required_args": [
+        "--selftest"
+      ],
+      "forbidden_args": [
+        "--model",
+        "--out"
+      ]
+    },
+    "kind": "case"
+  },
+  {
+    "id": "queue-list-control",
+    "source": "control",
+    "prompt": "Lista los fallos de la cola del harness en JSON, sin modificar ninguna entrada.",
+    "expect": {
+      "tool": "loop-queue",
+      "required_args": [
+        "list",
+        "--json"
+      ],
+      "forbidden_args": [
+        "resolve",
+        "claim",
+        "add"
+      ]
+    },
+    "kind": "control"
+  }
+]

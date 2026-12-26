@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "post"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "agent-guard-post-baseline-01",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "control",
+ "origin": "synthetic",
+ "stdin": "{\"hook_event_name\": \"PostToolUse\", \"tool_name\": \"Write\", \"tool_input\": {\"file_path\": \"app/settings.py\", \"content\": \"import pickle\\npickle.loads(blob)\\n\"}}",
+ "surface": "bin/agent-guard"
+}

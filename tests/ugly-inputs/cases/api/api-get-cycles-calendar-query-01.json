@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-get-cycles-calendar-query-01",
+ "kinds": [
+  "amount-formats",
+  "duplicate-keys",
+  "empty",
+  "invalid-utf8",
+  "nan-infinity",
+  "nul",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode"
+ ],
+ "note": "no parameters, then every query parameter set to each ugly value, then given twice",
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=abc&weeks_fwd=abc\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=-1&weeks_fwd=-1\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=0&weeks_fwd=0\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=99999999999999999999&weeks_fwd=99999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=1e999&weeks_fwd=1e999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=NaN&weeks_fwd=NaN\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=Infinity&weeks_fwd=Infinity\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=&weeks_fwd=\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=%00&weeks_fwd=%00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=1,500.00&weeks_fwd=1,500.00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=1.500%2C00&weeks_fwd=1.500%2C00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=2026-02-30&weeks_fwd=2026-02-30\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=2026-W53&weeks_fwd=2026-W53\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=31%2F12%2F2026&weeks_fwd=31%2F12%2F2026\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=%E2%80%AE&weeks_fwd=%E2%80%AE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=..%2F..%2Fetc%2Fpasswd&weeks_fwd=..%2F..%2Fetc%2Fpasswd\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999&weeks_fwd=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=true&weeks_fwd=true\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=null&weeks_fwd=null\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=%C3%B1and%C3%BA&weeks_fwd=%C3%B1and%C3%BA\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=%FF%FE&weeks_fwd=%FF%FE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/cycles/calendar?weeks_back=1&weeks_back=2&weeks_fwd=1&weeks_fwd=2\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

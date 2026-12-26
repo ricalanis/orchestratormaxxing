@@ -14,7 +14,7 @@
 #
 # Providers (one representative model each — cross-provider DIVERSITY is the point):
 #   ollama    -> bin/oll            (Ollama Cloud, V4 Pro)       key: opencode auth.json
-#   openai    -> codex exec         (ChatGPT Plus, gpt-5.5)      auth: ~/.codex/auth.json
+#   openai    -> codex exec         (ChatGPT Plus, gpt-6.2-sol)      auth: ~/.codex/auth.json
 #   anthropic -> claude -p          (Claude Pro/Max, sonnet)     auth: claude CLI login
 #   xai       -> vibe-tools ask     (Grok 4)                     key: ~/.config/orchestratormaxxing/.env
 #
@@ -23,10 +23,11 @@
 # tool that wants an Opus/Sonnet answer shells out here — exactly the codex
 # exec pattern. `--model opus` upgrades the lane for high-stakes asks.
 #
-# Flags: --model M  --system S  --max-tokens N  --timeout SECS
+# Flags: --model M  --system S  --max-tokens N  --timeout SECS  --effort L (anthropic only)
 # Exit: 0 + answer on stdout | 1 + reason on stderr (unavailable / error).
 set -uo pipefail
 export ORCHESTRATORMAXXING_HARNESS_CHILD=1
+SCORECARD_ORIGINAL_ARGS=("$@")
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OLL="$REPO/bin/oll"
@@ -42,6 +43,10 @@ MAXTOK=8192
 # bare MODEL="" here silently clobbered it and every env-selected model fell
 # back to the provider default (caught by Codex cross-review 2026-08-12).
 MODEL="${MODEL:-}"
+# Reasoning effort for the anthropic lane: EFFORT=low|medium|high|xhigh|max or --effort.
+# medium is Claude Code's own default. Pinning it here keeps a level saved in an
+# interactive session from changing what every delegated call costs.
+EFFORT="${EFFORT:-}"
 
 # macOS has no /usr/bin/timeout (it's a coreutils install), and minimal-PATH
 # environments (launchd loop-cron, sandboxed sessions) don't see /opt/homebrew/bin
@@ -59,8 +64,8 @@ with_timeout() {
 
 default_model() {
   case "$1" in
-    ollama) echo "deepseek-v4-flash:0731" ;;
-    openai) echo "gpt-5.5" ;;
+    ollama) "$OLL" --ollama-default ;;
+    openai) echo "gpt-6.2-sol" ;;
     anthropic) echo "sonnet" ;;
     xai) echo "grok-4-latest" ;;
     *) return 1 ;;
@@ -81,9 +86,9 @@ usage() {
 # Each takes the full prompt on stdin, prints the answer to stdout, exits 0/1.
 
 ask_ollama() {
-  local model="$MODEL"
-  set -- "$OLL" --max-tokens "$MAXTOK"
-  [ -n "$model" ] && set -- "$@" --model "$model"
+  local model="${MODEL:-$(default_model ollama)}"
+  case "$model" in ""|*/*) die "ollama requires an Ollama model id" ;; esac
+  set -- "$OLL" --max-tokens "$MAXTOK" --model "$model"
   [ -n "$SYSTEM" ] && set -- "$@" --system "$SYSTEM"
   # Propagate the oversize override ONLY to the Ollama backend (it's the only
   # one with a stateless context boundary in bin/oll). Other providers manage
@@ -100,6 +105,15 @@ ask_openai() {
   local prompt; prompt="$(cat)"
   [ -n "$SYSTEM" ] && prompt="$SYSTEM"$'\n\n'"$prompt"
   local out; out="$(mktemp)"
+  if [ -n "${DELEGATE_USAGE_FILE:-}" ]; then
+    local events rc=0; events="$(mktemp)"; chmod 600 "$events"
+    with_timeout codex exec -m "$model" -s read-only --json \
+      --skip-git-repo-check --ephemeral -o "$out" "$prompt" >"$events" 2>/dev/null || rc=$?
+    "$REPO/bin/delegate-ledger" scorecard extract --provider openai --file "$events" \
+      --usage-file "$DELEGATE_USAGE_FILE" >/dev/null || true
+    [ "$rc" -ne 0 ] || cat "$out"
+    rm -f "$out" "$events"; return "$rc"
+  fi
   if with_timeout codex exec -m "$model" -s read-only \
         --skip-git-repo-check --ephemeral -o "$out" "$prompt" >/dev/null 2>&1; then
     cat "$out"; rm -f "$out"; return 0
@@ -132,19 +146,34 @@ ask_xai()    { vibe_ask xai    "$(default_model xai)"; }
 
 ask_anthropic() {
   # Claude subscription via Anthropic's own CLI (no API key; claude.ai login).
-  # Pure Q&A: no tools, no session persistence, plain text out — the same
-  # read-only shape as ask_openai's codex exec.
+  # Response-only and isolated. --tools "" also removes ToolSearch, and without it
+  # Claude Code loads every connected MCP tool upfront: 542 tools and 341,765 context
+  # tokens for a one-word question (measured 2026-12-23). --safe-mode shuts out MCP
+  # servers, CLAUDE.md, hooks and skills, --no-chrome the browser tools: 0 tools and
+  # 3,417 tokens. So the prompt must carry its own context.
   local model="${MODEL:-$(default_model anthropic)}"
+  local lane=(--model "$model" --effort "${EFFORT:-medium}" --tools "" --safe-mode
+              --no-chrome --no-session-persistence)
   local prompt; prompt="$(cat)"
   [ -n "$SYSTEM" ] && prompt="$SYSTEM"$'\n\n'"$prompt"
   command -v claude >/dev/null 2>&1 || { echo "claude CLI not installed" >&2; return 1; }
+  if [ -n "${DELEGATE_USAGE_FILE:-}" ]; then
+    local events rc=0; events="$(mktemp)"; chmod 600 "$events"
+    printf '%s' "$prompt" | with_timeout claude -p "${lane[@]}" \
+      --output-format json >"$events" 2>/dev/null || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      "$REPO/bin/delegate-ledger" scorecard extract --provider anthropic --file "$events" \
+        --usage-file "$DELEGATE_USAGE_FILE" || rc=$?
+    fi
+    rm -f "$events"; return "$rc"
+  fi
   local ans
-  if ans="$(printf '%s' "$prompt" | with_timeout claude -p --model "$model" \
-        --tools "" --no-session-persistence --output-format text 2>/dev/null)" \
+  if ans="$(printf '%s' "$prompt" | with_timeout claude -p "${lane[@]}" \
+        --output-format text 2>/dev/null)" \
      && [ -n "$ans" ]; then
     printf '%s\n' "$ans"; return 0
   fi
-  echo "claude -p failed (auth/timeout)" >&2; return 1
+  echo "claude -p failed (auth, timeout, or a CLI without --safe-mode)" >&2; return 1
 }
 
 route() { # $1=provider ; prompt on stdin
@@ -161,10 +190,13 @@ route() { # $1=provider ; prompt on stdin
 check() { # $1=provider -> prints "up"/"down: reason", returns 0/1
   local p="$1" r rc
   # cheap probe: short timeout, no system prompt, tiny budget (globals feed route)
-  local _t=$TIMEOUT _s=$SYSTEM _m=$MODEL _x=$MAXTOK
-  TIMEOUT=45 SYSTEM="" MODEL="" MAXTOK=64
-  r="$(printf 'Reply with the single word OK.' | route "$p" 2>&1)"; rc=$?
-  TIMEOUT=$_t SYSTEM=$_s MODEL=$_m MAXTOK=$_x
+  local _t=$TIMEOUT _s=$SYSTEM _m=$MODEL _x=$MAXTOK _e=$EFFORT
+  TIMEOUT=45 SYSTEM="" MODEL="" MAXTOK=64 EFFORT=""
+  local probe_run probe_json
+  probe_json="$("$REPO/bin/delegate-ledger" scorecard probe)" || return 1
+  probe_run="$(printf '%s' "$probe_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("run_dir") or "")')"
+  r="$(env -u DELEGATE_SCORECARD_ATTEMPT -u DELEGATE_SCORECARD_EXECUTING DELEGATE_RUN_DIR="$probe_run" "$0" "$p" --timeout 45 --max-tokens 64 'Reply with the single word OK.' </dev/null 2>&1)"; rc=$?
+  TIMEOUT=$_t SYSTEM=$_s MODEL=$_m MAXTOK=$_x EFFORT=$_e
   if [ $rc -eq 0 ] && printf '%s' "$r" | grep -qi 'ok'; then
     echo "up"; return 0
   fi
@@ -183,6 +215,7 @@ while [ $# -gt 0 ]; do
     --system) SYSTEM="$2"; shift 2;;
     --max-tokens) MAXTOK="$2"; shift 2;;
     --timeout) TIMEOUT="$2"; shift 2;;
+    --effort) EFFORT="$2"; shift 2;;
     -*) die "unknown flag $1";;
     *) if [ -z "$PROVIDER" ]; then PROVIDER="$1"; else PROMPT="$1"; fi; shift;;
   esac
@@ -195,6 +228,27 @@ if [ "$DO_LIST" = 1 ]; then
 fi
 [ -z "$PROVIDER" ] && die "no provider given"
 if [ "$DO_CHECK" = 1 ]; then s="$(check "$PROVIDER")"; echo "$s"; [ "$s" = up ]; exit; fi
+
+if [ "$PROVIDER" = anthropic ]; then
+  case "$EFFORT" in ""|low|medium|high|xhigh|max) ;;
+    *) die "invalid effort '$EFFORT' (want low|medium|high|xhigh|max)";; esac
+fi
+
+# Delegation admission is independent of the inherited harness-child marker.
+# Ollama performs its own HTTP admission; the other backends are subprocesses.
+if [ "$PROVIDER" != ollama ]; then
+  case "$PROVIDER" in openai) score_lane=codex;; anthropic) score_lane=anthropic;; xai) score_lane=xai;; *) die "unknown provider '$PROVIDER'";; esac
+  score_model="${MODEL:-$(default_model "$PROVIDER")}"
+  if [ "${DELEGATE_SCORECARD_EXECUTING:-}" != 1 ]; then
+    score_usage=""
+    [ -z "${DELEGATE_RUN_DIR:-}" ] || score_usage="$DELEGATE_RUN_DIR/provider-usage-$$.json"
+    export DELEGATE_USAGE_FILE="$score_usage"
+    exec "$REPO/bin/delegate-ledger" scorecard run --lane "$score_lane" --model "$score_model" \
+      --timeout "$TIMEOUT" --usage-file "$score_usage" -- "$0" "${SCORECARD_ORIGINAL_ARGS[@]}"
+  fi
+  "$REPO/bin/delegate-ledger" scorecard check --run-dir "${DELEGATE_RUN_DIR:-}" \
+    --lane "$score_lane" --model "$score_model" >/dev/null || exit 3
+fi
 
 # Build the prompt: arg + stdin (context) — same convention as bin/oll.
 STDIN=""; [ ! -t 0 ] && STDIN="$(cat)"

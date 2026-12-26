@@ -1,0 +1,35 @@
+{
+ "argv": [
+  "import",
+  "--dir",
+  "{SANDBOX}/runs"
+ ],
+ "expect": {
+  "exit": [
+   1
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stderr_has": [
+   "cannot write"
+  ],
+  "stdout_json": false,
+  "store": "any",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "runs/r9/receipt.json": "{\"run_id\": \"r9\", \"task_class\": \"review\", \"lane\": \"oll\", \"verdict\": \"pass\"}"
+ },
+ "id": "delegate-ledger-import-refuse-symlink-loop-01",
+ "kinds": [
+  "symlink-loop"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/delegate-ledger",
+ "symlinks": {
+  "knowledge/a": "b",
+  "knowledge/b": "a",
+  "knowledge/delegation-ledger.jsonl": "a"
+ }
+}

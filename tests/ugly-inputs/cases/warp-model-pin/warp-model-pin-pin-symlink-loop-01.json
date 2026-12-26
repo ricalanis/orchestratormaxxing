@@ -1,0 +1,29 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "any",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/orchestratormaxxing/warp-model.conf": "# pin\nfrom-conf-id\n"
+ },
+ "id": "warp-model-pin-pin-symlink-loop-01",
+ "kinds": [
+  "symlink-loop"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/warp-model-pin",
+ "symlinks": {
+  "warp/settings.toml": "settings.toml"
+ }
+}

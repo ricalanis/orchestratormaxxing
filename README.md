@@ -16,7 +16,7 @@ one host CLI (Claude Code, Codex, or OpenCode) on PATH.
 ```bash
 git clone https://github.com/ricalanis/orchestratormaxxing.git
 cd orchestratormaxxing
-export OLLAMA_API_KEY=…        # required (workers ride Ollama Cloud)
+export OLLAMA_API_KEY=…        # required for DeepSeek on Ollama Cloud
 export XAI_API_KEY=…           # optional (xsearch)
 ./bootstrap.sh
 ./install.sh
@@ -30,10 +30,17 @@ Check: `install.sh` ends without errors and `~/.local/bin/oll` exists.
 harness-verify
 ```
 
-Check: **0 errors** on a standalone earth; fleet-only contracts (12 rows) skip
-visibly — a skip is not a failure, it says "this machine has no fleet half".
+Expect **0 errors** on a standalone installation. The verifier reports
+fleet-only checks as skipped.
 
-**3 — Hermes dashboard (the sun's product, runs anywhere).**
+**3 — Hermes dashboard.**
+
+The dashboard extends an existing Hermes board with project and sprint
+support. Before starting it, check that the database already has the
+`tasks`, `projects`, `sprints` and `task_sprints` tables. A new Hermes
+board alone lacks the project tables. The default path is
+`~/.hermes/kanban.db`. To use another board, set `HERMES_KANBAN_DB`
+to its absolute path.
 
 ```bash
 cd orchestrator
@@ -42,17 +49,17 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/stats
 ```
 
-Check: `200`. First boot migrates a fresh `~/.hermes/kanban.db` with neutral
-example seeds (example OKRs, no chat topics, no folds) — real content is
-tenant config, never code. For a managed deployment use the shipped
+Expect HTTP `200`. On first boot the dashboard runs its migrations on
+the selected board. For a managed deployment use the shipped
 `orchestrator/Dockerfile` or arm the unit templates in `orchestrator/deploy/`.
 
-**4 — Cross-project MCP.** Register the stdio server on each host (plain
-`python3` suffices; it finds the DB via `$HERMES_KANBAN_DB` else
-`~/.hermes/kanban.db`). Claude Code example:
+**4 — Cross-project MCP.** Register the stdio server on each host. Use the
+orchestrator venv interpreter from step 3 — bare `python3` lacks fastapi and
+the server dies at import (the host then sees zero tools). It finds the DB
+via `$HERMES_KANBAN_DB` else `~/.hermes/kanban.db`. Claude Code example:
 
 ```bash
-claude mcp add hermes-orchestrator -- python3 "$PWD/orchestrator/mcp_server.py"
+claude mcp add hermes-orchestrator -- "$PWD/orchestrator/.venv/bin/python" "$PWD/orchestrator/mcp_server.py"
 ```
 
 Check: the host lists the `hermes-orchestrator` tools (kanban, CRM, briefs,
@@ -72,12 +79,12 @@ environment — see `SETUP.md`. No key ever lands in the repo.
 | orchestratormaxxing bridges | `~/.local/bin` |
 | Claude Code | hooks, agents, commands |
 | Codex | plugin + agents |
-| OpenCode | agents, commands, plugins, Ollama Cloud provider |
+| OpenCode | agents, commands, plugins, OpenCode Go and Ollama Cloud |
 | Zed | `zed-setup` |
 | Warp | `warp-model-pin`, rules paste source |
 | tmux | `c`/`g`/`o`, `tmux.conf` |
-| shared memory | `memoryctl` |
-| session log | `session-log` |
+| Optional external notes | `memoryctl` and `mem-audit` with `HARNESS_MEMORY_DIR` |
+| Optional external handoff | `session-log` with `SESSION_LOG_DIR` |
 
 ## What it never touches
 
@@ -97,14 +104,13 @@ Nothing outside your home. No network calls from hooks without `fleet.env`. Keys
                          └──────────┬──────────────────┘
               /fanout · /ideas · ollama-worker │ contracts authored BEFORE dispatch
                          ┌──────────┴──────────────────┐
-                         │   Ollama Cloud workers      │
-                         │      glm-5.3 · kimi-k3      │
-                         │       qwen3.5:397b          │
-                         │ specialties: deepseek/minimax│
+                         │   Go and Ollama workers     │
+                         │  deepseek-v4.1-flash:1214   │
+                         │      Muse Ember 1.1         │
                          └──────────┬──────────────────┘
                   deterministic verification │ (never re-do the work to check it)
                          ┌──────────┴──────────────────┐
-                         │  bin/mut · bin/mem-audit ·  │
+                         │  bin/mut · contract tests   │
                          │  bin/harness-verify · tests │
                          └─────────────────────────────┘
 ```
@@ -121,20 +127,21 @@ Two tiers, applied so that Opus never re-derives a worker's output:
 
 Workers earn trust over time from their mutation scores: a model that consistently leaves tight contracts with zero real survivors gets the light-check path.
 
-## Memory governance
+## Code as memory
 
-Project memory is **shared by Claude and Codex, governed, and not append-only**. The private repository carries `.agents/memory/` between machines; both hosts load the same bounded index, and Claude's legacy memory path points to that store. The protocol, specified in [`knowledge/memory-protocol-upgrade.md`](knowledge/memory-protocol-upgrade.md):
+Start with the current code, tests, configuration and `git diff`. Use `git log -- <path>`
+to reconstruct why something changed. Record important decisions in a test, a commit
+message or short documentation near the code. `wrap-up` summarizes the handoff in chat.
 
-- **Supersede, don't append** — conflicts are resolved by a named operator from a typed algebra (`last-writer-wins | evidence-merge | await-confirm | per-rule`, per TOKI arXiv:2606.06240), with the loser kept as a back-linked audit row.
-- **Bitemporal clocks** — `created`/`last_verified` (when recorded) vs `valid_from`/`valid_to` (when true in the world); decay off whichever bites first. TTLs: reference 30d · project 14d · feedback 180d · user 365d.
-- **Critic gate** on belief-changing writes only (cost scales with stakes).
-- **No stored credentials, ever** (write-time rule; `mem-audit` is a pattern+entropy backstop, not the control). PII gets `sensitivity: sensitive` + least-disclosure, because agents over-surface sensitive memory +51–83% (arXiv:2606.06055).
-- **Deterministic enforcement** — `mem-audit` computes staleness and drift from dates and the filesystem at every SessionStart; nothing re-reads the vault to "figure out" what's stale.
-- **No memory server** — private Git handles cross-machine transport and normal conflict detection; Tailscale SSH is for authenticated remote commands only.
+Setup and session hooks no longer create or read `.agents/memory/`, `docs/WIP.md`,
+`docs/changelog.md` or its archive. Existing notes in other projects are left alone.
+To keep private notes on purpose, set `HARNESS_MEMORY_DIR` or `SESSION_LOG_DIR`
+to an external directory for that project and invoke the corresponding CLI manually.
+Start and stop hooks leave those notes alone too. Each host manages its own native memory.
 
 ## Self-improvement loop
 
-`/self-improve` runs one governed round: **MINE** (internal: `harness-verify` + `mem-audit`; external: `harness-scan` over fresh arXiv/X) → attribute the flaw to an **ETCLOVG** layer (Execution / Tool / Context / Lifecycle / Observability / Verification / Governance, per HarnessFix arXiv:2606.06324) → **PROPOSE** 2–3 diverse candidate fixes via workers → **EVALUATE** with the deterministic verifier (a fix that reds `harness-verify` is not a fix) → **SELECT** via cross-model critics prompted to refute → **Opus sign-off** (human gate on doctrine) → **ARCHIVE** every round, accepted *and* rejected, to `knowledge/self-improve-log.md` (created by the loop's first round).
+`/self-improve` runs one governed round: **MINE** (internal: `harness-verify`; external: `harness-scan` over fresh arXiv/X) → attribute the flaw to an **ETCLOVG** layer (Execution / Tool / Context / Lifecycle / Observability / Verification / Governance, per HarnessFix arXiv:2606.06324) → **PROPOSE** 2–3 diverse candidate fixes via workers → **EVALUATE** with the deterministic verifier (a fix that reds `harness-verify` is not a fix) → **SELECT** via cross-model critics prompted to refute → **Opus sign-off** (human gate on doctrine) → **ARCHIVE** every round, accepted *and* rejected, to `knowledge/self-improve-log.md` (created by the loop's first round).
 
 It's propose-evaluate-select (ADAS / Darwin-Gödel Machine), with the one substitution that makes it safe: selection is a verifier, never the harness's preference for its own rewrite.
 
@@ -167,15 +174,15 @@ Tools are dependency-free (Python stdlib or plain bash), read-only where they au
 
 | Tool | What it does |
 |---|---|
-| `bin/oll` | One-shot Ollama worker. `deepseek-v4-flash:0731` is the volume default; `glm-5.3` is explicit reasoning; `kimi-k3` the higher-consumption long-horizon route. |
+| `bin/oll` | One-shot worker. `oll` uses Muse Ember 1.1 on OpenCode Go. `oll --reasoning` uses DeepSeek Flash 1214 on Ollama Cloud. |
 | `bin/oll-council` | Same prompt to several *diverse* frontier models in parallel (Zhipu / DeepSeek / Moonshot / Alibaba / MiniMax / Mistral) — for design decisions and getting unstuck. |
 | `bin/oll-sync` | Sync OpenCode's `ollama-cloud` model list with the live catalog (adds new, prunes dead, preserves curated names). |
 | `bin/ticket-route` | Proposal-only "Purrly-lite" router: rejects missing ACs, permits fan-out only for disjoint independent chunks, and activates review from explicit risk/domain signals. |
 | `bin/mut` | **Tier-1b mutation gate** — "who tests the tests?". Deterministically mutates a source file's AST, runs your contract against each mutant, reports only the *survivors* (mutations the contract failed to catch). |
-| `bin/mem-audit` | Deterministic health check for project memory: staleness (bitemporal TTLs), index drift, supersede-link integrity, secret/PII backstop. Runs at SessionStart via hook. |
-| `bin/memoryctl` | Locked, atomic shared memory for Claude and Codex under `.agents/memory/`: bounded recall, add/supersede, dry-run legacy import, and reversible Claude-path bridge. |
+| `bin/mem-audit` | Check explicit external notes for stale entries and conflicting facts. |
+| `bin/memoryctl` | Manage optional external notes with atomic writes. |
 | `bin/harness-sync` | Safe Linux/macOS fetch + fast-forward setup. Refuses dirty, ahead, or diverged trees; never resets or auto-stashes. |
-| `bin/harness-verify` | **The regression guard** for the self-improvement loop: every tool parses and is executable, every tool/command is wired into `install.sh` (deploy coverage), `CLAUDE.md` keeps its load-bearing doctrine sections, `mem-audit`/`mut` still run. Exit 1 = regression. |
+| `bin/harness-verify` | **The regression guard** for the self-improvement loop: every tool parses and is executable, every tool/command is wired into `install.sh` (deploy coverage), `CLAUDE.md` keeps its load-bearing doctrine sections, clean sessions and `mut` are tested. Exit 1 = regression. |
 | `bin/harness-scan` | External-research intake for `/self-improve`: pulls last-N-day arXiv harness/agent-design papers (and `--x` for X/web), tagged by pillar. |
 | `bin/warp-ollama` | Prints the paste-ready config to point **Warp's agent** at Ollama Cloud (Settings → "inference endpoint") — Base URL + key (read from the OpenCode auth store) + the same heavy models. |
 | `bin/warp-agent-recovery` | Restores each Warp terminal's exact `c`/`g` tmux session after a full Warp quit/crash; if tmux died, resumes the exact Claude/Codex session ID through the same `c`/`g` launcher. |
@@ -191,17 +198,17 @@ Tools are dependency-free (Python stdlib or plain bash), read-only where they au
 | `/fanout <task>` | Decompose → spec-gate each chunk → one `ollama-worker` per chunk in parallel → verify (two-tier) + merge. |
 | `/ideas <problem>` | Boot several *different* models on the same problem, then Opus synthesizes — consensus core, genuine alternatives, recommendation. |
 | `/self-improve [focus]` | One governed round of harness self-improvement (see below). |
-| `ollama-worker` (subagent) | A cheap dispatcher (Haiku) that hands a single well-scoped task to an Ollama Cloud model via `oll` and returns the output verbatim. |
+| `ollama-worker` (subagent) | A cheap dispatcher (Haiku) that hands a single well-scoped task to a worker model via `oll` and returns the output verbatim. |
 
-Codex exposes `$orchestratormaxxing:fanout`, `$orchestratormaxxing:ideas`, `$orchestratormaxxing:self-improve`, `$orchestratormaxxing:wrap-up`, `$orchestratormaxxing:solplan`, and `$orchestratormaxxing:memory`. Planning is host-native: Claude's `/fableplan` delegates to Fable, while Codex prioritizes `$orchestratormaxxing:solplan` with GPT-5.6 Sol Ultra and bounded read-only delegation for nontrivial unplanned work. After root review, `$orchestratormaxxing:fanout` is used only for genuinely independent implementation chunks.
+Codex plans with `$orchestratormaxxing:astraplan` on GPT-6.3 Astra Max. Claude plans with `/fableplan`. OpenCode runs approved tasks. Codex also exposes `$orchestratormaxxing:fanout`, `$orchestratormaxxing:ideas`, `$orchestratormaxxing:self-improve` and `$orchestratormaxxing:wrap-up`.
 
 ### Worker models — heavy frontier only
 
-Normal fanout uses `deepseek-v4-flash:0731`, `glm-5.3`, `kimi-k3`, `kimi-k2.7-code`, and `qwen3.5:397b`. V4 Flash is the volume default (Medium usage, 1M ctx; V4 **Pro** is Extra-High usage and is reserved for low-volume reasoning via an explicit `--model`), GLM 5.3 is explicit reasoning (High usage, thinking always on), K2.7 is bounded code, and K3 is higher-consumption long-horizon/1M-context work. Legacy generations require `oll --allow-legacy-model` only for historical benchmarks.
+Use `opencode-go/muse-ember-1.1` for `volume` and its `general` alias. Use `deepseek-v4.1-flash:1214` for `reasoning`, `bounded-code`, `long-context` and `long-horizon`. Sign in to OpenCode Go for volume work. [OpenCode documents 30 days of retention for Ember](https://opencode.ai/docs/console/go/#privacy). Inspect the resolved route with `oll --route-profile volume --json`. Role limits live in `bin/oll`.
 
 ## Install
 
-**Port to a new machine:** follow [`SETUP.md`](SETUP.md). On an existing clean checkout, `bin/harness-sync setup` safely fast-forwards, installs both hosts, and connects shared memory.
+**Port to a new machine:** follow [`SETUP.md`](SETUP.md). On an existing clean checkout, `bin/harness-sync setup` safely fast-forwards and installs the harness without connecting memory stores.
 
 **Deploy the harness globally** (Claude Code, Codex, and OpenCode):
 
@@ -216,12 +223,11 @@ Keys: the Ollama key lives in OpenCode's auth store (`~/.local/share/opencode/au
 ## Repo layout
 
 ```
-CLAUDE.md          # the doctrine — orchestrator pattern, verification policy, memory governance
+CLAUDE.md          # the doctrine — orchestrator pattern, verification policy, code as memory
 SETUP.md           # port the harness to a new machine
 bootstrap.sh       # scripted version of SETUP.md
 install.sh         # deploy the harness globally (idempotent)
 bin/               # workers · verification · memoryctl · harness-sync · core-export
-.agents/memory/    # governed project facts shared by Claude/Codex and private Git
 .claude/
   agents/ollama-worker.md          # the cheap dispatcher subagent
   commands/{fanout,ideas,self-improve}.md

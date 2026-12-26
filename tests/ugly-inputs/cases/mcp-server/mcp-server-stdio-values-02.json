@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-values-02",
+ "kinds": [
+  "amount-formats",
+  "nan-infinity",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode",
+  "wrong-type"
+ ],
+ "note": "get_task: every argument set to each sampled ugly value, one request per value",
+ "origin": "synthetic",
+ "stdin": "expand:[\"{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 1, \\\"method\\\": \\\"initialize\\\", \\\"params\\\": {}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 11, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": 0}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 12, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": []}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 13, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": {}}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 14, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": 0.\", [\"0\", 400], \"1}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 15, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": 1000000000000000000000000000000}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 16, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": -0.0}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 17, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": -Infinity}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 18, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": NaN}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 19, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": Infinity}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 20, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"1 de enero de 2026\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 21, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"2022-07-01T12:00:00-05:00\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 22, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"9999-12-31T23:59:59.999999Z\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 23, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"$\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 24, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"1,500.00\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 25, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"1.5e3\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 26, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"\\\\u00c1\\\\u00c9\\\\u00cd\\\\u00d3\\\\u00da\\\\u00dc\\\\u00d1 \\\\u00e1\\\\u00e9\\\\u00ed\\\\u00f3\\\\u00fa\\\\u00fc\\\\u00f1 \\\\u00aa \\\\u00ba \\\\u20ac \\\\u00a2\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 27, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"Jose\\\\u0301 Nun\\\\u0303ez\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 28, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"\\\\u00f1and\\\\u00fa \\\\ud83c\\\\udf89\\\\ud83d\\\\udc69\\\\u200d\\\\ud83d\\\\udc69\\\\u200d\\\\ud83d\\\\udc67\\\\u200d\\\\ud83d\\\\udc66 \\\\ud83c\\\\uddf2\\\\ud83c\\\\uddfd \\\\u00bfs\\\\u00ed? \\\\u2014 \\\\u00abg\\\\u00fcero\\\\u00bb\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 29, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"a/../../../b\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 30, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"\", [\"a\", 5000], \"\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 31, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_task\\\", \\\"arguments\\\": {\\\"task_id\\\": \\\"foo\\\\nbar\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 99, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"list_tasks\\\", \\\"arguments\\\": {\\\"limit\\\": 1}}}\\n\"]",
+ "surface": "orchestrator/mcp_server.py"
+}

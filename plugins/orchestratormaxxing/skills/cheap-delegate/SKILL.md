@@ -3,20 +3,16 @@ name: cheap-delegate
 description: Route one bounded task to the cheapest adequate lane, verify it by a prewritten contract, and update the shared playbook. Use for “cheap delegate” or explicit cheap offloading.
 ---
 
-Route one bounded execution task; root Codex stays contract author, verifier, and
-final sign-off. Never plans or decomposes — `$orchestratormaxxing:solplan` or
-`$orchestratormaxxing:astraplan` designs,
-fanout takes independent chunks.
+Route one bounded execution task. Root verifies the result.
 
 1. Read `knowledge/delegation-playbook.md` (`## Codex lanes`), then run
    `win-log match --class <c>` and `delegate-ledger stats --class <c> --json`.
    Read `authority` first: `sufficient` outranks a rule, `advisory` never does.
    Supersede a contradicted rule in place.
 
-2. Before dispatch, write a deterministic/checklist acceptance contract and a
-   self-contained brief with only required context. Keep the task in root when
-   correctness is not cheap to specify; never delegate final sign-off, merges,
-   doctrine/`install.sh`, credentials, architecture, or risky repo-wide edits.
+2. Write the contract and self-contained brief. Keep in root when correctness is
+   expensive to specify. Never delegate final sign-off, merges, doctrine/`install.sh`,
+   credentials, architecture, or risky edits.
 
 <!-- durable-delegation-gate:begin -->
 **Physical dispatch gate (all lanes).** Before dispatch, Root creates
@@ -24,7 +20,7 @@ fanout takes independent chunks.
 and checks both are regular and non-empty. The worker never authors, alters, grades, or certifies
 the contract. OpenCode starts with `o delegate`; repairs use `o send`; `o handoff`
 writes `output.tmp`, published as `output.md` only after exit 0; `o output` is diagnostic;
-`o close` ends every path. After acceptance, write `receipt.json` with
+`o close` ends every path. For every outcome (pass, fail or infra), write `receipt.json` before close with
 `delegate-ledger receipt` (closed fields, measured SHA-256s).
 Every newly authored OpenCode `brief.md` contains exactly one non-empty
 `<!-- o-delegate-turn-1:begin -->` … `<!-- o-delegate-turn-1:end -->` block with
@@ -36,37 +32,44 @@ Keep prompts, credentials, and sensitive context out of receipts and `/tmp`.
 `oll` is allowed only for response-only work over supplied context; Root captures
 stdout. Stateful workspace work and repairs require the public `o` worker runtime;
 `occ` remains an internal one-shot transport behind `o`.
+On an active cohort, prepare immutable `scorecard.json` with `delegate-ledger scorecard
+prepare`; export `DELEGATE_RUN_DIR`. Keep one task ID across repairs/escalations.
+Declare budgets before dispatch; finalize every outcome with Root effort and evidence.
+Read `## Prospective efficiency scorecards` in the playbook; unknown usage stays unknown.
 <!-- durable-delegation-gate:end -->
 
-3. Pick the cheapest adequate lane; before dispatch state it, the **exact model
-   slug**, and one sentence of why. Resolve the slug, never recall it:
+**Acceptance before cost [R-perceptual-20261031].** Keep perceptual likeness
+with Root; delegate checkable mechanical pieces. Require input fidelity,
+Root-owned challenge scenes unused during tuning, and every listed reference
+viewed before writing. Code whose only purpose is moving grader metrics is a
+failure: disclose and stop. Cap grader attempts (default 3); stop on nonshrinking
+failures. GREEN is necessary, never acceptance. Mark subjective briefs
+`<!-- delegation-acceptance: root-judgment -->` for runtime refusal. The playbook
+has the brief template. Retrieve with `o handoff SESSION --no-wait --json`;
+write pass, fail or infra receipts before close.
+
+3. **Model attribution:** before dispatch, announce the lane, **exact model slug**
+   and why. Resolve it:
    `oll --route-profile <profile>` or `o delegate --json`'s `model` for OpenCode,
    the `-m`/`MODEL=` selector for Codex and Claude, `oll`'s stderr banner for a
-   one-shot. An agent is not a model (`glm-coder` vs `glm-5.3`); `sonnet`/`opus`
-   are aliases (`## Model attribution`). Sigil **`F.`** — strip it, skip lanes 1–3,
+   one-shot. Agents differ from models; `sonnet`/`opus` are aliases. Sigil **`F.`** — strip it, skip lanes 1–3,
    go direct-to-strong (Sol), record `--override` (`## Escalation sigil`).
 
-   | Lane | Invocation | Use |
-   |---|---|---|
-   | Ollama one-shot | `oll "<brief + contract>"` (`--reasoning` for GLM) | Response-only; V4 Pro default |
-   | OpenCode worker | `o delegate <run-id> --profile volume\|reasoning\|bounded-code\|long-horizon\|general\|long-context --run-dir .results/delegation/<run-id> --json` | Workspace work; `bin/oll` resolves the agent/model |
-   | Codex | `codex exec --ephemeral --skip-git-repo-check -s read-only -m <tier> -c model_reasoning_effort=<e> '<brief + contract>'` | Cheap→strong: `-m gpt-5.6-luna` (`low`) → `gpt-5.6-terra` (`medium`) → `gpt-5.6-sol` (`high`) |
-   | Claude | `provider-ask anthropic "<brief + contract>"` | Cross-family refutation |
+   `oll` is response-only; workspace work uses `o delegate --profile <profile>`.
+   Codex read-only tiers: `codex exec --ephemeral --skip-git-repo-check -s read-only
+   -m gpt-6-luna` (low) → `gpt-6.1-terra` (medium) → `gpt-6.2-sol` (high).
+   Workspace Codex defaults to Sol. Claude uses `provider-ask anthropic`.
 
-   **Kimi K3 boundaries.** `oll --model kimi-k3` is response-only; `o delegate`
-   `--profile long-horizon` is stateful and `--profile planning` read-only. K3 is
-   included-first but higher-consumption: pick it for capability or 1M context;
-   K2.7 stays the bounded code worker. An HTTP 500 from GLM is `infra`, not
-   content failure: retry once, then change runtime/family, no repair round.
+   Plan in Codex (`astraplan`, Astra Max) or Claude (`/fableplan`).
+   `oll`, `volume` and `general` use `opencode-go/muse-ember-1.1`.
+   `oll --reasoning`, `reasoning`, `bounded-code`, `long-context` and
+   `--profile long-horizon` use `deepseek-v4.1-flash:1214`.
+   HTTP 500 is `infra`. Retry once, then change runtime/family without content repair.
 
-   Independent multi-chunk work belongs in `$orchestratormaxxing:fanout`. `o handoff
-   <session> --json` returns the typed result; `o output` is diagnostic
-   observation only — neither accepts nor repairs. Repair with `o send` in the same
-   session, never a second `o delegate`; then `o close <session>` on success,
-   failure, or escalation.
+   `o handoff <session> --no-wait --json` returns the typed result; `o output`
+   is diagnostic observation only. Repair with same-session `o send`; always `o close <session>`.
 
-4. Dispatch brief + contract together; verify only pass/fail and failure diffs
-   (checklist evidence for non-testable work), never re-deriving the solution. Run
+4. Dispatch the brief and contract; verify pass/fail plus failure diffs. Run
    the caller-authored contract only after `o handoff` returns
    `completed_retrievable` — transport is not acceptance.
 

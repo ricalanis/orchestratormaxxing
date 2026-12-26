@@ -30,7 +30,9 @@ with tempfile.TemporaryDirectory() as tmp:
     custom = {
         "$schema": "https://opencode.ai/config.json",
         "provider": {"ollama-cloud": {"models": {"custom-model": {"name": "Keep"}}}},
+        "default_agent": "kimiplan",
         "agent": {
+            "plan": {"temperature": 0.3},
             "v4-coder": {
                 "temperature": 0.4,
                 "custom": {"migrate": True},
@@ -49,8 +51,10 @@ with tempfile.TemporaryDirectory() as tmp:
         "mcp": {"user-mcp": {"type": "remote", "url": "https://example.invalid"}},
     }
     first = run_config(custom, home)
+    assert first["agent"]["plan"] == {"disable": True, "temperature": 0.3}
+    assert first["default_agent"] == "build"
     kimi = first["agent"]["kimi-coder"]
-    assert kimi["model"] == "ollama-cloud/kimi-k2.7-code"
+    assert kimi["model"] == "ollama-cloud/deepseek-v4.1-flash:1214"
     assert kimi["permission"] == "allow"
     assert kimi["description"] == "user description"
     assert kimi["temperature"] == 0.7
@@ -75,6 +79,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "hermes-orchestrator" not in first["mcp"], first["mcp"].keys()
     assert first["mcp"]["browser"]["type"] == "local"
     assert first["provider"]["ollama-cloud"]["models"]["custom-model"] == {"name": "Keep"}
+    models = first["provider"]["ollama-cloud"]["models"]
+    assert models["deepseek-v4.1-flash:1214"]["limit"]["context"] == 1_000_000
+    assert not any("ember" in model for model in models)
+    assert first["agent"]["ember-coder"]["model"] == "opencode-go/muse-ember-1.1"
+    assert models["minimax-m3.1-flash"]["limit"]["context"] == 976_000
+    assert first["agent"]["minimax-coder"]["model"] == "ollama-cloud/deepseek-v4.1-flash:1214"
     k3 = first["provider"]["ollama-cloud"]["models"]["kimi-k3"]
     assert k3["name"] == "Kimi K3"
     assert k3["limit"] == {"context": 1_000_000, "output": 32768}
@@ -90,12 +100,12 @@ with tempfile.TemporaryDirectory() as tmp:
     }
     migrated = run_config(old, pathlib.Path(tmp))
     assert migrated["agent"]["kimi-coder"]["description"].startswith(
-        "Heavy coding agent on Kimi K2.7 Code (256k ctx)"
+        "Compatibility alias for bounded-code"
     )
-    assert migrated["agent"]["kimi-k3-coder"]["model"] == "ollama-cloud/kimi-k3"
-    assert migrated["agent"]["deepseekv4-coder"]["model"] == "ollama-cloud/deepseek-v4-flash:0731"
+    assert migrated["agent"]["kimi-k3-coder"]["model"] == "ollama-cloud/deepseek-v4.1-flash:1214"
+    assert migrated["agent"]["deepseekv4-coder"]["model"] == "ollama-cloud/deepseek-v4.1-flash:1214"
     assert "v4-coder" not in migrated["agent"]
-    assert migrated["agent"]["qwen-coder"]["model"] == "ollama-cloud/qwen3.5:397b"
+    assert migrated["agent"]["qwen-coder"]["model"] == "opencode-go/muse-ember-1.1"
 
 with tempfile.TemporaryDirectory() as tmp:
     stale_catalog = {
@@ -110,18 +120,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert k3["limit"] == {"context": 1_000_000, "output": 32768}
     assert k3["custom"] == "preserve"
 
-agent = (root / "opencode" / "agents" / "kimiplan.md").read_text(encoding="utf-8")
-command = (root / "opencode" / "commands" / "kimiplan.md").read_text(encoding="utf-8")
-compat_agent = (root / "opencode" / "agents" / "oplanner.md").read_text(encoding="utf-8")
-compat_command = (root / "opencode" / "commands" / "oplan.md").read_text(encoding="utf-8")
+for rel in ("agents/kimiplan.md", "agents/oplanner.md", "commands/kimiplan.md", "commands/oplan.md"):
+    assert not (root / "opencode" / rel).exists(), rel
 research_agent = (root / "opencode" / "agents" / "deep-researcher.md").read_text(encoding="utf-8")
-assert "model: ollama-cloud/kimi-k3" in agent
-assert "edit: deny" in agent and "bash: deny" in agent and "steps: 20" in agent
-assert "agent: kimiplan" in command and "subtask: true" in command
-assert "model: ollama-cloud/kimi-k3" in compat_agent
-assert "agent: kimiplan" in compat_command
 assert "edit: deny" in research_agent and "bash: deny" in research_agent
 assert 'for sub in agents commands plugins' in install
 PY
 
-printf 'opencode-install: K3 config preservation + kimiplan deployment contract passed\n'
+printf 'opencode-install: worker, config preservation and planner retirement contract passed\n'

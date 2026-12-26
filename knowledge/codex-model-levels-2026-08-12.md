@@ -80,3 +80,5 @@
 - **[probed]** `MODEL=gpt-5.6-luna`, `MODEL=gpt-5.6-terra`, and
   `MODEL=gpt-5.6-sol` each returned exactly `ok` with exit `0` through
   `provider-ask openai` on 2026-08-12.
+
+> **Update 2026-10-02:** the Sol tier for this harness is `gpt-6.1-sol` (live probe OK); it replaces `gpt-5.6-sol` in skills, commands, agents and the playbook. Stateful Codex worker lanes default to gpt-6.1-sol high.

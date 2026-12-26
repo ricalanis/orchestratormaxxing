@@ -7,7 +7,7 @@ justify itself starts *manufacturing* marginal flaws (the reward-hacking failure
 Ralph-loop writeup warns about). So the clock is NOT the trigger; the QUEUE is. This tool is
 the deterministic outer shell that:
 
-  1. WATCH  — run the deterministic guards (harness-verify, mem-audit) and enqueue every
+  1. WATCH  — run the deterministic verifier (harness-verify) and enqueue every
               red/drift as a flaw. Free (no model), idempotent (loop-queue dedupes).
   2. INTAKE — optionally pull fresh external research (harness-scan; --x adds X/web) and enqueue
               pillar-gap *leads* (leads, not facts — the round's verifier+critic still gate them).
@@ -31,7 +31,7 @@ the repository under the self-improve workflow's own governance. Exit codes:
   --gate: 0 = actionable, 1 = idle
   any mode: 2 = watcher/queue/runner error
 """
-import argparse, fcntl, json, os, re, signal, socket, subprocess, sys, tempfile, time
+import argparse, fcntl, hashlib, json, os, re, signal, socket, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 
 
@@ -49,8 +49,14 @@ def repo_root():
 ROOT = repo_root()
 
 WATCH_TTL_SECONDS = int(os.environ.get("HARNESS_WATCH_TTL_SECONDS", "1800"))
+# The verifier's budget. The margin, not the mechanism, is what fails here, twice now:
+# 75s against a 71s suite (2026-08-12), then 300s against a ~420s suite, so every watch
+# from 2026-09-06 timed out and the watcher stopped seeing reds (lq-c9ced18f). The
+# default is ~2x the measured suite, and harness-verify reds itself at 80% of whatever
+# budget it is handed (below), so GRADUAL growth is queued while the watch still works.
+# A jump straight past the whole budget still lands on the 3-consecutive-timeouts flaw.
 HARNESS_VERIFY_TIMEOUT_SECONDS = int(
-    os.environ.get("HARNESS_VERIFY_TIMEOUT_SECONDS", "300")
+    os.environ.get("HARNESS_VERIFY_TIMEOUT_SECONDS", "900")
 )
 
 
@@ -60,13 +66,41 @@ def tool(name):
     return local if os.path.isfile(local) else name
 
 
-def run(cmd, timeout=120):
+def _deploy_state():
+    """Is the loop-tick running this watch the repo's copy? One line: current / DRIFT / UNKNOWN.
+
+    tool() runs the repo's verifier, so its reds are repo-live; this file's own logic and
+    budget are frozen at the last install.sh (copy, not symlink, on purpose). Measured
+    2026-09-10: 76051e5 raised the budget 300->900s and resolved lq-c9ced18f, the installed
+    copy stayed at 300s, and three watches later the fixed flaw re-opened as RECURRED with
+    nothing separating "the fix regressed" from "the fix is not deployed here".
+    "Differs", never "older" or "lag": the checkout may be the stale side, and a remedy that
+    assumed a direction would downgrade a newer deployed copy from an older checkout.
+    """
+    running = os.path.realpath(__file__)
+    repo_copy = os.path.join(ROOT, "bin", "loop-tick")
+    try:
+        with open(running, "rb") as fh:
+            mine = hashlib.sha256(fh.read()).hexdigest()[:12]
+        with open(repo_copy, "rb") as fh:
+            theirs = hashlib.sha256(fh.read()).hexdigest()[:12]
+    except OSError as ex:
+        return f"deploy UNKNOWN: could not compare {running} with {repo_copy} ({type(ex).__name__})"
+    if mine == theirs:
+        return f"deploy current: running loop-tick matches {repo_copy} (sha256:{mine})"
+    return (f"deploy DRIFT: running {running} (sha256:{mine}) differs from {repo_copy} "
+            f"(sha256:{theirs}) — its logic and budget are not the repo's; a committed fix "
+            f"may be undeployed here (re-run ./install.sh from an up-to-date checkout) "
+            f"rather than regressed")
+
+
+def run(cmd, timeout=120, env=None):
     proc = None
     try:
         proc = subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, start_new_session=True,
+            text=True, start_new_session=True, env=env,
         )
         stdout, stderr = proc.communicate(timeout=timeout)
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
@@ -156,22 +190,49 @@ def now_iso():
     return os.environ.get("LOOP_QUEUE_TS") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _harness_verify_errors():
+def _is_actionable(iss):
+    """May the watcher capture this harness-verify issue into the forward queue?
+
+    An ERROR always qualifies — that is checked here rather than trusted from the payload,
+    so a producer bug can never de-queue a real red. A WARNING qualifies only when
+    harness-verify explicitly opted it in (`"actionable": true`, written by its
+    `warn_actionable`); most warnings describe machine-local deployed-state drift and
+    auto-queueing them would flood the queue (lq-68ae90d6's orphan warn is the type case).
+
+    Version drift is safe in BOTH directions, which is why the field is additive rather
+    than a new severity: an OLDER installed harness-verify emits no `actionable` key, so
+    this degrades to exactly the historical errors-only behaviour; an OLDER loop-tick
+    reading a NEWER payload still filters on `severity` and simply ignores the opt-in.
+    Neither combination crashes and neither silently changes what a red means.
+    """
+    return iss.get("severity") == "error" or bool(iss.get("actionable"))
+
+
+def _harness_verify_queueable():
     """Run harness-verify once; return (data, {stable-key: issue}, outcome, diag).
+
+    The issue map holds every QUEUEABLE issue (see _is_actionable) — every error, plus the
+    warnings harness-verify explicitly opted in. It is deliberately not named "errors" any
+    more: a name that outlived its behaviour is how a reader concludes warnings are still
+    unreachable here.
 
     The third value distinguishes a timeout from genuinely unparseable output; the
     fourth is the bounded attribution payload for the non-ok cases (empty on ok)."""
+    # Hand the verifier the budget it is actually running under: the installed
+    # loop-tick can lag the repo copy, so harness-verify must not guess it from source.
+    env = dict(os.environ,
+               HARNESS_VERIFY_TIMEOUT_SECONDS=str(HARNESS_VERIFY_TIMEOUT_SECONDS))
     r = run([sys.executable, tool("harness-verify"), "--json"],
-            timeout=HARNESS_VERIFY_TIMEOUT_SECONDS)
+            timeout=HARNESS_VERIFY_TIMEOUT_SECONDS, env=env)
     if r.returncode == 99 and "timed out after" in r.stderr.lower():
         return None, {}, "timeout", _observer_diagnostic(r)
     try:
         data = json.loads(r.stdout)
     except ValueError:
         return None, {}, "unparseable", _observer_diagnostic(r)
-    errs = {(iss.get("key") or f"issue:{iss.get('where')}:{iss.get('message')}"): iss
-            for iss in data.get("issues", []) if iss.get("severity") == "error"}
-    return data, errs, "ok", ""
+    queueable = {(iss.get("key") or f"issue:{iss.get('where')}:{iss.get('message')}"): iss
+                 for iss in data.get("issues", []) if _is_actionable(iss)}
+    return data, queueable, "ok", ""
 
 
 def _record_observation(result):
@@ -217,20 +278,36 @@ def _contract_observations(data):
 
 
 RED_FLAW_PREFIX = "harness-verify red @ "
+WARN_FLAW_PREFIX = "harness-verify warn @ "
+# The set both halves of the watcher match on. The two prefixes are DISJOINT and the red
+# one keeps its exact historical value, so adding the warn class re-classifies no existing
+# queue row. Collapsing them into a shared "harness-verify " stem was REJECTED on
+# measurement (2026-09-12): against the real queue that stem also matches lq-cab87790, a
+# HAND-WRITTEN flaw whose text happens to start "harness-verify is RED at HEAD ..." and
+# whose source is harness-verify — the automatic releaser would have resolved it on the
+# next tick. The prefix filter exists to keep the releaser off human-authored items.
+MACHINE_FLAW_PREFIXES = (RED_FLAW_PREFIX, WARN_FLAW_PREFIX)
 
 
-def _red_flaw_text(iss):
-    """The one place the machine-enqueued red's flaw string is rendered.
+def _machine_flaw_text(iss):
+    """The one place a machine-enqueued flaw string is rendered.
 
     Both halves of the watcher (enqueue and release) call this, so the text they
     match on cannot drift apart — a releaser keyed on a stale format would silently
     release nothing and read as "queue is clean".
+
+    Severity picks the prefix so the text stays honest: an opted-in WARNING is not a red,
+    and a queue row that called it one would misreport the harness's own state to the next
+    round. Both prefixes are in MACHINE_FLAW_PREFIXES, so the release half covers the new
+    class from the start — a class that could only be ADDED would recreate the grow-only
+    queue fixed on 2026-08-14, which makes "loop-until-dry, then back off" unreachable.
     """
-    return f"{RED_FLAW_PREFIX}{iss.get('where')}: {iss.get('message')}"
+    prefix = RED_FLAW_PREFIX if iss.get("severity") == "error" else WARN_FLAW_PREFIX
+    return f"{prefix}{iss.get('where')}: {iss.get('message')}"
 
 
 def _releasable_reds():
-    """OPEN, machine-enqueued, this-host harness-verify reds — the only items a watcher may release.
+    """OPEN, machine-enqueued, this-host harness-verify flaws — the only items a watcher may release.
 
     Four filters, each closing a way an automated releaser could destroy real signal:
       source=harness-verify — never a human/research flaw, whose resolution is a judgement
@@ -253,7 +330,7 @@ def _releasable_reds():
             if isinstance(it, dict)
             and it.get("status") == "open"
             and it.get("source") == "harness-verify"
-            and (it.get("flaw") or "").startswith(RED_FLAW_PREFIX)
+            and (it.get("flaw") or "").startswith(MACHINE_FLAW_PREFIXES)
             and it.get("host") == host]
 
 
@@ -283,11 +360,22 @@ def _release_fixed_reds(red_now, confirm):
     host = os.environ.get("LOOP_QUEUE_HOST") or socket.gethostname()
     released = 0
     for it in cands:
-        r = run([tool("loop-queue"), "resolve", it.get("id", ""),
+        # `cands` is a snapshot from BEFORE confirm(), which runs harness-verify for minutes.
+        # A round can claim one of these items in that window; --if-status makes loop-queue
+        # re-check under its own lock and refuse, so a claimed item is never resolved from
+        # under the round working on it.
+        r = run([tool("loop-queue"), "resolve", it.get("id", ""), "--if-status", "open",
                  "--note", f"auto-released by loop-tick: this red was absent from 2 consecutive "
                            f"harness-verify runs on {host} at {now_iso()}"], timeout=30)
         if r.returncode == 0:
             released += 1
+        elif r.returncode == 2 and "--if-status" in (r.stderr or ""):
+            # An older loop-queue beside a newer loop-tick: it rejects the flag, so nothing can
+            # be released safely. Say so once instead of going quiet.
+            print("loop-tick: this loop-queue does not know `resolve --if-status`; fixed reds "
+                  "were not released. Update bin/loop-queue (re-run the installer).",
+                  file=sys.stderr)
+            break
     return released
 
 
@@ -309,7 +397,7 @@ def _reconcile_candidates():
             if isinstance(it, dict)
             and it.get("status") == "open"
             and it.get("source") == "harness-verify"
-            and (it.get("flaw") or "").startswith(RED_FLAW_PREFIX)
+            and (it.get("flaw") or "").startswith(MACHINE_FLAW_PREFIXES)
             and it.get("host") != host]
 
 
@@ -343,18 +431,18 @@ def cmd_reconcile(confirm_id):
         return 0
     # Same 2-sample absence gate as auto-release; an unmeasurable observer
     # refutes nothing (knowledge/signal-vs-artifact-2026-07-19.md).
-    _, errs1, out1, diag1 = _harness_verify_errors()
+    _, errs1, out1, diag1 = _harness_verify_queueable()
     if out1 != "ok":
         print(f"reconcile: local harness-verify {out1} — refusing "
               f"('could not measure' is not 'absent') [{diag1}]", file=sys.stderr)
         return 2
-    _, errs2, out2, diag2 = _harness_verify_errors()
+    _, errs2, out2, diag2 = _harness_verify_queueable()
     if out2 != "ok":
         print(f"reconcile: confirming harness-verify run {out2} — refusing [{diag2}]",
               file=sys.stderr)
         return 2
-    red_now = ({_red_flaw_text(i) for i in errs1.values()}
-               | {_red_flaw_text(i) for i in errs2.values()})
+    red_now = ({_machine_flaw_text(i) for i in errs1.values()}
+               | {_machine_flaw_text(i) for i in errs2.values()})
     host = os.environ.get("LOOP_QUEUE_HOST") or socket.gethostname()
     proposable = []
     for it in cands:
@@ -386,7 +474,7 @@ def cmd_reconcile(confirm_id):
         print(f"reconcile: {it.get('id')} changed status during measurement "
               "(claimed/resolved by a concurrent actor) — refusing", file=sys.stderr)
         return 2
-    r = run([tool("loop-queue"), "resolve", it.get("id", ""),
+    r = run([tool("loop-queue"), "resolve", it.get("id", ""), "--if-status", "open",
              "--note", "reconciled by human confirmation (loop-tick --reconcile): "
                        f"foreign/unstamped red (host={it.get('host') or 'unstamped'}) absent from "
                        f"2 consecutive harness-verify runs on {host} at {now_iso()}"], timeout=30)
@@ -399,7 +487,12 @@ def cmd_reconcile(confirm_id):
 
 
 def watch_harness_verify():
-    """Every PERSISTENT harness-verify ERROR → a Verification/Lifecycle flaw in the queue.
+    """Every PERSISTENT queueable harness-verify issue → a flaw in the forward queue.
+
+    Queueable = every ERROR (→ layer V, and the tick halts), plus every WARNING
+    harness-verify opted in with `warn_actionable` (→ layer G, and the tick stays
+    actionable). Before 2026-09-12 this read errors only, so a warning about the loop's own
+    poisoned forward state was printed and never captured (lq-a597c87b).
 
     Persistence-gate: a red is only queued if it survives an immediate re-check. A single
     transient red — a tool momentarily mid-edit during the wrapper's pre-round rebase, a file
@@ -415,14 +508,14 @@ def watch_harness_verify():
     verifier assertion that flaps deterministically is itself a defect to fix at its source, not
     something to surface via the watcher.
     """
-    data, first, first_outcome, first_diag = _harness_verify_errors()
+    data, first, first_outcome, first_diag = _harness_verify_queueable()
     if first_outcome == "timeout":
         return ("timeout", 0,
                 f"harness-verify TIMED OUT after {HARNESS_VERIFY_TIMEOUT_SECONDS}s")
     if data is None:
         # Inability to read the observer is not evidence about its target. Corroborate once,
         # then enqueue observer health—not a fabricated harness regression.
-        data, first, second_outcome, second_diag = _harness_verify_errors()
+        data, first, second_outcome, second_diag = _harness_verify_queueable()
         if second_outcome == "timeout":
             return ("timeout", 0,
                     f"harness-verify TIMED OUT after {HARNESS_VERIFY_TIMEOUT_SECONDS}s")
@@ -463,10 +556,10 @@ def watch_harness_verify():
 
         def confirm_green():
             """Second sample for the release gate — run ONLY when something is releasable."""
-            data2, errs2, outcome2, _ = _harness_verify_errors()
+            data2, errs2, outcome2, _ = _harness_verify_queueable()
             if outcome2 != "ok" or data2 is None:
                 return None  # unreadable/timed-out observer refutes nothing
-            return {_red_flaw_text(i) for i in errs2.values()}
+            return {_machine_flaw_text(i) for i in errs2.values()}
 
         released = _release_fixed_reds(set(), confirm_green)
         note = (f"{data.get('errors',0)} err / {data.get('warnings',0)} warn / "
@@ -475,7 +568,7 @@ def watch_harness_verify():
             note += f" ({released} fixed red(s) released from the queue)"
         return ("ok", new, note)
     # Red on the first pass — re-check once; only errors present in BOTH runs are real flaws.
-    data2, second, second_outcome, second_diag = _harness_verify_errors()
+    data2, second, second_outcome, second_diag = _harness_verify_queueable()
     if second_outcome == "timeout":
         return ("timeout", new,
                 f"harness-verify TIMED OUT on persistence re-check after "
@@ -484,19 +577,27 @@ def watch_harness_verify():
         return ("error", 0, f"harness-verify did not emit JSON on re-check [{second_diag}]")
     _, second_observation_adds = retain_observations(data2)
     new += second_observation_adds
-    verified = 0
+    verified = 0   # persistent ERRORS — the only class that halts the tick
+    warned = 0     # persistent opted-in WARNINGS — queued, never a halt signal
     for key, iss in first.items():
-        if key in second:
-            enqueue("V", "harness-verify", _red_flaw_text(iss), repro="harness-verify --json")
+        if key not in second:
+            continue
+        if iss.get("severity") == "error":
+            # V: a red is a regression in the deterministic guard itself.
+            enqueue("V", "harness-verify", _machine_flaw_text(iss), repro="harness-verify --json")
             verified += 1
+        else:
+            # Opted-in data warnings are queued without halting the loop.
+            enqueue("G", "harness-verify", _machine_flaw_text(iss), repro="harness-verify --json")
+            warned += 1
     # Release is scoped to reds absent from BOTH runs. A red seen in either run — even a
     # transient one not persistent enough to enqueue — is not evidence that a queued red is
     # fixed, so the union is the conservative set. Both samples are already in hand here.
-    red_now = ({_red_flaw_text(i) for i in first.values()}
-               | {_red_flaw_text(i) for i in second.values()})
+    red_now = ({_machine_flaw_text(i) for i in first.values()}
+               | {_machine_flaw_text(i) for i in second.values()})
     released = _release_fixed_reds(red_now, lambda: red_now)
-    n = new + verified
-    transient = len(first) - verified
+    n = new + verified + warned
+    transient = len(first) - verified - warned
     note = f"{data2.get('errors',0)} err / {data2.get('warnings',0)} warn"
     if transient:
         note += f" ({transient} transient red(s) cleared on re-check, not queued)"
@@ -505,32 +606,10 @@ def watch_harness_verify():
     # A persistent verifier RED is a stop signal, not an actionable round. The
     # flaw is queued for diagnosis, but running the self-improver while its
     # deterministic guard is red lets an unverified round mutate the guard it
-    # depends on.
+    # depends on. `verified` counts ERRORS ONLY, so a queued warning leaves the tick
+    # actionable — which is the point: a poisoned queue should be DRAINED by a round,
+    # not used to halt the loop that would drain it.
     return ("red" if verified else "ok", n, note)
-
-
-def watch_mem_audit():
-    """mem-audit errors → Governance flaws (memory drift the loop should fix)."""
-    p = tool("mem-audit")
-    r = run([sys.executable, p, "--json"] if "python" in open(p).readline() else [p, "--json"], timeout=30) \
-        if os.path.isfile(p) or p == "mem-audit" else None
-    if r is None:
-        return ("skip", 0, "mem-audit absent")
-    try:
-        data = json.loads(r.stdout)
-    except ValueError:
-        return ("skip", 0, "mem-audit no JSON")
-    n = 0
-    # mem-audit schema varies; treat any error-severity / flagged entry as drift.
-    issues = data.get("issues") or data.get("flags") or []
-    for iss in issues if isinstance(issues, list) else []:
-        sev = (iss.get("severity") if isinstance(iss, dict) else "") or ""
-        if sev == "error":
-            where = iss.get("where") if isinstance(iss, dict) else ""
-            msg = iss.get("message") if isinstance(iss, dict) else str(iss)
-            enqueue("G", "mem-audit", f"memory drift @ {where}: {msg}", repro="mem-audit --json")
-            n += 1
-    return ("ok", n, f"{n} drift error(s)")
 
 
 def _watch_paths():
@@ -565,12 +644,10 @@ def _watch_is_fresh(stamp):
 def _fresh_watch_results(stamp, note):
     """Reuse watcher health as well as freshness so an unmeasured guard cannot dispatch."""
     hv_outcome = stamp.get("harness_verify")
-    ma_outcome = stamp.get("mem_audit")
     hv_status = hv_outcome if hv_outcome in {"timeout", "error", "red"} else "skip"
-    ma_status = ma_outcome if ma_outcome in {"error", "red"} else "skip"
     if hv_status == "timeout":
         note += "; last harness-verify TIMED OUT"
-    return ((hv_status, 0, note), (ma_status, 0, note))
+    return (hv_status, 0, note)
 
 
 def _write_watch_stamp(path, stamp):
@@ -591,7 +668,7 @@ def _write_watch_stamp(path, stamp):
 
 
 def run_watch_phase():
-    """Run a cadence-limited, single-flight watch and return both watcher results."""
+    """Run a cadence-limited, single-flight watch and return the verifier result."""
     results_dir, stamp_path, lock_path = _watch_paths()
     stamp = _read_watch_stamp(stamp_path)
     if _watch_is_fresh(stamp):
@@ -612,7 +689,7 @@ def run_watch_phase():
         except BlockingIOError:
             lock_fh.close()
             note = "watch already in progress; single-flight skip"
-            return (("skip", 0, note), ("skip", 0, note))
+            return ("skip", 0, note)
         except OSError:
             lock_fh.close()
             lock_fh = None
@@ -626,7 +703,6 @@ def run_watch_phase():
             return _fresh_watch_results(stamp, note)
 
         hv = watch_harness_verify()
-        ma = watch_mem_audit()
         prior_timeouts = int((stamp or {}).get("consecutive_harness_timeouts", 0) or 0)
         consecutive_timeouts = prior_timeouts + 1 if hv[0] == "timeout" else 0
         if consecutive_timeouts == 3:
@@ -634,26 +710,21 @@ def run_watch_phase():
                 "O", "harness-verify",
                 f"harness-verify TIMED OUT on 3 consecutive watches "
                 f"(budget {HARNESS_VERIFY_TIMEOUT_SECONDS}s)",
-                repro="harness-verify --json",
+                repro="harness-verify --json", diag=_deploy_state(),
             )
             hv = (hv[0], hv[1] + 1, hv[2] + "; consecutive-timeout flaw queued")
 
-        outcome = "timeout" if hv[0] == "timeout" else (
-            "red" if hv[0] == "red" or ma[0] == "red" else (
-                "error" if hv[0] == "error" or ma[0] == "error" else "ok"
-            )
-        )
+        outcome = hv[0] if hv[0] in {"timeout", "red", "error"} else "ok"
         try:
             _write_watch_stamp(stamp_path, {
                 "timestamp": time.time(),
                 "outcome": outcome,
                 "harness_verify": hv[0],
-                "mem_audit": ma[0],
                 "consecutive_harness_timeouts": consecutive_timeouts,
             })
         except OSError:
             pass  # no stamp means the next tick watches again; never fail open to skipping
-        return hv, ma
+        return hv
     finally:
         if lock_fh is not None:
             try:
@@ -760,6 +831,23 @@ def queue_status():
     return status if isinstance(status, dict) and isinstance(status.get("actionable"), int) else None
 
 
+def _dormant_suffix(status):
+    """Render the dormant count into a tick line, or nothing when there is none."""
+    n = status.get("dormant", 0) if isinstance(status, dict) else 0
+    return f" dormant={n}" if n else ""
+
+
+def _stale_claim_suffix(status):
+    """Render the stale-claim count into a tick line, or nothing when there is none.
+
+    A claim was always invisible to the gate; before this it was invisible to the LOG too, so
+    a round that parked a flaw and died left no cross-tick trail. An older loop-queue emits no
+    `stale_claimed` key — that reads as 0 and the tick line is unchanged, never a crash.
+    """
+    n = status.get("stale_claimed", 0) if isinstance(status, dict) else 0
+    return f" stale_claimed={n}" if n else ""
+
+
 def kick_watch(quiet):
     """Detach the normal gate path; return before its inherited hook can wait."""
     env = os.environ.copy()
@@ -845,13 +933,13 @@ def main():
             sys.exit(2)
         actionable = status["actionable"]
         if actionable > 0 and not args.quiet:
-            print(f"DRY-RUN | ACT | open={actionable} | would fire one self-improve round")
+            print(f"DRY-RUN | ACT | open={actionable}{_dormant_suffix(status)} | "
+                  f"would fire one self-improve round")
         sys.exit(0)
 
     parts = []
-    hv, ma = run_watch_phase()
+    hv = run_watch_phase()
     parts.append(f"harness-verify[{hv[0]}:{hv[1]} new] {hv[2]}")
-    parts.append(f"mem-audit[{ma[0]}:{ma[1]} new] {ma[2]}")
     if args.intake:
         ri = intake_research(args.days, args.x); parts.append(f"research[{ri[0]}:{ri[1]} new]")
 
@@ -861,14 +949,43 @@ def main():
             print("ERROR: loop queue status is unreadable", file=sys.stderr)
         sys.exit(2)
     actionable = status.get("actionable", 0)
+    dormant = status.get("dormant", 0)
     verb = "ACT" if actionable > 0 else "IDLE"
 
-    line = f"{now_iso()} | {verb} | open={actionable} | " + " · ".join(parts)
+    stale_claimed = status.get("stale_claimed", 0)
+    line = (f"{now_iso()} | {verb} | open={actionable}{_dormant_suffix(status)}"
+            f"{_stale_claim_suffix(status)} | " + " · ".join(parts))
     log_tick(line)
     if not args.quiet and (actionable > 0 or args.gate or hv[0] == "timeout"):
         print(line)
+    # Dormancy is only safe while it is LOUD. An IDLE tick that is idle *because* a backlog
+    # aged out must say so, or the loop's back-off becomes indistinguishable from a clean
+    # queue — the one reading a stopped loop must never be allowed to make.
+    if dormant and actionable == 0 and not args.quiet:
+        print(f"loop-tick: IDLE with {dormant} dormant flaw(s) (untouched ≥ "
+              f"{status.get('dormant_days', 30)}d, oldest {status.get('dormant_oldest_days', 0)}d) "
+              f"— the loop is not draining them; triage by hand: loop-queue list")
+    # Same rule for the other half of the invisible backlog. A claim is where an unattended
+    # round parks work it may not commit (SELECT → PROPOSED), so an IDLE tick sitting on old
+    # claims is idle because somebody OWES a decision — not because the queue is clean.
+    if stale_claimed and actionable == 0 and not args.quiet:
+        # "oldest 0d" must never be printed for a hold we could not time — that reads as
+        # "nothing is held", the one sentence this nag exists to prevent.
+        oldest = status.get("stale_claim_oldest_days", 0)
+        untimed = status.get("stale_claim_unmeasurable", 0)
+        age = f"oldest {oldest}d" if oldest else "age unknown (no claim stamp)"
+        if oldest and untimed:
+            age += f", {untimed} untimeable"
+        # Name all THREE dispositions. A nag that offers only "dispose or reopen" pushes the
+        # operator toward disposing work that may still be owed a decision; `claim --resume`
+        # is the supported way to keep holding one, and a cross-family critic read the
+        # two-option wording as an instruction to abandon it.
+        print(f"loop-tick: IDLE with {stale_claimed} stale claim(s) (held ≥ "
+              f"{status.get('stale_claim_days', 14)}d, {age}) — a round parked them and never "
+              f"came back; resolve, reopen, or keep holding with `loop-queue claim <id> "
+              f"--resume`: loop-queue list --status claimed")
 
-    watcher_errored = any(p[0] in {"error", "red"} for p in (hv, ma))
+    watcher_errored = hv[0] in {"error", "red"}
     verifier_timed_out = hv[0] == "timeout"
 
     # Fail closed before dispatch. Previously this check happened after the

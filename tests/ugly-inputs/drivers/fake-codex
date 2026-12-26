@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Stand-in for `codex app-server`: answers the rate-limit read with the bytes of
+$HOME/../codex-reply.txt, verbatim, so the reply can be malformed on purpose."""
+import json
+import os
+import sys
+
+reply_path = os.path.join(os.path.dirname(os.environ.get("HOME", ".")), "codex-reply.txt")
+for line in sys.stdin:
+    try:
+        message = json.loads(line)
+    except ValueError:
+        continue
+    if message.get("method") == "initialize":
+        sys.stdout.write(json.dumps({"id": message.get("id"), "result": {
+            "userAgent": "ugly-fixture/1", "codexHome": "/fixture",
+            "platformFamily": "unix", "platformOs": "linux"}}) + "\n")
+    elif message.get("method") == "account/rateLimits/read":
+        try:
+            with open(reply_path, "rb") as reply:
+                body = reply.read()
+        except OSError:
+            body = b""
+        sys.stdout.flush()
+        sys.stdout.buffer.write(body.replace(b"{ID}", str(message.get("id")).encode()))
+        if not body.endswith(b"\n"):
+            sys.stdout.buffer.write(b"\n")
+    sys.stdout.flush()

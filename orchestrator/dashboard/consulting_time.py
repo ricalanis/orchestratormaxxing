@@ -284,17 +284,21 @@ def get_project_ledger(project_id: str, today: Optional[str] = None,
         ).fetchall()
         entries = [_row_to_dict(r) for r in rows]
 
-        today_seconds = sum(
-            r["duration_seconds"] for r in rows if r["work_date"] == today_str
-        )
-        week_seconds = sum(
-            r["duration_seconds"] for r in rows
-            if week_start <= r["work_date"] <= week_end
-        )
-        month_seconds = sum(
-            r["duration_seconds"] for r in rows
-            if month_start <= r["work_date"] <= month_end
-        )
+        # Totals come from the table, never from the page above: `rows` is cut
+        # at `limit`, so summing it dropped every hour whose entry fell outside
+        # the project's most recently created ones (a busy month, a backfill).
+        def _total(first: str, last: str) -> int:
+            return conn.execute(
+                "SELECT COALESCE(SUM(duration_seconds), 0) "
+                "FROM consulting_time_entries "
+                "WHERE project_id = ? AND duration_seconds IS NOT NULL "
+                "AND work_date BETWEEN ? AND ?",
+                (project_id, first, last),
+            ).fetchone()[0]
+
+        today_seconds = _total(today_str, today_str)
+        week_seconds = _total(week_start, week_end)
+        month_seconds = _total(month_start, month_end)
 
         return {
             "summary": {

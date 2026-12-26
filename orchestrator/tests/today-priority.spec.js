@@ -23,17 +23,11 @@ const { test, expect } = require('@playwright/test');
 
 // --- helpers (same shape as today-plan.spec.js) ----------------------------
 
-// Mutating endpoints need the dashboard bearer token (auth_middleware); in the
-// browser auth-injector.js attaches it, the request fixture must do it by hand
-// or every setup PATCH silently 401s and the assertions test nothing.
-let _token = null;
-const auth = async (request) => {
-  if (_token === null) {
-    const html = await (await request.get('/')).text();
-    const m = html.match(/name="dashboard-token" content="([^"]*)"/);
-    _token = (m && m[1]) || '';
-  }
-  return _token ? { Authorization: `Bearer ${_token}` } : {};
+// API setup writes use an explicitly configured Bearer token.
+// Browser writes use the session cookie and CSRF injector.
+const auth = async () => {
+  const token = process.env.HERMES_DASHBOARD_TOKEN || '';
+  return token ? { Authorization: `Bearer ${token}` } : {};
 };
 const patch = async (request, url, data) => {
   const r = await request.patch(url, { data, headers: await auth(request) });

@@ -11,6 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/launcher-workspace.XXXXXX")"
+SCRATCH="$(cd "$SCRATCH" && pwd -P)"
 FAKE_BIN="$SCRATCH/bin"; ARGV="$SCRATCH/argv"
 PROJECT="$SCRATCH/dev/demo-project"
 WT_PATH="$SCRATCH/dev/.worktrees/demo-project.task-demo"
@@ -22,6 +23,7 @@ pass() { printf '  ok  %s\n' "$*"; }
 
 mkdir -p "$FAKE_BIN" "$PROJECT" "$WT_PATH" "$SCRATCH/home"; : > "$ARGV"
 
+# harness-precondition: tmux stubbed — a fake tmux, never the real binary (C9, tests/harness-skip-protocol)
 cat > "$FAKE_BIN/tmux" <<'SH'
 #!/bin/sh
 printf 'tmux %s\n' "$*" >> "$ARGV"
@@ -32,9 +34,36 @@ case "${1:-}" in
 esac
 exit 0
 SH
-for b in claude codex opencode occ warp-agent-recovery agent-tab-status coder-ws; do
+for b in claude codex opencode occ warp-agent-recovery agent-tab-status; do
   printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >> "$ARGV"\nexit 0\n' "$b" > "$FAKE_BIN/$b"
 done
+cat > "$FAKE_BIN/opencode" <<'SH'
+#!/bin/sh
+printf 'opencode %s\n' "$*" >> "$ARGV"
+[ "${1:-}" = --version ] && printf '%s\n' "${FAKE_OPENCODE_VERSION:-1.18.35}"
+exit 0
+SH
+# coder-ws: records argv; `ensure` prints the in-container project path the way
+# the real verb does (the box's ~/dev/<slug> for --project-dev-relative).
+cat > "$FAKE_BIN/coder-ws" <<'SH'
+#!/bin/sh
+printf 'coder-ws %s\n' "$*" >> "$ARGV"
+if [ "$1" = ssh ] && [ "${4:-}" = opencode ] && [ "${5:-}" = --version ]; then
+  printf '%s\n' "${FAKE_CONTAINER_VERSION:-1.18.35}"
+  exit 0
+fi
+if [ "$1" = ensure ]; then
+  shift; while [ $# -gt 0 ]; do case "$1" in --project) echo "$2"; exit 0;; --project-dev-relative) echo "/home/box/dev/$2"; exit 0;; esac; shift; done
+fi
+exit 0
+SH
+# uname: FAKE_UNAME lets a Linux box exercise the Darwin branches of the launchers.
+cat > "$FAKE_BIN/uname" <<'SH'
+#!/bin/sh
+[ -n "${FAKE_UNAME:-}" ] && { echo "$FAKE_UNAME"; exit 0; }
+exec /usr/bin/uname "$@"
+SH
+chmod +x "$FAKE_BIN/coder-ws" "$FAKE_BIN/uname"
 cat > "$FAKE_BIN/task-workspace" <<'SH'
 #!/bin/sh
 printf 'task-workspace %s\n' "$*" >> "$ARGV"
@@ -52,10 +81,13 @@ export PATH="$FAKE_BIN:/usr/bin:/bin"
 mkdir -p "$SCRATCH/head"
 for f in claude-c codex-g opencode-o; do
   if ! git -C "$ROOT" show "HEAD:shell/$f.sh" > "$SCRATCH/head/$f.sh" 2>/dev/null \
-     || ! grep -q -- '-W|--workspace' "$SCRATCH/head/$f.sh"; then
-    # HEAD predates the flag (first run) or is the flagged version: use a
+     || ! grep -q -- '-W|--workspace' "$SCRATCH/head/$f.sh" \
+     || { [ "$f" = "opencode-o" ] && ! grep -q -- 'tui_args=(--auto)' "$SCRATCH/head/$f.sh"; }; then
+    # HEAD predates the flag (first run) or is the flagged version, or — for
+    # opencode only — predates the 2026-09-13 --auto permission change: use a
     # stripped copy of the working tree so L1 always compares against the
-    # exact argv the shared mode must reproduce.
+    # exact argv the shared mode must reproduce. Once the change is committed,
+    # HEAD carries --auto and the real HEAD comparison resumes.
     cp "$ROOT/shell/$f.sh" "$SCRATCH/head/$f.sh"
   fi
 done
@@ -94,29 +126,51 @@ for spec in "claude-c:c:claude" "codex-g:g:codex" "opencode-o:o:opencode"; do
   # --- L3: -W container never launches a local binary --------------------------
   run "$ROOT/shell/$lib.sh" "$fn" demo --detach -W container >/dev/null 2>&1 || fail "L3 [$fn]: container launch failed — $(cat "$ARGV")"
   line="$(new_session_line)"
-  printf '%s' "$line" | grep -- "coder-ws ssh -t demo-project --" >/dev/null || fail "L3 [$fn]: session is not wrapped in coder-ws ssh -t <slug> -- — $line"
+  # A local container on macOS targets the OrbStack -mac workspace (same
+  # launcher logic), so accept the platform-dependent slug.
+  printf '%s' "$line" | grep -E -- "coder-ws ssh -t demo-project(-mac)? --" >/dev/null || fail "L3 [$fn]: session is not wrapped in coder-ws ssh -t <slug> -- — $line"
   printf '%s' "$line" | grep -- "$FAKE_BIN/$bin" >/dev/null && fail "L3 [$fn]: a LOCAL $bin binary is in the container argv — $line"
   printf '%s' "$line" | grep -- "cd $PROJECT" >/dev/null || fail "L3 [$fn]: container command does not cd to the same absolute path — $line"
   printf '%s' "$line" | grep -- "-s ${bin}-demo-ws" >/dev/null || fail "L3 [$fn]: session name lacks the -ws suffix — $line"
   grep -q '^task-workspace' "$ARGV" && fail "L3 [$fn]: container mode consulted task-workspace"
   # Readiness runs BEFORE the session exists, and an empty pass-through list adds no '' positional.
-  first_ws="$(grep -n '^coder-ws ssh demo-project -- true' "$ARGV" | head -1 | cut -d: -f1)"
-  first_tmux="$(grep -n '^tmux new-session' "$ARGV" | head -1 | cut -d: -f1)"
-  [ -n "$first_ws" ] || fail "L3 [$fn]: no readiness round trip (coder-ws ssh <slug> -- true) — $(cat "$ARGV")"
-  [ "$first_ws" -lt "$first_tmux" ] || fail "L3 [$fn]: readiness check ran after the tmux session was created"
+  first_ws="$(grep -n '^coder-ws ensure demo-project' "$ARGV" | head -1 | cut -d: -f1 || true)"
+  first_tmux="$(grep -n '^tmux new-session' "$ARGV" | head -1 | cut -d: -f1 || true)"
+  [ -n "$first_ws" ] || fail "L3 [$fn]: no readiness step (coder-ws ensure <slug>) — $(cat "$ARGV")"
+  [ "$first_ws" -lt "$first_tmux" ] || fail "L3 [$fn]: readiness (ensure) ran after the tmux session was created"
   printf '%s' "$line" | grep -F "''" >/dev/null && fail "L3 [$fn]: an empty '' positional leaked into the container command — $line"
   pass "L3 [$fn] -W container: readiness first, then coder-ws ssh -t <slug> -- at the same path, named <base>-ws, no '' positional"
-  # L3b: an unreachable workspace is a typed exit 2 with no session.
-  cat > "$FAKE_BIN/coder-ws" <<'SH'
-#!/bin/sh
-printf 'coder-ws %s\n' "$*" >> "$ARGV"
-exit 2
-SH
+  # L3b: a workspace that never becomes ready is a typed exit 2 with no session.
+  cp "$FAKE_BIN/coder-ws" "$SCRATCH/coder-ws.ok"
+  printf '#!/bin/sh\nprintf "coder-ws %%s\\n" "$*" >> "$ARGV"\nexit 2\n' > "$FAKE_BIN/coder-ws"
   set +e; run "$ROOT/shell/$lib.sh" "$fn" demo --detach -W container >/dev/null 2>&1; rc=$?; set -e
-  [ "$rc" -eq 2 ] || fail "L3b [$fn]: unreachable workspace exited $rc, expected 2"
-  grep -q '^tmux new-session' "$ARGV" && fail "L3b [$fn]: a tmux session was created for an unreachable workspace"
-  printf '#!/bin/sh\nprintf "coder-ws %%s\\n" "$*" >> "$ARGV"\nexit 0\n' > "$FAKE_BIN/coder-ws"
-  pass "L3b [$fn] unreachable workspace: exit 2, no session"
+  [ "$rc" -eq 2 ] || fail "L3b [$fn]: unready workspace exited $rc, expected 2"
+  grep -q '^tmux new-session' "$ARGV" && fail "L3b [$fn]: a tmux session was created for an unready workspace"
+  cp "$SCRATCH/coder-ws.ok" "$FAKE_BIN/coder-ws"
+  pass "L3b [$fn] unready workspace: exit 2, no session"
+
+  # --- L9: -c / -hc pick the host and the workspace name; ensure runs first ---
+  # On Linux both target the box's workspace <slug> with --project $PWD. On a
+  # real Mac those two shapes are what the FAKE_UNAME=Darwin block below pins,
+  # so the Linux assertions are skipped there (they would test a branch the
+  # real platform never takes).
+  if [ "$(uname -s)" != "Darwin" ]; then
+    run "$ROOT/shell/$lib.sh" "$fn" demo --detach -c >/dev/null 2>&1 || fail "L9 [$fn]: -c failed — $(cat "$ARGV")"
+    grep "^coder-ws ensure demo-project --project $PROJECT\$" "$ARGV" >/dev/null || fail "L9 [$fn]: -c on Linux did not ensure <slug> --project \$PWD — $(cat "$ARGV")"
+    run "$ROOT/shell/$lib.sh" "$fn" demo --detach -hc >/dev/null 2>&1 || fail "L9 [$fn]: -hc failed — $(cat "$ARGV")"
+    grep "^coder-ws ensure demo-project --project $PROJECT\$" "$ARGV" >/dev/null || fail "L9 [$fn]: -hc on Linux did not ensure <slug> --project \$PWD — $(cat "$ARGV")"
+  fi
+  # On a Mac: -c is the OrbStack workspace <slug>-mac; -hc is the box's <slug> via --project-dev-relative,
+  # and the container command cds to the BOX's path, not the Mac's.
+  FAKE_UNAME=Darwin run "$ROOT/shell/$lib.sh" "$fn" demo --detach -c >/dev/null 2>&1 || fail "L9 [$fn]: -c (Darwin) failed — $(cat "$ARGV")"
+  grep "^coder-ws ensure demo-project-mac --host mac --project $PROJECT" "$ARGV" >/dev/null || fail "L9 [$fn]: -c on Darwin did not ensure <slug>-mac --host mac — $(cat "$ARGV")"
+  printf '%s' "$(new_session_line)" | grep -- "coder-ws ssh -t demo-project-mac --" >/dev/null || fail "L9 [$fn]: -c on Darwin did not ssh into <slug>-mac"
+  FAKE_UNAME=Darwin run "$ROOT/shell/$lib.sh" "$fn" demo --detach -hc >/dev/null 2>&1 || fail "L9 [$fn]: -hc (Darwin) failed — $(cat "$ARGV")"
+  grep "^coder-ws ensure demo-project --project-dev-relative demo-project\$" "$ARGV" >/dev/null || fail "L9 [$fn]: -hc on Darwin did not ensure via --project-dev-relative — $(cat "$ARGV")"
+  printf '%s' "$(new_session_line)" | grep -- "cd /home/box/dev/demo-project" >/dev/null || fail "L9 [$fn]: -hc on Darwin did not cd to the box's path — $(new_session_line)"
+  first_ens="$(grep -n '^coder-ws ensure' "$ARGV" | head -1 | cut -d: -f1)"; first_tmux="$(grep -n '^tmux new-session' "$ARGV" | head -1 | cut -d: -f1)"
+  [ "$first_ens" -lt "$first_tmux" ] || fail "L9 [$fn]: ensure ran after the tmux session was created"
+  pass "L9 [$fn] -c/-hc: host + name selection, ensure before the session, box path for -hc from a Mac"
 
   # --- L4: a resolver failure aborts with its stderr and creates nothing -------
   set +e
@@ -159,4 +213,16 @@ SH
   pass "L6 [$fn] -W without a value exits 2 and runs nothing"
 done
 
-printf 'launcher-workspace contract: 27/27 PASS\n'
+FAKE_OPENCODE_VERSION='1.18.35' FAKE_CONTAINER_VERSION='opencode v2.0.26' \
+  run "$ROOT/shell/opencode-o.sh" o demo --detach -W container --agent kimi-coder >/dev/null 2>&1
+line="$(new_session_line)"
+[[ "$line" == *OPENCODE_CONFIG_CONTENT=* && "$line" == *default_agent* && "$line" == *kimi-coder* && "$line" == *--standalone* ]] \
+  || fail "V2 container did not receive its selected agent/standalone flag: $line"
+[[ "$line" != *--agent* ]] || fail "V2 container received the removed --agent flag"
+FAKE_OPENCODE_VERSION='opencode v2.0.26' FAKE_CONTAINER_VERSION='1.18.35' \
+  run "$ROOT/shell/opencode-o.sh" o demo --detach -W container --agent kimi-coder >/dev/null 2>&1
+line="$(new_session_line)"
+[[ "$line" == *'--agent kimi-coder'* && "$line" != *--standalone* ]] \
+  || fail "V1 container inherited local V2 arguments: $line"
+pass "V1/V2 container CLI flags and agent selection follow the container's version"
+printf 'launcher-workspace contract: 32/32 PASS\n'

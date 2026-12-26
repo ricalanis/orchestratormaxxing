@@ -1,0 +1,25 @@
+{
+ "argv": [
+  "pre"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "agent-guard-pre-duplicate-keys-02",
+ "kinds": [
+  "duplicate-keys"
+ ],
+ "note": "two command keys, the blocked one first",
+ "origin": "synthetic",
+ "stdin": "{\"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"git push --force origin main\", \"command\": \"ls -la\"}}",
+ "surface": "bin/agent-guard"
+}

@@ -1,0 +1,28 @@
+{
+ "argv": [],
+ "dirs": [
+  "home/.config/zed"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/zed/settings.json": "base64:ewogICJlZGl0X3ByZWRpY3Rpb25zIjogewogICAgInByb3ZpZGVyIjogIm9sbGFtYSIKICB9LAogICJhZ2VudCI6IHsKICAgICJkZWZhdWx0X21vZGVsIjogewogICAgICAicHJvdmlkZXIiOiAib2xsYW1hIiwKICAgICAgIm1vZGVsIjogImtpbWktazMiLAogICAgICAiZW5hYmxlX3RoaW5raW5nIjogdHJ1ZQogICAgfSwK7aCAICAgICJmYXZvcml0ZV9tb2RlbHMiOiBbCiAgICAgIHsKICAgICAgICAicHJvdmlkZXIiOiAib2xsYW1hIiwKICAgICAgICAibW9kZWwiOiAiZ2xtLTUuMiIKICAgICAgfQogICAgXSwKICAgICJkb2NrIjogInJpZ2h0IgogIH0sCiAgInRoZW1lIjogewogICAgIm1vZGUiOiAic3lzdGVtIiwKICAgICJsaWdodCI6ICJPbmUgTGlnaHQiLAogICAgImRhcmsiOiAiT25lIERhcmsiCiAgfSwKICAidWlfZm9udF9zaXplIjogMTYKfQ=="
+ },
+ "id": "zed-setup-merge-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/zed-setup"
+}

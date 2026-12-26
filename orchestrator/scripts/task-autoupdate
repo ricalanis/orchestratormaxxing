@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Best-effort task reporting for completed agent turns; no model calls."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+HOSTS = {"claude", "codex", "opencode", "cursor", "omp", "devin", "hermes", "warp", "zed", "t3"}
+COMMAND = '"$HOME/.local/bin/task-autoupdate" hook --host claude'
+ENTRY = {"hooks": [{"type": "command", "command": COMMAND, "timeout": 5}]}
+TASK = re.compile(r"\bt_[0-9a-f]{8}\b")
+SECRET = re.compile(r"-----BEGIN|\bbearer\s+\S+|(?:key|token|secret|password)\S*\s*[:=]\s*"
+                    r"[\"']?[A-Za-z0-9+/=_-]{32,}", re.I)
+
+
+def atomic(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary = tempfile.mkstemp(prefix=".autoupdate-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def marked():
+    return any(os.environ.get(k) == "1" for k in (
+        "ORCHESTRATORMAXXING_HARNESS_CHILD", "ORCHESTRATORMAXXING_HARNESS_CHILD"))
+
+
+def child_env(host):
+    return {**os.environ, "OMAXX_AGENT": host, "ORCHESTRATORMAXXING_HARNESS_CHILD": "1",
+            "ORCHESTRATORMAXXING_HARNESS_CHILD": "1"}
+
+
+def hook(host):
+    if host not in HOSTS or marked():
+        return
+    raw = sys.stdin.buffer.read(65537)
+    if len(raw) > 65536 or not isinstance(json.loads(raw), dict):
+        return
+    folder = Path.home() / ".local/state/task-update/autoupdate"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, path = tempfile.mkstemp(prefix=".input-", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(raw)
+        # Preserve the parent markers for run's decision; task-update children get marked later.
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run", "--host", host,
+                          "--input", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except Exception:
+        Path(path).unlink(missing_ok=True)
+        raise
+
+
+def sidechain(row):
+    return any(row.get(k) for k in ("isSidechain", "is_sidechain", "is_subagent", "subagent", "agent_id"))
+
+
+def transcript(path):
+    # A long session keeps its first message at the head and its last turn at the tail: read both ends and
+    # never guess from the middle. Lines cut by either boundary do not parse and are dropped.
+    limit = 2 * 1024 * 1024
+    with Path(path).open("rb") as stream:
+        stream.seek(0, 2)
+        size = stream.tell()
+        stream.seek(0)
+        if size <= limit:
+            raw = stream.read(limit)
+        else:
+            head = stream.read(262144)
+            stream.seek(size - limit)
+            raw = head + b"\n" + stream.read(limit)
+    rows = []
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+            if isinstance(row, dict):
+                rows.append(row)
+        except (ValueError, UnicodeError):
+            continue
+    return rows
+
+
+def message(row):
+    value = row.get("message", row)
+    return value if isinstance(value, dict) else {}
+
+
+def blocks(row):
+    content = message(row).get("content", [])
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return content if isinstance(content, list) else []
+
+
+def text_of(row):
+    return "\n".join(b.get("text", "") for b in blocks(row) if isinstance(b, dict) and b.get("type") == "text")
+
+
+def summarize(text, host):
+    text = "\n".join(line for line in text.splitlines() if not SECRET.search(line))
+    text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = re.sub(r"(?m)^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)", "", text)
+    text = re.sub(r"[*_`~]", "", text)
+    text = " ".join(text.split())
+    if not text:
+        return ""
+    prefix = f"[auto · {host}] "
+    limit = 500 - len(prefix)
+    if len(text) > limit:
+        clipped = text[:limit + 1]
+        boundaries = list(re.finditer(r"[.!?](?:\s|$)", clipped))
+        if boundaries and boundaries[-1].end() > limit // 2:
+            text = clipped[:boundaries[-1].start() + 1]
+        else:
+            text = clipped[:limit].rsplit(" ", 1)[0] if " " in clipped[:limit] else ""
+    return prefix + text if text else ""
+
+
+def run(host, path):
+    deadline = time.monotonic() + 44
+    home = Path.home()
+    config = home / ".config/task-update"
+    try:
+        if host not in HOSTS or marked():
+            return
+        if (config / "autoupdate").exists() and (config / "autoupdate").read_text().strip() == "off":
+            return
+        if os.environ.get("T3CODE_THREAD_ID") and (config / "t3-reports").exists():
+            return
+        if path.stat().st_size > 65536:
+            return
+        data = json.loads(path.read_bytes())
+        session = data.get("session_id", "")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", session) or sidechain(data):
+            return
+        rows = transcript(data["transcript_path"])
+        if any(sidechain(row) for row in rows):
+            return
+        users = [i for i, row in enumerate(rows) if message(row).get("role") == "user" and not row.get("isMeta")
+                 and any(b.get("type") == "text" for b in blocks(row) if isinstance(b, dict))]
+        if not users:
+            return
+        match = TASK.search(text_of(rows[users[0]]))
+        if not match:
+            return
+        task = match.group()
+        turn = rows[users[-1] + 1:]
+        assistant = [row for row in turn if message(row).get("role") == "assistant"]
+        tools = [b for row in assistant for b in blocks(row)
+                 if isinstance(b, dict) and b.get("type") == "tool_use"]
+        if not tools or not assistant:
+            return
+        for tool in tools:
+            args = tool.get("input", {})
+            command = args.get("command", "") if isinstance(args, dict) else ""
+            if re.search(r"\btask-update\s+(?:--json\s+)?comment\s+[\"']?" + task + r"\b", command):
+                return
+        comment = summarize(text_of(assistant[-1]), host)
+        if not comment:
+            return
+        active = any(tool.get("name", "").lower() in (
+            "bash", "shell", "exec_command", "terminal", "edit", "write", "multiedit", "apply_patch") for tool in tools)
+        folder = home / ".local/state/task-update/autoupdate" / host
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for old in folder.glob("*.json"):
+            if time.time() - old.stat().st_mtime > 14 * 86400:
+                old.unlink(missing_ok=True)
+        state = folder / (session + ".json")
+        lock_fd = os.open(folder / (session + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(lock_fd, "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            previous = json.loads(state.read_text()) if state.exists() else {}
+            if previous.get("task") == task and time.time() - previous.get("time", 0) < 900:
+                return
+            record = {"time": time.time(), "host": host, "task": task, "outcome": "comment_failed"}
+            # Reserve before sending: ambiguous or interrupted writes must not be retried.
+            atomic(state, json.dumps(record) + "\n")
+
+            def call(*args):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                return subprocess.run([str(home / ".local/bin/task-update"), *args],
+                                      env=child_env(host), stdin=subprocess.DEVNULL, capture_output=True,
+                                      timeout=remaining, text=True)
+
+            try:
+                if call("comment", task, comment).returncode:
+                    return
+                record["outcome"] = "commented"
+                atomic(state, json.dumps(record) + "\n")
+                if active:
+                    shown = call("show", task, "--json")
+                    row = json.loads(shown.stdout).get("task", {}) if shown.returncode == 0 else {}
+                    if row.get("native_status", row.get("status")) == "ready":
+                        result = call("propose", task, "in_progress",
+                                      "Trabajo iniciado en esta sesión (automático).")
+                        record["outcome"] = "proposed" if result.returncode == 0 else "proposal_failed"
+            except (OSError, ValueError, subprocess.SubprocessError, TimeoutError):
+                if record["outcome"] != "comment_failed":
+                    record["outcome"] = "followup_failed"
+            finally:
+                atomic(state, json.dumps(record) + "\n")
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def owned(item):
+    return isinstance(item, dict) and item.get("type") == "command" and item.get("command") == COMMAND
+
+
+def settings_data():
+    path = (Path.home() / ".claude/settings.json").resolve()
+    return path, json.loads(path.read_text()) if path.exists() else {}
+
+
+def install_hooks(remove=False, dry_run=False):
+    if not (Path.home() / ".claude").is_dir():
+        return
+    path, data = settings_data()
+    before = path.read_bytes() if path.exists() else b"{}\n"
+    hooks = data.setdefault("hooks", {})
+    entries = hooks.get("Stop", [])
+    cleaned = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not any(owned(h) for h in entry.get("hooks", [])):
+            cleaned.append(entry)
+        else:
+            remaining = [h for h in entry["hooks"] if not owned(h)]
+            if remaining:
+                cleaned.append({**entry, "hooks": remaining})
+    if not remove:
+        cleaned.append(ENTRY)
+    if cleaned == entries:
+        return
+    hooks["Stop"] = cleaned
+    if dry_run:
+        return
+    backup = Path(str(path) + ".before-task-autoupdate")
+    if not backup.exists():
+        atomic(backup, before.decode())
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
+    atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    path.chmod(mode)
+
+
+def status():
+    config = Path.home() / ".config/task-update/autoupdate"
+    _, data = settings_data()
+    wired = any(owned(h) for e in data.get("hooks", {}).get("Stop", []) for h in e.get("hooks", []))
+    rows = []
+    for path in (Path.home() / ".local/state/task-update/autoupdate").glob("*/*.json"):
+        try:
+            rows.append(json.loads(path.read_text()))
+        except (OSError, ValueError):
+            continue
+    return {"enabled": not (config.exists() and config.read_text().strip() == "off"),
+            "hosts": ["claude"] if wired else [], "runs": sorted(rows, key=lambda r: r["time"], reverse=True)[:10]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="verb", required=True)
+    for name in ("hook", "run"):
+        child = sub.add_parser(name)
+        child.add_argument("--host", required=True)
+        if name == "run":
+            child.add_argument("--input", type=Path, required=True)
+    sub.add_parser("install-hooks").add_argument("--dry-run", action="store_true")
+    sub.add_parser("uninstall-hooks")
+    sub.add_parser("status").add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.verb == "hook":
+            hook(args.host)
+        elif args.verb == "run":
+            # Bound file parsing, locks and filesystem work as well as subprocesses.
+            signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(TimeoutError()))
+            signal.alarm(45)
+            run(args.host, args.input)
+        elif args.verb == "status":
+            result = status()
+            print(json.dumps(result) if args.json else
+                  ("on" if result["enabled"] else "off") + " hosts=" + ",".join(result["hosts"]) +
+                  "\n" + "\n".join(json.dumps(row) for row in result["runs"]))
+        else:
+            install_hooks(args.verb == "uninstall-hooks", getattr(args, "dry_run", False))
+    except Exception:
+        if args.verb not in ("hook", "run"):
+            print("task-autoupdate: unable to read or update configuration", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

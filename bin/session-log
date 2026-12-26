@@ -1,34 +1,11 @@
 #!/usr/bin/env python3
-"""session-log — per-project changelog + WIP persistence for every Claude Code session.
+"""Optional handoff notes. Select a private SESSION_LOG_DIR outside Git.
 
-The workflow primitive: each session's work is persisted, *scoped to the current project*, into
-two human-facing artifacts under `<project>/docs/` with opposite lifecycles —
-
-  docs/changelog.md   DURABLE, append-then-archive. The backward audit: *what was done & why*.
-                      Newest entries on top; older entries roll to docs/changelog-archive/<YYYY-MM>.md
-                      once the live file exceeds a threshold, so only a recent TAIL is ever loaded.
-  docs/WIP.md         STICKY, overwritten each session. The forward state: *where things stand
-                      right now & next steps* — the resume/handoff note. Small by construction.
-
-Project scope (settled with the user): git repo root FIRST, fall back to the current folder
-(`git rev-parse --show-toplevel` → on failure, `pwd`) — same idiom as bin/loop-queue. One log set
-per project; no global monolith. Override the docs base with $SESSION_LOG_DIR (used by tests).
-
-This tool is DETERMINISTIC (no LLM). The model supplies prose (via /wrap-up); the tool does the
-file writes, the tail load, and the staleness check the Stop/SessionStart hooks read.
-
-Commands:
-  session-log changelog "<text>" [--tag feat|fix|docs|...]   # prepend a timestamped entry
-  session-log wip set [--from <file>]                        # overwrite docs/WIP.md (body on stdin)
-  session-log wip show                                       # print docs/WIP.md
-  session-log wip clear                                      # remove docs/WIP.md
-  session-log tail [--n 10] [--json]                         # recent changelog + current WIP (hook load)
-  session-log check [--json]                                 # staleness gate (Stop-hook primitive)
-
-Env: SESSION_LOG_DIR (docs base override) · SESSION_LOG_KEEP (live changelog entry cap, default 50)
-     SESSION_LOG_TS (frozen "YYYY-MM-DD HH:MM" stamp, for deterministic tests)
+SESSION_LOG_KEEP limits live entries (default 50). SESSION_LOG_TS overrides
+the timestamp for deterministic tests. No provider reads these notes on start.
 """
-import argparse, json, os, re, subprocess, sys, tempfile
+from pathlib import Path
+import argparse, fcntl, json, os, re, subprocess, sys, tempfile, time
 from datetime import datetime
 
 
@@ -50,7 +27,7 @@ def repo_root():
 
 
 def docs_dir():
-    return os.environ.get("SESSION_LOG_DIR") or os.path.join(repo_root(), "docs")
+    return os.path.realpath(os.path.expanduser(os.environ["SESSION_LOG_DIR"].strip()))
 
 
 def changelog_path():
@@ -65,15 +42,6 @@ def archive_dir():
     return os.path.join(docs_dir(), "changelog-archive")
 
 
-def disp(path):
-    """Repo-relative path for display, but only when it's actually under the repo."""
-    if git_toplevel():
-        rel = os.path.relpath(path, repo_root())
-        if not rel.startswith(".."):
-            return rel
-    return path
-
-
 def now_stamp():
     return os.environ.get("SESSION_LOG_TS") or datetime.now().strftime("%Y-%m-%d %H:%M")
 
@@ -85,12 +53,21 @@ def keep_count():
         return 50
 
 
+def read_text(path):
+    """Read a log file. Bytes that are not text decode to U+FFFD instead of raising:
+    the SessionStart and Stop hooks load these files and must not die on one damaged byte."""
+    with open(path, errors="replace") as fh:
+        return fh.read()
+
+
 # ── atomic write (mirrors bin/loop-queue save) ────────────────────────────────────────────────
 def atomic_write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".session-log.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as fh:
+        # errors="replace": text that came in as undecodable bytes (stdin or an
+        # argument) is written as "?" instead of raising after the entry was built.
+        with os.fdopen(fd, "w", errors="replace") as fh:
             fh.write(text)
         os.replace(tmp, path)  # atomic
     finally:
@@ -124,19 +101,56 @@ def entry_month(entry):
     return m.group(1) if m else "undated"
 
 
+def lock_log_dir(path):
+    """Exclusive, bounded flock on the directory that holds the changelog.
+
+    The directory itself is the lock: a sidecar file under docs/ would appear as
+    an untracked file in every adopted project and `check` would count it as a
+    source change. Returns the open descriptor (closing it, or exiting, releases
+    the lock) or None when the wait ran out."""
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    fd = os.open(d, os.O_RDONLY)
+    deadline = time.monotonic() + float(os.environ.get("SESSION_LOG_LOCK_TIMEOUT", "10"))
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return None
+            time.sleep(0.05)
+
+
 def cmd_changelog(args):
     text = args.text
     if not text:
         print("changelog: entry text required", file=sys.stderr)
         return 2
+    # One writer at a time across the whole read -> prepend -> archive roll ->
+    # write. Two sessions that both read before either wrote left the file with
+    # one entry while both reported success; at the archive cap the same overlap
+    # also wrote one entry twice.
+    path = changelog_path()
+    lock = lock_log_dir(path)
+    if lock is None:
+        print("changelog: another session is writing this log — gave up after the "
+              "bounded wait; nothing was written, run the command again", file=sys.stderr)
+        return 1
+    try:
+        return _changelog_locked(args, text, path)
+    finally:
+        os.close(lock)
+
+
+def _changelog_locked(args, text, path):
     tag = f" — {args.tag}" if args.tag else ""
     entry = f"## {now_stamp()}{tag}\n{text.strip()}\n\n"
 
-    path = changelog_path()
     existing = ""
     if os.path.isfile(path):
-        with open(path) as fh:
-            existing = fh.read()
+        existing = read_text(path)
     preamble, entries = split_changelog(existing)
     if not preamble.strip():
         preamble = CHANGELOG_HEADER
@@ -155,14 +169,14 @@ def cmd_changelog(args):
             ap = os.path.join(archive_dir(), f"{month}.md")
             prior = ""
             if os.path.isfile(ap):
-                pre, prior_entries = split_changelog(open(ap).read())
+                pre, prior_entries = split_changelog(read_text(ap))
                 prior = "".join(prior_entries)
             head = f"# Changelog archive — {month}\n\n"
             atomic_write(ap, head + "".join(items) + prior)
         rolled = len(overflow)
 
     atomic_write(path, preamble + "".join(entries))
-    print(f"+ changelog: {disp(path)}" + (f" (rolled {rolled} entry(ies) to archive)" if rolled else ""))
+    print(f"+ changelog: {path}" + (f" (rolled {rolled} entry(ies) to archive)" if rolled else ""))
     return 0
 
 
@@ -170,9 +184,9 @@ def cmd_wip(args):
     path = wip_path()
     if args.action == "show":
         if os.path.isfile(path):
-            sys.stdout.write(open(path).read())
+            sys.stdout.write(read_text(path))
         else:
-            print("(no WIP — docs/WIP.md does not exist yet)")
+            print("(no WIP — WIP.md does not exist yet)")
         return 0
     if args.action == "clear":
         if os.path.isfile(path):
@@ -183,8 +197,11 @@ def cmd_wip(args):
         return 0
     # set
     if args.from_file:
-        with open(args.from_file) as fh:
-            body = fh.read()
+        try:
+            body = read_text(args.from_file)
+        except OSError as exc:
+            print(f"wip set: cannot read {args.from_file}: {exc.strerror}", file=sys.stderr)
+            return 2
     elif not sys.stdin.isatty():
         body = sys.stdin.read()
     else:
@@ -193,7 +210,7 @@ def cmd_wip(args):
     project = os.path.basename(repo_root())
     out = f"# WIP — {project}\n_Updated: {now_stamp()}_\n\n{body.strip()}\n"
     atomic_write(path, out)
-    print(f"+ wip: {disp(path)}")
+    print(f"+ wip: {path}")
     return 0
 
 
@@ -201,13 +218,13 @@ def cmd_tail(args):
     cp, wp = changelog_path(), wip_path()
     recent = []
     if os.path.isfile(cp):
-        _, entries = split_changelog(open(cp).read())
+        _, entries = split_changelog(read_text(cp))
         recent = entries[: args.n]
-    wip = open(wp).read().rstrip() if os.path.isfile(wp) else None
+    wip = read_text(wp).rstrip() if os.path.isfile(wp) else None
 
     if args.json:
         # Always emit a parseable object — even in a fresh project. Text mode stays silent there
-        # (the SessionStart hook must not nag), but a machine caller needs JSON either way.
+        # (no implicit context), but a machine caller needs JSON either way.
         print(json.dumps({
             "changelog": {"path": cp, "requested": args.n, "returned": len(recent),
                           "entries": [e.rstrip() for e in recent]},
@@ -221,15 +238,9 @@ def cmd_tail(args):
     if wip is not None:
         parts.append(wip)
     if parts:
-        print("── Project session log (docs/) " + "─" * 28)
+        print("── External session log " + "─" * 28)
         print("\n\n".join(parts))
-    return 0  # silent when no log exists yet (SessionStart hook stays quiet in fresh projects)
-
-
-# ── staleness gate (Stop-hook primitive) — deterministic, no LLM ──────────────────────────────
-def _is_log_path(rel):
-    base = os.path.basename(rel)
-    return base in ("changelog.md", "WIP.md") or "changelog-archive/" in rel.replace("\\", "/")
+    return 0  # silent when no log exists yet (no files created)
 
 
 def _parse_porcelain(out):
@@ -255,7 +266,7 @@ def _check_wip_stale():
     wp = wip_path()
     if not (os.path.isfile(wp) and os.path.isfile(cp)):
         return False
-    _, entries = split_changelog(open(cp).read())
+    _, entries = split_changelog(read_text(cp))
     if not entries:
         return False
     first_entry = entries[0]
@@ -277,31 +288,24 @@ def check(as_json):
     if not root:
         result = {"stale": False, "changed": 0, "reason": "not a git repo (no change signal)"}
         return _emit_check(result, as_json)
-    # Opt-in per project: a repo is "adopted" once it has a docs/ log. Until then `check` stays
-    # silent — so the global Stop hook never nags throwaway/cloned repos that never used /wrap-up.
-    # (Run /wrap-up once to adopt; it creates the files.)
     if not (os.path.isfile(changelog_path()) or os.path.isfile(wip_path())):
         return _emit_check({"stale": False, "changed": 0,
-                            "reason": "project has not adopted session-log (no docs/ log yet)"}, as_json)
+                            "reason": "no external log yet"}, as_json)
     try:
         out = subprocess.run(["git", "-C", root, "status", "--porcelain"],
                              capture_output=True, text=True, timeout=15).stdout
     except Exception as ex:
         return _emit_check({"stale": False, "changed": 0, "reason": f"git status failed: {ex}"}, as_json)
 
-    changed = _parse_porcelain(out)
-    src = [p for p in changed if not _is_log_path(p)]
+    src = _parse_porcelain(out)
 
     # Check if WIP.md is stale relative to the newest changelog entry.
-    # WIP.md is supposed to be overwritten each session — if it's older than the
-    # newest changelog entry, sessions have been logging work without refreshing
-    # the handoff note. This check runs independently of source-changes.
     wip_stale = _check_wip_stale()
 
     if not src:
         reason = "no uncommitted source changes (logs/clean)"
         if wip_stale:
-            reason += "; WIP.md is older than the newest changelog entry — run /wrap-up to refresh"
+            reason += "; WIP.md is older than the newest changelog entry — refresh"
         return _emit_check({"stale": False, "wip_stale": wip_stale, "changed": 0,
                             "reason": reason}, as_json)
 
@@ -320,7 +324,7 @@ def check(as_json):
     reason = ("source changed after the last session-log update"
               if stale else "session-log is up to date with source changes")
     if wip_stale:
-        reason += "; WIP.md is older than the newest changelog entry — run /wrap-up to refresh the handoff note"
+        reason += "; WIP.md is older than the newest changelog entry — refresh the handoff note"
     return _emit_check({"stale": stale, "wip_stale": wip_stale, "changed": len(src), "reason": reason}, as_json)
 
 
@@ -330,16 +334,16 @@ def _emit_check(result, as_json):
     elif result.get("wip_stale"):
         # WIP is stale even if source hasn't changed — flag it prominently.
         print(f"⚠ session-log: WIP.md is older than the newest changelog entry — "
-              f"run /wrap-up to refresh the handoff note. ({result['reason']})")
+              f"refresh the handoff note. ({result['reason']})")
     elif result["stale"]:
-        # human/Stop-hook mode: print the reminder ONLY when stale; nothing when fresh.
+        # text mode: print the reminder ONLY when stale; nothing when fresh.
         print(f"⚠ session-log: {result['changed']} changed file(s) not captured this session — "
-              f"run /wrap-up to update docs/changelog.md + docs/WIP.md before finishing.")
+              f"update the external log if needed.")
     return 0  # always exit 0: hook-safe (the reminder is the signal, not the exit code)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="per-project changelog + WIP session log")
+    ap = argparse.ArgumentParser(description="external handoffs (set SESSION_LOG_DIR outside Git)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("changelog", help="prepend a timestamped changelog entry")
@@ -347,21 +351,36 @@ def main():
     c.add_argument("--tag", help="short kind, e.g. feat|fix|docs|refactor")
     c.set_defaults(fn=lambda a: cmd_changelog(a))
 
-    w = sub.add_parser("wip", help="manage docs/WIP.md (sticky, overwritten)")
+    w = sub.add_parser("wip", help="manage WIP.md (sticky, overwritten)")
     w.add_argument("action", choices=["set", "show", "clear"])
     w.add_argument("--from", dest="from_file", help="read WIP body from this file instead of stdin")
     w.set_defaults(fn=lambda a: cmd_wip(a))
 
-    t = sub.add_parser("tail", help="recent changelog + current WIP (SessionStart load)")
+    t = sub.add_parser("tail", help="recent changelog + current WIP")
     t.add_argument("--n", type=int, default=10)
     t.add_argument("--json", action="store_true")
     t.set_defaults(fn=lambda a: cmd_tail(a))
 
-    k = sub.add_parser("check", help="staleness gate (Stop hook): remind if work wasn't logged")
+    k = sub.add_parser("check", help="compare the external log with pending changes")
     k.add_argument("--json", action="store_true")
     k.set_defaults(fn=lambda a: check(a.json))
 
     args = ap.parse_args()
+    os.umask(0o077)
+    if not os.environ.get("SESSION_LOG_DIR", "").strip():
+        if args.cmd == "tail":
+            if args.json:
+                print(json.dumps({"changelog": {"path": None, "requested": args.n,
+                                                "returned": 0, "entries": []}, "wip": None}))
+            return
+        if args.cmd == "check":
+            return _emit_check({"stale": False, "changed": 0, "reason": "disabled"}, args.json)
+        if args.cmd == "wip" and args.action == "show":
+            return
+        ap.error("set SESSION_LOG_DIR to a directory outside Git")
+    for directory in (Path(docs_dir()), Path(archive_dir()).resolve()):
+        if any((parent / ".git").exists() for parent in (directory, *directory.parents)):
+            ap.error("SESSION_LOG_DIR and its archive must be outside Git working trees")
     sys.exit(args.fn(args))
 
 

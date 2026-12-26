@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "check",
+  "--root",
+  "{SANDBOX}",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  ".claude/agents/a.md": "expand:[\"model: glm-5.2 \", [\"glm-5.2 \", 137500], \"\\n\"]",
+  "home/.codex/models_cache.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"models\": [{\"slug\": \"gpt-6.2-sol\", \"visibility\": \"list\", \"priority\": 1}, {\"slug\": \"gpt-6-luna\", \"visibility\": \"list\", \"priority\": 3}, {\"slug\": \"hidden\", \"visibility\": \"hide\"}]}",
+  "knowledge/model-catalog.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"source\": \"synthetic\", \"live_ids\": [\"glm-5.4\", \"glm-5.3\", \"kimi-k3\", \"deepseek-v4.1-flash\"], \"models\": {\"glm-5.4\": {\"description\": \"razonamiento\", \"context\": 200000}}, \"unknown\": []}",
+  "knowledge/model-priors.json": "{\"anthropic\": {\"latest\": {\"opus\": \"5.6\", \"sonnet\": \"5.6\"}, \"verified_at\": \"2026-12-24\"}}"
+ },
+ "id": "model-priors-check-long-line-02",
+ "kinds": [
+  "long-line"
+ ],
+ "note": "one tracked line over 1 MB of pinned ids",
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/model-priors"
+}

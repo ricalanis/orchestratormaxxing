@@ -1,0 +1,31 @@
+{
+ "argv": [
+  "--check"
+ ],
+ "dirs": [
+  "home/.config/zed"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/zed/settings.json": "// Zed settings\n{\n  /* block\n     commen"
+ },
+ "id": "zed-setup-check-truncated-02",
+ "kinds": [
+  "truncated"
+ ],
+ "note": "JSONC cut inside a block comment",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/zed-setup"
+}

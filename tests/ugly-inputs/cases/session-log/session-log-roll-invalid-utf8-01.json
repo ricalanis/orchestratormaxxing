@@ -1,0 +1,39 @@
+{
+ "argv": [
+  "changelog",
+  "entrada nueva"
+ ],
+ "env": {
+  "SESSION_LOG_KEEP": "1"
+ },
+ "expect": {
+  "exit": [
+   0
+  ],
+  "file_has": {
+   "docs/changelog-archive/2026-12.md": [
+    "## 2026-12-01 09:00"
+   ],
+   "docs/changelog.md": [
+    "entrada nueva"
+   ]
+  },
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "docs/changelog-archive/2026-12.md": "base64:IyBDaGFuZ2Vsb2cgYXJjaGl2ZSDigJQgMjAyNi0xMgoKIyMgMjAyNi0xMi0wMSAwOTowMApjYWbpIP/+IHNl8WFsCgo=",
+  "docs/changelog.md": "# Changelog\n\n## 2026-12-24 07:24 \u2014 feat\nPrimera entrada.\n\n## 2026-12-19 11:25 \u2014 fix\nSegunda entrada.\n"
+ },
+ "id": "session-log-roll-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "rolling old entries into an archive file that is not UTF-8",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/session-log"
+}

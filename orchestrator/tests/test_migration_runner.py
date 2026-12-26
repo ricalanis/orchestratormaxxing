@@ -363,6 +363,21 @@ _SNAPSHOT = (
     "print('\\n'.join(f'{t}:{n}' for t, n in rows))\n"
 )
 
+# mcp_server bootstraps in main(), not at import: the dashboard's
+# /api/mcp/manifest endpoint imports the module in-process just to read
+# TOOLS, and import must stay a pure read (2026-12-16 incident). Server
+# *start* is therefore the parity boundary for the MCP side. stdin is the
+# empty pipe subprocess.run feeds it, so main() bootstraps and exits.
+_MCP_SNAPSHOT = (
+    "import os, sqlite3\n"
+    "import mcp_server\n"
+    "mcp_server.main()\n"
+    "conn = sqlite3.connect(os.environ['HERMES_KANBAN_DB'])\n"
+    "rows = conn.execute("
+    "    \"SELECT type, name FROM sqlite_master ORDER BY type, name\").fetchall()\n"
+    "print('\\n'.join(f'{t}:{n}' for t, n in rows))\n"
+)
+
 
 @unittest.skipUnless(_READY, "dashboard / kanban.db unavailable")
 class EntrypointSchemaParity(unittest.TestCase):
@@ -388,9 +403,11 @@ class EntrypointSchemaParity(unittest.TestCase):
             # keep that fixture artifact inside this test's disposable root.
             "HERMES_BACKUP_DIR": str(self.workdir / "backups"),
         })
+        snippet = _MCP_SNAPSHOT if module == "mcp_server" else _SNAPSHOT
         proc = subprocess.run(
-            [sys.executable, "-c", _SNAPSHOT, module],
-            cwd=str(REPO), env=env, capture_output=True, text=True, timeout=300)
+            [sys.executable, "-c", snippet, module],
+            cwd=str(REPO), env=env, capture_output=True, text=True,
+            input="" if module == "mcp_server" else None, timeout=300)
         self.assertEqual(proc.returncode, 0,
                          f"import {module} failed: {proc.stderr[-2000:]}")
         return proc.stdout
@@ -404,6 +421,129 @@ class EntrypointSchemaParity(unittest.TestCase):
         for table in DRIFT_TABLES:
             self.assertIn(f"table:{table}", api_schema.splitlines(), table)
             self.assertIn(f"table:{table}", mcp_schema.splitlines(), table)
+
+
+@unittest.skipUnless(_READY, "dashboard / kanban.db unavailable")
+class ReviewBackfillOnce(unittest.TestCase):
+    """m42 + import purity (2026-12-16 incident): the Phase-3 done→review
+    backfill re-armed on every canvas.ensure_schema() from every process, and
+    `import mcp_server` ran the whole schema chain — one /api/mcp/manifest
+    call inside the dashboard flipped 10 done cards to review. Pins: ensure
+    never moves cards; m42 moves the eligible exactly once (born-done,
+    born-blocked and 3-completion cards excluded); importing mcp_server
+    writes no status_changed events."""
+
+    def setUp(self):
+        fd, tmp = tempfile.mkstemp(prefix="kanban_m42_test_", suffix=".db")
+        os.close(fd)
+        shutil.copy(_REAL_DB, tmp)
+        self.tmp = Path(tmp)
+        self._orig_db, self._orig_sprints_db = _db.KANBAN_DB, _sprints.KANBAN_DB
+        _db.KANBAN_DB = self.tmp
+        _sprints.KANBAN_DB = self.tmp
+        self.orch_dir = Path(tempfile.mkdtemp(prefix="orch_m42_test_"))
+        self._orig_orch, self._orig_specs = _orch.ORCH_DIR, _orch.SPECS_DIR
+        _orch.ORCH_DIR, _orch.SPECS_DIR = self.orch_dir, self.orch_dir / "specs"
+        self._orig_backup = runner.run_backup
+        runner.run_backup = lambda: None
+        # The copy's ledger ends at m41: m42 is pending.
+
+    def tearDown(self):
+        runner.run_backup = self._orig_backup
+        _db.KANBAN_DB, _sprints.KANBAN_DB = self._orig_db, self._orig_sprints_db
+        _orch.ORCH_DIR, _orch.SPECS_DIR = self._orig_orch, self._orig_specs
+        shutil.rmtree(self.orch_dir, ignore_errors=True)
+        try:
+            self.tmp.unlink()
+        except Exception:
+            pass
+
+    # --- helpers -------------------------------------------------------
+    def _fixtures(self):
+        cards = {
+            "t_m42test_eligible": ("ready", 1),
+            "t_m42test_borndone": ("done", 1),
+            "t_m42test_bornblocked": ("blocked", 1),
+            "t_m42test_thrice": ("ready", 3),
+        }
+        conn = sqlite3.connect(str(self.tmp))
+        for cid, (born, completions) in cards.items():
+            conn.execute(
+                "INSERT INTO tasks (id, title, status, created_at) "
+                "VALUES (?, ?, 'done', 1)", (cid, cid))
+            conn.execute(
+                "INSERT INTO task_events (task_id, kind, payload, created_at) "
+                "VALUES (?, 'created', ?, 1)",
+                (cid, '{"status": "%s"}' % born))
+            for _ in range(completions):
+                conn.execute(
+                    "INSERT INTO task_events (task_id, kind, payload, created_at) "
+                    "VALUES (?, 'completed', '{}', 2)", (cid,))
+        conn.commit()
+        conn.close()
+        return cards
+
+    def _status(self, cid):
+        conn = sqlite3.connect(str(self.tmp))
+        try:
+            return conn.execute(
+                "SELECT status FROM tasks WHERE id = ?", (cid,)).fetchone()[0]
+        finally:
+            conn.close()
+
+    def _phase3_events(self, cid):
+        conn = sqlite3.connect(str(self.tmp))
+        try:
+            return conn.execute(
+                "SELECT COUNT(*) FROM task_events WHERE task_id = ? "
+                "AND kind = 'status_changed' "
+                "AND payload LIKE '%phase3-review-migration%'", (cid,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+    # --- contracts -----------------------------------------------------
+    def test_ensure_schema_never_moves_cards(self):
+        from dashboard import canvas
+        cards = self._fixtures()
+        canvas.ensure_schema()
+        canvas.ensure_schema()
+        for cid in cards:
+            self.assertEqual(self._status(cid), "done", cid)
+            self.assertEqual(self._phase3_events(cid), 0, cid)
+
+    def test_m42_moves_the_eligible_exactly_once(self):
+        self._fixtures()
+        res = runner.run()
+        self.assertIn("m42_review_backfill_once", res["applied"])
+        self.assertEqual(self._status("t_m42test_eligible"), "review")
+        self.assertEqual(self._phase3_events("t_m42test_eligible"), 1)
+        for cid in ("t_m42test_borndone", "t_m42test_bornblocked",
+                    "t_m42test_thrice"):
+            self.assertEqual(self._status(cid), "done", cid)
+            self.assertEqual(self._phase3_events(cid), 0, cid)
+        # Second run: already ledgered — nothing re-arms.
+        res2 = runner.run()
+        self.assertEqual(res2["applied"], [])
+        self.assertEqual(self._phase3_events("t_m42test_eligible"), 1)
+        self.assertEqual(self._status("t_m42test_eligible"), "review")
+
+    def test_importing_mcp_server_writes_nothing(self):
+        cards = self._fixtures()
+        env = dict(os.environ)
+        env.update({
+            "HERMES_KANBAN_DB": str(self.tmp),
+            "TESTING": "1",
+            "ORCH_DIR": str(self.orch_dir),
+        })
+        proc = subprocess.run(
+            [sys.executable, "-c", "import mcp_server; print('imported')"],
+            cwd=str(REPO), env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        self.assertIn("imported", proc.stdout)
+        for cid in cards:
+            self.assertEqual(self._status(cid), "done", cid)
+            self.assertEqual(self._phase3_events(cid), 0, cid)
 
 
 if __name__ == "__main__":  # pragma: no cover

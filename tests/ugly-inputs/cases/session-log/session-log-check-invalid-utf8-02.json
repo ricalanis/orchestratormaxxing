@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "check",
+  "--json"
+ ],
+ "cwd": "repo",
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "docs/WIP.md": "base64:IyBXSVAKX1VwZGF0ZWQ6IDIwMjYtMTItMjQgMTc6NDlfCgpTaWd1aWVudGWAIHBhc286IG5hZGEuCg==",
+  "docs/changelog.md": "# Changelog\n\n## 2026-12-24 07:24 \u2014 feat\nPrimera entrada.\n\n## 2026-12-19 11:25 \u2014 fix\nSegunda entrada.\n"
+ },
+ "id": "session-log-check-invalid-utf8-02",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "WIP.md is not UTF-8",
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/session-log"
+}

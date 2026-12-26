@@ -3,7 +3,6 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="dashboard-token" content="{{ DASHBOARD_TOKEN }}">
     <script>window.TENANT_UI = {{ TENANT_UI_JSON | safe }};</script>
     <script src="/static/auth-injector.js?v=20260807a"></script>
     <title>Hermes Orchestrator</title>
@@ -530,7 +529,7 @@
                 <div class="flex items-center justify-between gap-3 mb-4 flex-wrap">
                     <div>
                         <h2 class="text-lg font-semibold leading-tight">☀️ Today</h2>
-                        <p class="text-[11px] text-zinc-500" id="today-date-label">The plan you committed this morning</p>
+                        <p class="text-[11px] text-zinc-500" id="today-date-label">Your weekly plan · resets Monday</p>
                     </div>
                     <div class="flex items-center gap-2">
                         <button onclick="wrapDay()" id="today-wrap-btn"
@@ -643,11 +642,11 @@
                             <!-- BLOCK 2/5 — ✅ Hoy. The plan pane is UNCHANGED (spec §4:
                                  "the best thing in the codebase"); only its label moves to
                                  the brief's vocabulary so Telegram and web read alike. -->
-                            <h3 class="text-sm font-semibold text-zinc-200">✅ Hoy</h3>
+                            <h3 class="text-sm font-semibold text-zinc-200">✅ Esta semana</h3>
                             <span id="today-do-count" class="text-[11px] text-zinc-500"></span>
                             <span id="today-capacity" class="text-[11px] text-zinc-500"></span>
                             <button id="today-plan-btn" data-testid="today-plan-toggle" onclick="toggleTodayShelf()"
-                                    title="Plan the day — pull tasks in from the sprint (P)"
+                                    title="Plan the week — resets Monday (P)"
                                     class="ml-auto text-[11px] font-medium text-blue-300 bg-blue-900/40 hover:bg-blue-900/70 border border-blue-800/50 rounded-lg px-2.5 py-1 transition-colors">📋 Plan</button>
                             <button data-testid="today-keymap-toggle" onclick="toggleTodayKeymap()" title="Keyboard shortcuts (?)"
                                     class="text-[11px] font-medium text-zinc-400 bg-zinc-800/60 hover:bg-zinc-700 border border-zinc-700/60 rounded-lg px-2 py-1 transition-colors">?</button>
@@ -670,7 +669,7 @@
                      click/keys contract — every verb here has a visible button too. -->
                 <div id="today-keymap" data-testid="today-keymap" class="hidden mb-5 bg-zinc-900/70 border border-zinc-800 rounded-2xl p-3">
                     <div class="flex items-center gap-2 mb-2">
-                        <h3 class="text-sm font-semibold text-zinc-200">⌨️ Plan the day</h3>
+                        <h3 class="text-sm font-semibold text-zinc-200">⌨️ Plan the week</h3>
                         <button onclick="toggleTodayKeymap(false)" class="ml-auto text-zinc-500 hover:text-zinc-200 text-lg leading-none">×</button>
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-zinc-400">
@@ -2927,7 +2926,8 @@
              role="dialog" aria-modal="true" aria-labelledby="ed-title">
             <div class="px-5 py-3 border-b border-zinc-800 flex items-center justify-between gap-3">
                 <nav id="ed-crumb" aria-label="Breadcrumb"
-                     class="text-[11px] text-zinc-500 flex items-center gap-1 flex-wrap min-w-0"></nav>
+                     class="text-[11px] text-zinc-500 flex items-center gap-1 flex-wrap min-w-0">
+<a href="/sprint-editor" class="nav-tab px-5 py-3 text-sm font-medium text-zinc-400 hover:text-zinc-200">Sprint editor</a></nav>
                 <button onclick="closeEntity()" aria-label="Close"
                         class="px-2.5 py-1 text-sm bg-zinc-800 hover:bg-zinc-700 rounded-lg shrink-0">✕</button>
             </div>
@@ -3255,8 +3255,8 @@
     // no se puede juzgar es ruido.
 
     function sugAuthHeaders() {
-        const token = document.querySelector('meta[name="dashboard-token"]')?.getAttribute('content') || '';
-        return token ? { 'Authorization': 'Bearer ' + token } : {};
+        // Cookies authenticate sensitive reads; no token is held by the page.
+        return {};
     }
 
     const SUG_ICON = { create_task: '🆕', close_task: '✅', unblock: '🔓', review: '👀' };
@@ -3490,8 +3490,8 @@
     }
 
     function okrsAuthHeaders() {
-        const token = document.querySelector('meta[name="dashboard-token"]')?.getAttribute('content') || '';
-        return token ? { 'Authorization': 'Bearer ' + token } : {};
+        // Cookies authenticate sensitive reads; no token is held by the page.
+        return {};
     }
 
     async function loadOKRs() {
@@ -4769,6 +4769,8 @@
     function setTabUrl(tab, push) {
         if (!window.URL_ROUTING) return;
         const u = new URL(location.href);
+        // Normalize the /usage shortcut so Back and reload use the same tab URL.
+        if (u.pathname === '/usage') u.pathname = '/';
         if (tab && tab !== 'today') u.searchParams.set('tab', tab);
         else u.searchParams.delete('tab');
         history[push ? 'pushState' : 'replaceState']({}, '', u);
@@ -8077,12 +8079,12 @@
             const doneToday = d.counts.done_today || 0;
             if (d.do.length) {
                 // A plan is committed → show progress against it.
-                lbl.textContent = `${d.date} — ${d.counts.do_done}/${d.counts.do} done · plan committed at standup`;
+                lbl.textContent = `${d.week_start} – ${d.week_end} · ${d.counts.do_done}/${d.counts.do} done · resets Monday`;
             } else {
                 // No plan committed: don't show a broken-looking "0/0 done". Show
                 // what actually got done today (by completed_at) + the candidates.
                 const cand = ((d.candidates && d.candidates.candidates) || []).length;
-                lbl.textContent = `${d.date} — ${doneToday} done today · No plan committed`
+                lbl.textContent = `${d.date} — ${doneToday} done today · No weekly plan committed`
                     + (cand ? ` — ${cand} candidate${cand === 1 ? '' : 's'} below` : '');
             }
         }
@@ -8530,13 +8532,13 @@
     }
 
     // Advisory capacity chip — count-based, never blocking, and silent until
-    // there's real throughput evidence (completed-cycle velocity ÷ workdays).
+    // there's real weekly throughput evidence (completed-cycle velocity).
     function renderTodayCapacity(d) {
         const el = document.getElementById('today-capacity');
         if (!el) return;
         const active = d.do.filter(t => t.status !== 'done').length;
         if (!active) { el.textContent = ''; el.className = 'text-[11px] text-zinc-500'; return; }
-        const st = TP().capacityState(active, _todayTypical === undefined ? null : _todayTypical);
+        const st = TP().capacityState(active, _todayTypical === undefined ? null : _todayTypical, 'week');
         el.textContent = st.label;
         el.title = st.hint;
         el.className = 'text-[11px] px-1.5 py-0.5 rounded ' + (st.level === 'over'
@@ -8544,7 +8546,7 @@
         if (_todayTypical === undefined) {   // one lazy fetch, then cached for the session
             _todayTypical = null;
             fetch('/api/velocity').then(r => r.json()).then(v => {
-                _todayTypical = TP().typicalPerDay(v && v.cycles);
+                _todayTypical = TP().typicalPerDay(v && v.cycles, 1);
                 if (TODAY_DATA) renderTodayCapacity(TODAY_DATA);
             }).catch(() => {});
         }
@@ -10634,8 +10636,7 @@
     // Evidencia primero, verbo después (el orden de sugCard): el diff
     // antes→después se lee ANTES que el botón. Dismiss es pegajoso y lo dice.
     function propAuthHeaders() {
-        const token = document.querySelector('meta[name="dashboard-token"]')?.getAttribute('content') || '';
-        return token ? { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
+        return { 'X-Hermes-CSRF': '1', 'Content-Type': 'application/json' };
     }
 
     const PROP_META = {
@@ -15927,7 +15928,8 @@
     const PLAN_DESTINATIONS = [
         { planner: 'fable', label: 'Fable · /fableplan' },
         { planner: 'opus1m', label: 'Opus 1M · plan mode' },
-        { planner: 'sol', label: 'Sol · solplan' },
+        // m29 stores 'sol' for the Codex route. task-plan launches Astra.
+        { planner: 'sol', label: 'Astra Max · astraplan' },
     ];
     const PLAN_IDS = new Map();
     const PLAN_INFLIGHT = new Set();
@@ -19497,14 +19499,12 @@
         const byModel = o.by_model || [];
         const hasUsage = (t.calls || 0) > 0;
 
-        // No published hard cap on Ollama Cloud → capacity is relative: today's
-        // tokens vs an average active day (100% = a typical day, >100% = hot).
         const rel = o.relative || {};
         const relPct = Math.round(rel.pct_of_avg || 0);
         const relHtml = (rel.has_baseline) ? `
             <div class="bg-zinc-950 rounded-xl p-3 mt-3">
                 <div class="flex items-center justify-between mb-1 gap-2">
-                    <span class="text-xs text-zinc-300 font-medium">Today vs your average day</span>
+                    <span class="text-xs text-zinc-300 font-medium">Local tokens today vs your average day</span>
                     <span class="text-xs font-semibold ${relPct >= 100 ? 'text-amber-400' : 'text-blue-400'} whitespace-nowrap">${relPct}%</span>
                 </div>
                 <div class="h-2 bg-zinc-800 rounded-full overflow-hidden">
@@ -19513,60 +19513,57 @@
                 <div class="text-[11px] text-zinc-500 mt-1">${fmtTok(rel.today_tokens)} today · avg ${fmtTok(rel.avg_per_day)}/day · peak ${fmtTok(rel.peak_day)}</div>
             </div>` : '';
 
-        // 5h-session + weekly capacity, same shape as the Claude Max card. Ollama
-        // meters GPU-time with no usage API: 'real' = scraped from ollama.com/settings,
-        // else a token proxy vs an estimated per-tier ceiling.
         const cap = o.capacity || {};
-        const oSess = cap.session, oWk = cap.weekly;
-        const oReal = cap.source === 'real' || cap.source === 'manual';
-        const scrapedAgo = (cap.source === 'real' && cap.age_seconds != null) ? ` · scraped ${fmtAgo(cap.age_seconds)}` : '';
-        // Scrape freshness (surfaced even when a stale scrape has fallen back to
-        // the estimate source) → drives the 'stale' indicator + refresh prompt.
-        const scrapeStale = cap.scrape_stale === true;
-        const scrapeAge = (cap.scrape_age_seconds != null) ? fmtAgo(cap.scrape_age_seconds) : null;
-        const staleHtml = scrapeStale
-            ? `<span class="text-[11px] px-2 py-0.5 bg-amber-900/60 text-amber-300 rounded-full" title="Scraped ${scrapeAge || 'a while'} ago — older than 6h. Refresh for current numbers.">⚠ stale${scrapeAge ? ' · ' + scrapeAge : ''}</span>`
-            : '';
+        const hasBalance = cap.source === 'ollama_api';
+        const requestCount = (o.usage_24h || {}).request_count;
+        const hasRequestCount = Number.isInteger(requestCount);
         const refreshBtnHtml = `<button onclick="refreshOllamaUsage()" ${ollamaRefreshing ? 'disabled' : ''}
-                title="Re-scrape ollama.com/settings now"
+                title="Read Ollama Cloud account usage"
                 class="text-[11px] px-2 py-0.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-300 disabled:opacity-60 flex items-center gap-1 transition-colors">
                 ${ollamaRefreshing ? '<span class="inline-block animate-spin">⟳</span> Refreshing…' : '🔄 Refresh'}
             </button>`;
         const refreshErrHtml = ollamaRefreshError
             ? `<div class="text-[11px] text-red-300 bg-red-950/50 border border-red-900/50 rounded-lg px-2.5 py-1.5 mb-3">${escapeHtml(ollamaRefreshError)}</div>`
             : '';
-        const oNote = (win) => oReal
-            ? `${win.resets_at ? 'resets ' + fmtReset(win.resets_at) + ' · ' : ''}${win.window || ''} · real${scrapedAgo}`
-            : `${fmtTok(win.used)} / ${fmtTok(win.limit)} tok · ${win.window || ''} · est. token proxy`;
-        const capHtml = (oSess || oWk) ? `
+        const ollamaLimit = (label, win = {}) => win.pct == null
+            ? `<div class="flex items-center justify-between mb-3 gap-2">
+                    <span class="text-xs text-zinc-300 font-medium">${label}</span>
+                    <span class="text-xs text-zinc-400">Unavailable</span>
+               </div>`
+            : capacityBar(label, win.pct, `${escapeHtml(win.window || '')}${win.resets_at ? ` · resets ${fmtReset(win.resets_at)}` : ''}`);
+        const capHtml = `
             <div class="bg-zinc-950 rounded-xl p-4 mb-3">
                 <div class="flex items-center justify-between mb-3">
                     <div class="text-xs text-zinc-400 font-medium uppercase tracking-wider">Plan limits · 5h + weekly</div>
-                    <span class="text-[11px] px-2 py-0.5 ${oReal ? 'bg-emerald-900/60 text-emerald-300' : 'bg-zinc-800 text-zinc-400'} rounded-full" title="${oReal ? 'Real usage scraped from ollama.com/settings' : 'Ollama exposes no usage API — token proxy. Run the settings scraper (or set HERMES_OLLAMA_*_PCT) for real numbers.'}">${oReal ? '● real' : 'est. proxy'}</span>
+                    <span class="text-[11px] px-2 py-0.5 ${hasBalance ? 'bg-emerald-900/60 text-emerald-300' : 'bg-zinc-800 text-zinc-400'} rounded-full">${hasBalance ? 'Ollama Cloud API' : 'Unavailable'}</span>
                 </div>
-                ${oSess ? capacityBar('Session (5h rolling)', oSess.pct, oNote(oSess)) : ''}
-                ${oWk ? capacityBar('Weekly', oWk.pct, oNote(oWk)) : ''}
-                <div class="text-[11px] text-zinc-400 mt-1">GPU-time metered · true % at <a href="${cap.settings_url || 'https://ollama.com/settings'}" target="_blank" rel="noopener" class="text-blue-400 hover:underline">ollama.com/settings</a></div>
-            </div>` : '';
+                ${ollamaLimit('Session (5h rolling)', cap.session)}
+                ${ollamaLimit('Weekly', cap.weekly)}
+                ${!hasBalance && o.health?.reason ? `<div class="text-[11px] text-zinc-400 mt-1">${escapeHtml(o.health.reason)}</div>` : ''}
+                <div class="text-[11px] text-zinc-400 mt-1">Cloud requests in the last 24h · ${hasRequestCount ? requestCount.toLocaleString() : 'Unavailable'}${!hasRequestCount && o.usage_24h_error ? ` · ${escapeHtml(o.usage_24h_error)}` : ''}</div>
+                ${hasBalance || hasRequestCount ? '<div class="text-[11px] text-zinc-500 mt-1">Account readings may be cached.</div>' : ''}
+            </div>`;
 
-        const bodyHtml = hasUsage ? `
+        const bodyHtml = `
+            ${hasUsage ? `
             <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-                ${statTile('Calls', (t.calls).toLocaleString(), 'worker calls', 'text-blue-400')}
-                ${statTile('In', fmtTok(t.prompt_tokens), 'prompt tokens')}
-                ${statTile('Out', fmtTok(t.completion_tokens), 'completion tokens')}
-                ${statTile('Total', fmtTok(t.total_tokens), 'tokens')}
-            </div>
+                ${statTile('Local calls', t.calls.toLocaleString(), 'recorded locally', 'text-blue-400')}
+                ${statTile('In', fmtTok(t.prompt_tokens), 'local prompt tokens')}
+                ${statTile('Out', fmtTok(t.completion_tokens), 'local completion tokens')}
+                ${statTile('Total', fmtTok(t.total_tokens), 'local tokens')}
+            </div>` : ''}
             ${capHtml}
+            ${hasUsage ? `
             ${relHtml}
-            ${o.by_day && o.by_day.some(d => d.tokens) ? `<div class="mt-4"><div class="text-xs text-zinc-400 font-medium mb-1">Daily tokens (14d)</div>${barChart(o.by_day, 'bg-blue-500/80')}</div>` : ''}
+            ${o.by_day && o.by_day.some(d => d.tokens) ? `<div class="mt-4"><div class="text-xs text-zinc-400 font-medium mb-1">Local daily tokens (14d)</div>${barChart(o.by_day, 'bg-blue-500/80')}</div>` : ''}
             <div class="mt-4 space-y-1.5">
                 ${byModel.map(m => `<div class="flex items-center justify-between text-xs bg-zinc-950 rounded-lg px-2.5 py-1.5">
                     <span class="font-mono text-zinc-300 truncate mr-2">${escapeHtml(m.model)}</span>
                     <span class="text-zinc-500 shrink-0">${m.calls.toLocaleString()} calls · ${fmtTok(m.total_tokens)} tok</span></div>`).join('')}
             </div>`
             : `<div class="text-sm text-zinc-500 bg-zinc-950 rounded-xl p-4">
-                No worker calls logged yet. <code class="bg-zinc-800 px-1 rounded">oll</code> now records every call — this fills in as your Ollama Cloud workers run.
-               </div>`;
+                No local calls recorded yet.
+               </div>`}`;
 
         const modelChips = models.length ? `
             <div class="mt-4">
@@ -19579,11 +19576,10 @@
         return `
         <div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
             <div class="flex items-center justify-between mb-4">
-                <div class="flex items-center gap-2"><div class="text-lg">🦙</div><div class="font-semibold">Ollama Cloud — worker usage</div></div>
+                <div class="flex items-center gap-2"><div class="text-lg">🦙</div><div class="font-semibold">Ollama Cloud usage</div></div>
                 <div class="flex items-center gap-1.5">
                     ${refreshBtnHtml}
-                    ${staleHtml}
-                    <span class="text-[11px] px-2 py-0.5 bg-blue-900/50 text-blue-300 rounded-full capitalize" title="Set via HERMES_OLLAMA_TIER">${escapeHtml((o.capacity && o.capacity.tier) || 'free')}${(o.capacity && o.capacity.tier_mult > 1) ? ' · ' + o.capacity.tier_mult + '× free' : ''}</span>
+                    ${cap.tier ? `<span class="text-[11px] px-2 py-0.5 bg-blue-900/50 text-blue-300 rounded-full capitalize">${escapeHtml(cap.tier)}</span>` : ''}
                     ${o.key_present ? '<span class="text-[11px] px-2 py-0.5 bg-emerald-900/60 text-emerald-300 rounded-full">key set</span>'
                                     : '<span class="text-[11px] px-2 py-0.5 bg-red-900/60 text-red-300 rounded-full">no key</span>'}
                 </div>
@@ -19789,9 +19785,7 @@
         }
     }
 
-    // P1-18: daily token usage — Claude vs Ollama as stacked bars, last 7 days.
-    // (Ollama Cloud is free-tier, so cost is Claude's est.; tokens is the honest
-    // cross-provider comparison. The Claude est. cost for the window is captioned.)
+    // Locally recorded daily token usage from Claude and Ollama, last 7 days.
     function renderUsageChart(el, data) {
         if (!el) return;
         const cl = (data.claude && data.claude.by_day) || [];
@@ -19823,7 +19817,7 @@
         const claudeCost = data.claude && data.claude.cost_est_usd;
         el.innerHTML = `<div class="bg-zinc-900 border border-zinc-800 rounded-xl p-4">
             <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-                <span class="text-[11px] font-semibold text-zinc-300">📊 Daily tokens · last 7 days</span>
+                <span class="text-[11px] font-semibold text-zinc-300">📊 Local daily tokens · last 7 days</span>
                 <div class="flex items-center gap-3 text-[11px] text-zinc-400">
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full" style="background:${CLAUDE_C}"></span>Claude</span>
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full" style="background:${OLLAMA_C}"></span>Ollama</span>
@@ -19831,12 +19825,11 @@
                 </div>
             </div>
             <div class="flex items-end gap-2">${bars}</div>
-            <div class="text-[11px] text-zinc-400 mt-2">Ollama Cloud is free-tier — cost shown is Claude Max API-equivalent.</div>
+            <div class="text-[11px] text-zinc-400 mt-2">Cost shown is Claude Max API-equivalent.</div>
         </div>`;
     }
 
-    // Trigger an on-demand re-scrape of ollama.com/settings, showing a spinner on
-    // the Ollama card while it runs, then re-render with the fresh numbers.
+    // Read Ollama Cloud account usage on demand.
     async function refreshOllamaUsage() {
         if (ollamaRefreshing) return;
         ollamaRefreshing = true;
@@ -19846,7 +19839,7 @@
             const res = await fetch('/api/usage/refresh-ollama', { method: 'POST' });
             const data = await res.json();
             ollamaRefreshing = false;
-            if (!data.ok) ollamaRefreshError = data.hint || data.error || 'Scrape failed — see server logs.';
+            if (!data.ok) ollamaRefreshError = data.error || 'Ollama balance unavailable.';
             if (data.usage) renderUsageContainer(data.usage);
             else await loadUsage();
         } catch (e) {
@@ -19857,8 +19850,7 @@
         }
     }
 
-    // Force a cache-bust + re-fetch of the live Claude Max limits. No scraper — if
-    // the OAuth token is expired the card shows a warning to run Claude Code.
+    // Refresh Claude Max limits. An expired OAuth token requires running Claude Code.
     async function refreshClaudeUsage() {
         if (claudeRefreshing) return;
         claudeRefreshing = true;
@@ -20183,7 +20175,7 @@
         // entry (replaceState) so Back from here leaves the app rather than looping.
         const _params = new URLSearchParams(location.search);
         const _initialTab = (window.URL_ROUTING && ROUTE_TABS.includes(_params.get('tab')))
-            ? _params.get('tab') : 'today';
+            ? _params.get('tab') : (location.pathname === '/usage' ? 'usage' : 'today');
         _syncingUrl = true;
         switchTab(_initialTab);
         _syncingUrl = false;

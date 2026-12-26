@@ -396,4 +396,55 @@ assert "fleet-server" not in body and "acmelab" not in body, body[:400]
 PY
 pass "C16 provenance: renamed subjects in the PR body, blocked subjects dropped"
 unset GIT_CONFIG_GLOBAL
+# C17: keep portable evals, remove the fleet-only control and redact queue references.
+mkdir -p "$SRC/evals/tool-use"
+cat > "$SRC/evals/tool-use/cases.json" <<'JSON'
+[
+  {"source":"lq-01234567","expect":{"tool":"loop-queue"}},
+  {"source":"control","expect":{"tool":"design-eval"}},
+  {"source":"control","expect":{"tool":"mut"}}
+]
+JSON
+echo 'include evals/tool-use/cases.json' >> "$SRC/deploy/graduation.manifest"
+git -C "$SRC" add evals/tool-use/cases.json deploy/graduation.manifest
+git -C "$SRC" commit -qm 'add tool cases'
+PATH="$PATH_WITH" "$TOOL" --repo "$SRC" --out "$OUT" > /dev/null 2>"$SCRATCH/c17.err" || fail "C17 export failed"
+python3 - "$OUT/evals/tool-use/cases.json" <<'PY' || fail "C17 public eval data"
+import json, sys
+assert json.load(open(sys.argv[1])) == [
+    {"source":"reported","expect":{"tool":"loop-queue"}},
+    {"source":"control","expect":{"tool":"mut"}},
+]
+PY
+pass "C17 portable cases contain no private queue IDs or fleet-only control"
+
+# C18: the public dashboard serves a compact stylesheet with a matching cache key.
+web=orchestrator/dashboard/outline/web
+mkdir -p "$SRC/$web"
+cat > "$SRC/$web/outline.css" <<'CSS'
+/* Internal notes
+ * spanning two lines. */
+/*! Keep this license */
+.row { color: red; }
+.row:after { content: "/* literal */"; }
+CSS
+printf '<link rel="stylesheet" href="/m/outline.css?v=0000000000000000">\n' > "$SRC/$web/index.html"
+echo "include $web" >> "$SRC/deploy/graduation.manifest"
+git -C "$SRC" add "$web" deploy/graduation.manifest
+git -C "$SRC" commit -qm 'add dashboard assets'
+PATH="$PATH_WITH" "$TOOL" --repo "$SRC" --out "$OUT" > /dev/null 2>"$SCRATCH/c18.err" || fail "C18 export failed"
+python3 - "$OUT" "$web" <<'PY' || fail "C18 public stylesheet or cache key"
+import hashlib, json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+web = out / sys.argv[2]
+css = (web / "outline.css").read_bytes()
+assert b"Internal notes" not in css and b"/*! Keep this license */" in css
+assert b'.row:after { content: "/* literal */";}' in css
+digest = hashlib.sha256(css).hexdigest()
+assert f"/m/outline.css?v={digest[:16]}" in (web / "index.html").read_text()
+entries = json.loads((out / "EXPORT-MANIFEST.json").read_bytes())["files"]
+assert {r["path"]:r["sha256"] for r in entries}[sys.argv[2] + "/outline.css"] == digest
+PY
+pass "C18 shipped stylesheet, cache key and export manifest agree"
 echo "core-export contract: all cases passed"

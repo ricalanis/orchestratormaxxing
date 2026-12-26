@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "list",
+  "--status",
+  "all",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "any",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "loop-queue-list-symlink-loop-01",
+ "kinds": [
+  "symlink-loop"
+ ],
+ "note": "the store file is a symlink to itself",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/loop-queue",
+ "symlinks": {
+  "knowledge/loop-queue.jsonl": "loop-queue.jsonl"
+ }
+}

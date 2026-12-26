@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Stand-in for the model transport: answers with the bytes of $UGLY_MODEL_OUTPUT.
+
+The reply is whatever the case planted, so the parser of a model's answer is fed
+garbage without any model or network call.
+"""
+import os
+import sys
+
+sys.stdin.buffer.read()
+try:
+    with open(os.environ["UGLY_MODEL_OUTPUT"], "rb") as reply:
+        sys.stdout.buffer.write(reply.read())
+except (OSError, KeyError):
+    sys.exit(7)

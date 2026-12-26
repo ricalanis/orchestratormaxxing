@@ -61,7 +61,27 @@ is_executing() {
   # - OpenCode: a ⬝-dot spinner + "esc interrupt" (NOT "esc to interrupt" —
   #   OpenCode drops the "to"). Captured empirically from a live 1.17.9
   #   opencode-* TUI pane 2026-08-11 (lq-ab9f9bb5).
-  echo "$pane" | grep -qE '(Discombobulating|Fermenting|Grooving|Churning|Cogitating|Baking|Germinating|Synthesizing|Pondering|Percolating|Marinating|Crystallizing|✻|✢|✽|thinking with|↓ [0-9]+k? tokens|Ran [0-9]+ shell|Read [0-9]+ file|Working on|Working \([0-9]+s|esc to interrupt|ctrl-c to interrupt|⬝⬝⬝|esc interrupt|• (Exploring|Reading|Running|Thinking|Searching|Reviewing)|tokens used)'
+  # - omp (oh-my-pi 18.18): "⎋ Working…" above the band, and the status band's
+  #   leading `π >` becomes a braille spinner + elapsed seconds ("⠼ 0s >").
+  #   Captured from a live omp-* pane 2026-11-07.
+  echo "$pane" | grep -qE '(Discombobulating|Fermenting|Grooving|Churning|Cogitating|Baking|Germinating|Synthesizing|Pondering|Percolating|Marinating|Crystallizing|✻|✢|✽|thinking with|↓ [0-9]+k? tokens|Ran [0-9]+ shell|Read [0-9]+ file|Working on|Working \([0-9]+s|esc to interrupt|ctrl-c to interrupt|⬝⬝⬝|esc interrupt|• (Exploring|Reading|Running|Thinking|Searching|Reviewing)|tokens used|⎋ Working|^ ?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] [0-9]+s >)'
+}
+
+# --- Helper: omp only — the turn already finished inside the wait window ---
+# Fast Ollama models answer in <1s, so the AFTER snapshot shows a completed turn,
+# not a working one. That is still proof of submission when (a) the composer is
+# empty, and (b) the sent text's first line appears as a NEW transcript line.
+# Scoped to omp-* sessions so no other host's confirmation semantics change.
+omp_turn_completed() {
+  local before="$1" after="$2" first
+  case "$SESSION" in omp-*) ;; *) return 1 ;; esac
+  first="$(printf '%s\n' "$COMMAND" | head -n 1 | cut -c1-40)"
+  [ -n "$first" ] || return 1
+  # `>/dev/null`, not `-q`: under pipefail an early-exiting grep -q can SIGPIPE
+  # the producer and turn a match into a 141 failure.
+  printf '%s\n' "$after" | grep -E '^╰─( {2,}.*)?$' >/dev/null || return 1
+  printf '%s\n' "$after" | grep -F -- "$first" | grep -v '^╰─' >/dev/null || return 1
+  ! printf '%s\n' "$before" | grep -F -- "$first" | grep -v '^╰─' >/dev/null
 }
 
 # --- Helper: check if pane shows signs of idle (text not submitted) ---
@@ -75,7 +95,8 @@ is_idle_prompt() {
   # - OpenCode: "Ask anything" composer placeholder (empty-idle only; the
   #   bottom hint bar persists DURING execution, so it is not an idle marker)
   # - No present-continuous verb after the prompt
-  echo "$pane" | grep -qE '(shift-?tab to cycle|Press up to edit queued messages|\? for shortcuts|Ask anything)'
+  # - omp: text sitting in the composer renders as "╰─ <text>" (empty is a bare "╰─")
+  echo "$pane" | grep -qE '(shift-?tab to cycle|Press up to edit queued messages|\? for shortcuts|Ask anything|^╰─ [^ ])'
 }
 
 # --- Helper: check if a survey/feedback dialog is blocking ---
@@ -113,6 +134,10 @@ if is_executing "$AFTER"; then
   echo "✅ CONFIRMED executing — session '$SESSION' started processing command"
   exit 0
 fi
+if omp_turn_completed "$BEFORE" "$AFTER"; then
+  echo "✅ CONFIRMED submitted — session '$SESSION' already completed the turn"
+  exit 0
+fi
 
 # Check: is it idle (text sitting in prompt)?
 RETRY=1
@@ -124,7 +149,7 @@ while [ "$RETRY" -le "$MAX_RETRIES" ]; do
     sleep "$WAIT_SECS"
     AFTER=$(tmux capture-pane -t "$PANE" -p 2>/dev/null || echo "")
     
-    if is_executing "$AFTER"; then
+    if is_executing "$AFTER" || omp_turn_completed "$BEFORE" "$AFTER"; then
       echo "✅ CONFIRMED executing on retry $RETRY — session '$SESSION'"
       exit 0
     fi
@@ -136,7 +161,7 @@ while [ "$RETRY" -le "$MAX_RETRIES" ]; do
     tmux send-keys -t "$PANE" C-m
     sleep 2
     AFTER=$(tmux capture-pane -t "$PANE" -p 2>/dev/null || echo "")
-    if is_executing "$AFTER"; then
+    if is_executing "$AFTER" || omp_turn_completed "$BEFORE" "$AFTER"; then
       echo "✅ CONFIRMED executing after extended wait — session '$SESSION'"
       exit 0
     fi

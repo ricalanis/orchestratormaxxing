@@ -1,0 +1,36 @@
+{
+ "argv": [
+  "--json",
+  "--url",
+  "http://127.0.0.1:{PORT}",
+  "--timeout",
+  "1e999"
+ ],
+ "expect": {
+  "exit": [
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stderr_has": [
+   "--timeout must be a number of seconds the system can wait"
+  ],
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "codex-reply.txt": "{\"id\": {ID}, \"result\": {\"rateLimits\": {\"limitId\": \"codex\", \"limitName\": null, \"primary\": {\"usedPercent\": 69, \"windowDurationMins\": 10080, \"resetsAt\": 1766900000}, \"secondary\": {\"usedPercent\": 12, \"windowDurationMins\": 300, \"resetsAt\": 1766600000}}}}"
+ },
+ "id": "capacity-timeout-numbers-02",
+ "kinds": [
+  "numbers"
+ ],
+ "note": "--timeout 1e999",
+ "origin": "synthetic",
+ "serve": {
+  "/api/usage": "{\"claude\": {\"available\": true, \"limits\": {\"weekly\": {\"pct\": 41.5, \"resets_at\": \"2026-12-28T07:00:00Z\"}, \"session\": {\"pct\": 12, \"resets_at\": \"2026-12-24T18:00:00Z\"}, \"raw\": [{\"kind\": \"weekly_scoped\", \"label\": \"Fable\", \"pct\": 30, \"resets_at\": \"2026-12-28T07:00:00Z\"}]}}, \"ollama\": {\"available\": true, \"capacity\": {\"weekly\": {\"pct\": 6, \"resets_at\": \"2026-12-28T00:00:00Z\"}, \"session\": {\"pct\": 1, \"resets_at\": null}, \"tier\": \"pro\"}}}"
+ },
+ "stdin": "",
+ "surface": "bin/capacity"
+}

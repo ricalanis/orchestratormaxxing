@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "--url",
+  "http://127.0.0.1:{PORT}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "codex-reply.txt": "{\"id\": {ID}, \"result\": {\"rateLimits\": {\"primary\": {\"usedPercent\": 1, \"windowDurationMins\": 300, \"resetsAt\": \"2026-11-01T01:30:00\"}}}}"
+ },
+ "id": "capacity-text-odd-dates-01",
+ "kinds": [
+  "odd-dates"
+ ],
+ "note": "resets_at = '2026-11-01T01:30:00'",
+ "origin": "synthetic",
+ "serve": {
+  "/api/usage": "{\"claude\": {\"available\": true, \"limits\": {\"weekly\": {\"pct\": 50, \"resets_at\": \"2026-11-01T01:30:00\"}, \"session\": {\"pct\": 50, \"resets_at\": \"2026-11-01T01:30:00\"}, \"raw\": [{\"kind\": \"weekly_scoped\", \"pct\": 1, \"resets_at\": \"2026-11-01T01:30:00\"}]}}, \"ollama\": {\"available\": true, \"capacity\": {\"weekly\": {\"pct\": 50, \"resets_at\": \"2026-11-01T01:30:00\"}, \"session\": {\"pct\": 50, \"resets_at\": \"2026-11-01T01:30:00\"}}}}"
+ },
+ "stdin": "",
+ "surface": "bin/capacity"
+}

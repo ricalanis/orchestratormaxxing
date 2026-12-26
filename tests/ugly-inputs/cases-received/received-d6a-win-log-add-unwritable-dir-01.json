@@ -1,0 +1,41 @@
+{
+ "argv": [
+  "add",
+  "--class",
+  "class-alpha",
+  "--shape",
+  "single",
+  "--workers",
+  "worker-a",
+  "--delivered"
+ ],
+ "expect": {
+  "exit": [
+   1
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stderr_has": [
+   "cannot write"
+  ],
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge": "a regular file where the store directory should be\n"
+ },
+ "id": "received-d6a-win-log-add-unwritable-dir-01",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "variant named in the handoff: knowledge/ cannot be written (here it is a regular file, since the sandbox sets no modes); the add says so, exits 1 and changes nothing",
+ "origin": "dataflow-sweep",
+ "received": {
+  "finding": "D6a",
+  "fix": "78b9445 on t3/cleanup-3-6-dataflow-sweep-architecture",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/dataflow-sweep-to-ugly-inputs-6.md"
+ },
+ "stdin": "",
+ "surface": "bin/win-log"
+}

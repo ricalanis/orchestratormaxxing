@@ -63,7 +63,7 @@ it). Existing Codex auth/config/history are always preserved. `bootstrap.sh` alr
 |---|---|
 | Claude Code | hooks (SessionStart / Stop / Notification) in `~/.claude/settings.json`; agents + commands in `~/.claude/{agents,commands}`; doctrine pointer in `~/.claude/CLAUDE.md` |
 | Codex | the `orchestratormaxxing` plugin (skills + hooks) registered from the repo marketplace; agents in `~/.codex/agents`; doctrine pointer in `~/.codex/AGENTS.md` |
-| OpenCode | coding agents (`kimi-coder`, `glm-coder`, …), the `ollama-cloud` provider, commands and plugins in `~/.config/opencode` |
+| OpenCode | coding agents (`ember-coder`, `deepseekv4-coder`), the `ollama-cloud` provider, commands and plugins in `~/.config/opencode` |
 | Zed | `zed-setup` merges the Ollama Cloud `api_url` + default model into `~/.config/zed/settings.json` (only when Zed is present); one-time key paste: `zed-setup --key-hint` |
 | Warp | `warp-model-pin` pins the agent profile to the harness default model in Warp's `settings.toml`; `warp-ollama` prints the paste-ready inference-endpoint config (Base URL `https://ollama.com/v1`) |
 | tmux | `c` (Claude), `g` (Codex), `o` (OpenCode) session helpers sourced from `~/.config/orchestratormaxxing/*.sh`, plus a `tmux.conf` snippet included from `~/.tmux.conf` |
@@ -75,7 +75,9 @@ Everything is a copy, never a symlink: edit in the repo, re-run `./install.sh`.
 
 ```bash
 harness-verify            # deterministic self-check of the installed harness (exit 0)
-oll "say hi"              # one worker call on Ollama Cloud (default deepseek-v4-flash:0731)
+oll --check-available-model opencode-go/muse-ember-1.1 --json
+oll "say hi"              # volume requires an OpenCode Go login
+oll "say hi" --reasoning  # DeepSeek Flash 1214 on Ollama Cloud
 oll "say hi" --reasoning  # same call on glm-5.3
 zed-setup --check         # exit 0 when Zed is configured (or absent)
 warp-model-pin --check    # optional; refuses until the endpoint model was selected once in Warp
@@ -83,9 +85,9 @@ xsearch "test" --days 3   # only with XAI_API_KEY
 ```
 
 Then open a new session: Claude Code shows `/fanout`, `/ideas`, `/fableplan`, `/self-improve`;
-Codex shows `$orchestratormaxxing:fanout`, `$orchestratormaxxing:ideas`, `$orchestratormaxxing:memory`;
+Codex shows `$orchestratormaxxing:fanout`, `$orchestratormaxxing:ideas`, `$orchestratormaxxing:astraplan`;
 `c`, `g`, `o` each create a tmux session and `c ls` / `g ls` / `o ls` list them;
-`memoryctl path` resolves to `<repo>/.agents/memory` and `mem-audit --json` is green.
+opening and closing a session leaves `git status --short` unchanged in a new project. No private note store is required.
 
 ## Fleet mode (optional)
 

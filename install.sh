@@ -4,7 +4,7 @@
 #
 # Makes the agentic layer available in EVERY Claude Code and Codex session, with no
 # references back to this repo's path:
-#   • bridges  → ~/.local/bin/{oll,oll-council,oll-sync,occ,worker-path-bench,ticket-route,provider-ask,multi-council,cross-review,xsearch,mem-audit,memory-bridge-hermes.sh,loop-queue,loop-tick,intent-queue,hermes-watch,kpi-brief,capacity,token-ledger,model-catalog,model-bench,model-eval,win-log,delegate-ledger,warp-ollama,warp-model-pin,zed-setup,session-log,task-plan,project-new,drive,gpu-desktop,tmux-send,harness-agent-run,opencode-browser-mcp,gcloud,coolify,gauntlet-judge,agent-guard}  (on PATH)
+#   • bridges  → ~/.local/bin/{oll,oll-council,oll-sync,occ,ticket-route,provider-ask,multi-council,cross-review,xsearch,mem-audit,memory-bridge-hermes.sh,loop-queue,loop-tick,intent-queue,hermes-watch,kpi-brief,capacity,token-ledger,model-catalog,model-priors,model-bench,model-eval,context-tax,tool-use-eval,win-log,delegate-ledger,warp-ollama,warp-model-pin,zed-setup,session-log,task-plan,project-new,drive,gpu-desktop,tmux-send,harness-agent-run,opencode-browser-mcp,gcloud,coolify,gauntlet-judge,agent-guard}  (on PATH)
 #   • agents   → ~/.claude/agents/{ollama-worker,product-manager,fable-planner}.md
 #   • commands → ~/.claude/commands/{fanout,ideas,self-improve,wrap-up,fableplan,gauntlet,cheap-delegate}.md (bare `oll`/`session-log`)
 #   • codex    → repo marketplace plugin + ~/.codex/agents/*.toml
@@ -34,6 +34,53 @@ CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
 CFG_DIR="$HOME/.config/orchestratormaxxing"
 SHARE_DIR="$HOME/.local/share/orchestratormaxxing"
 
+# Self-contained task command install; no token issuance or network access.
+install_task_update() {
+  python3 - "$REPO_DIR" "$CFG_DIR" "$BIN_DST" "$CODEX_DIR" <<'PY_TASK_UPDATE'
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import socket
+import sys
+from urllib.parse import urlsplit
+
+repo, fleet_dir, bin_dir, codex_dir = map(Path, sys.argv[1:])
+harness = "orchestratormaxxing"
+# Reuse this repo's managed skill copier without running its CLI or fetching sources.
+sync = runpy.run_path(str(repo / "bin/sync-agent-skills"))
+source = repo / "plugins" / harness / "skills/task-update"
+digest, files = sync["tree_digest"](source, ["SKILL.md"])
+skill = {"name": "task-update", "repo": "local://" + harness, "commit": "0" * 40,
+         "path": str(source.relative_to(repo)), "license": "MIT", "tree_sha256": digest}
+home = Path.home()
+targets = [home / ".claude/skills", codex_dir / "skills", home / ".config/opencode/skills",
+           home / ".agents/skills"]
+if (home / ".hermes").is_dir():
+    targets.append(home / ".hermes/skills")
+for target in targets:
+    destination = target / "task-update"
+    if not sync["managed_destination_ok"](destination, "task-update"):
+        raise SystemExit("task-update: refusing to replace an unmanaged skill: " + str(destination))
+for target in targets:
+    installed = target / "task-update/SKILL.md"
+    if not installed.is_file() or installed.read_bytes() != (source / "SKILL.md").read_bytes():
+        sync["copy_skill"](skill, source, files, target, False)
+bin_dir.mkdir(parents=True, exist_ok=True)
+command = repo / "orchestrator/scripts/task-update"
+destination = bin_dir / "task-update"
+if not destination.is_file() or destination.read_bytes() != command.read_bytes():
+    shutil.copyfile(command, destination)
+if destination.stat().st_mode & 0o777 != 0o755:
+    destination.chmod(0o755)
+
+# Share configuration policy with task-kit; this path does not issue credentials.
+runpy.run_path(str(repo / "orchestrator/scripts/task-kit"))["configure"](repo)
+PY_TASK_UPDATE
+}
+
 say "Retired Claude → Codex control plane cleanup"
 # These exact artifacts belonged to the retired custom orch-* layer. Pruning is
 # deliberately narrow: c/g, tmux-send, and the Hermes dashboard remain untouched.
@@ -58,10 +105,11 @@ if os.path.isdir(root):
 PY
 
 say "Bridges → $BIN_DST (on PATH)"
-mkdir -p "$BIN_DST"
+mkdir -p "$BIN_DST" "$CFG_DIR"   # CFG_DIR too: the pinned .lock copies below land there
 cp "$REPO_DIR/bin/oll"         "$BIN_DST/oll"
 cp "$REPO_DIR/bin/oll-council" "$BIN_DST/oll-council"
 cp "$REPO_DIR/bin/oll-sync"    "$BIN_DST/oll-sync"
+cp "$REPO_DIR/bin/opencode-compat" "$BIN_DST/opencode-compat"
 cp "$REPO_DIR/bin/occ"         "$BIN_DST/occ"
 cp "$REPO_DIR/bin/o"           "$BIN_DST/o"
 cp "$REPO_DIR/bin/agent-tab-status" "$BIN_DST/agent-tab-status"
@@ -70,6 +118,8 @@ cp "$REPO_DIR/bin/warp-agent-recovery" "$BIN_DST/warp-agent-recovery"
 cp "$REPO_DIR/bin/codex-stop-hook" "$BIN_DST/codex-stop-hook"
 cp "$REPO_DIR/bin/codex-session-start" "$BIN_DST/codex-session-start"
 cp "$REPO_DIR/bin/agent-done-notify" "$BIN_DST/agent-done-notify"
+cp "$REPO_DIR/bin/attention-budget" "$BIN_DST/attention-budget"
+chmod +x "$BIN_DST/attention-budget"
 cp "$REPO_DIR/bin/ticket-route" "$BIN_DST/ticket-route"
 cp "$REPO_DIR/bin/provider-ask"  "$BIN_DST/provider-ask"
 cp "$REPO_DIR/bin/multi-council"  "$BIN_DST/multi-council"
@@ -81,21 +131,37 @@ cp "$REPO_DIR/bin/core-export" "$BIN_DST/core-export"
 cp "$REPO_DIR/bin/task-plan"     "$BIN_DST/task-plan"
 cp "$REPO_DIR/bin/capacity"       "$BIN_DST/capacity"
 cp "$REPO_DIR/bin/kpi-brief"      "$BIN_DST/kpi-brief"
+cp "$REPO_DIR/bin/intent-queue"   "$BIN_DST/intent-queue"
+chmod +x "$BIN_DST/intent-queue"
 cp "$REPO_DIR/bin/hermes-watch"   "$BIN_DST/hermes-watch"
 cp "$REPO_DIR/bin/memory-bridge-hermes.sh" "$BIN_DST/memory-bridge-hermes.sh"
 cp "$REPO_DIR/bin/mut"         "$BIN_DST/mut"
 cp "$REPO_DIR/bin/harness-verify" "$BIN_DST/harness-verify"
 cp "$REPO_DIR/bin/harness-scan"   "$BIN_DST/harness-scan"
+cp "$REPO_DIR/bin/sprint-topics" "$BIN_DST/sprint-topics"
+chmod +x "$BIN_DST/sprint-topics"
 cp "$REPO_DIR/bin/loop-queue"     "$BIN_DST/loop-queue"
 cp "$REPO_DIR/bin/loop-tick"      "$BIN_DST/loop-tick"
 cp "$REPO_DIR/bin/token-ledger"   "$BIN_DST/token-ledger"
 cp "$REPO_DIR/bin/model-catalog"  "$BIN_DST/model-catalog"
+cp "$REPO_DIR/bin/model-priors"   "$BIN_DST/model-priors"
 cp "$REPO_DIR/bin/model-bench"    "$BIN_DST/model-bench"
+cp "$REPO_DIR/bin/coding-mini-bench" "$BIN_DST/coding-mini-bench"
+chmod +x "$BIN_DST/coding-mini-bench"
 cp "$REPO_DIR/bin/model-eval"     "$BIN_DST/model-eval"
+cp "$REPO_DIR/bin/context-tax"    "$BIN_DST/context-tax"
+cp "$REPO_DIR/bin/tool-use-eval"  "$BIN_DST/tool-use-eval"
+chmod +x "$BIN_DST/context-tax" "$BIN_DST/tool-use-eval"
 cp "$REPO_DIR/bin/win-log"        "$BIN_DST/win-log"
 cp "$REPO_DIR/bin/delegate-ledger" "$BIN_DST/delegate-ledger"
 cp "$REPO_DIR/bin/warp-ollama"    "$BIN_DST/warp-ollama"
 cp "$REPO_DIR/bin/zed-setup"      "$BIN_DST/zed-setup"
+# bin/omp-setup — the oh-my-pi (omp) host configurer: Ollama Cloud key via models.yml
+# `!command` (never copied), model roles from the oll matrix, pinned binary install.
+# Like task-workspace/wt, the binary is installed only by the explicit
+# `omp-setup install --confirm` verb (sha256-verified from deploy/omp.lock).
+cp "$REPO_DIR/bin/omp-setup"      "$BIN_DST/omp-setup"
+cp "$REPO_DIR/deploy/omp.lock"    "$CFG_DIR/omp.lock"
 cp "$REPO_DIR/bin/warp-model-pin" "$BIN_DST/warp-model-pin"
 cp "$REPO_DIR/bin/session-log"    "$BIN_DST/session-log"
 cp "$REPO_DIR/bin/sync-agent-skills" "$BIN_DST/sync-agent-skills"
@@ -121,24 +187,28 @@ cp "$REPO_DIR/bin/gauntlet-judge" "$BIN_DST/gauntlet-judge"
 # bin/agent-guard → the cross-host pre (dangerous command) + post (write-content security
 # guidance) hook runner; its vendored data ships to $CFG_DIR/agent-guard below.
 cp "$REPO_DIR/bin/agent-guard"   "$BIN_DST/agent-guard"
+# bin/postmortem-mine → ranked clusters of repeated fixes from git history, the flaw queue and session logs.
+cp "$REPO_DIR/bin/postmortem-mine" "$BIN_DST/postmortem-mine"
+chmod +x "$BIN_DST/postmortem-mine"
 
 cp "$REPO_DIR/bin/xsearch"     "$BIN_DST/xsearch"
 mkdir -p "$SHARE_DIR"
-# bin/slop-check — lists Python slop on changed lines with the pinned rules in
-# deploy/slop-rules. Its ast-grep venv is built only by the explicit `slop-check --install`
-# (hash-locked from requirements.lock) — this installer downloads nothing.
-cp "$REPO_DIR/bin/slop-check"    "$BIN_DST/slop-check"
-chmod +x "$BIN_DST/slop-check"
-mkdir -p "$SHARE_DIR/slop-rules"
-# Old rule files go first, so a rule that no longer ships cannot stay loaded.
-rm -f "$SHARE_DIR"/slop-rules/*.yaml
-cp "$REPO_DIR"/deploy/slop-rules/* "$SHARE_DIR/slop-rules/"
-"$BIN_DST/slop-check" --install --check >/dev/null 2>&1 || echo "  NOTE: slop-check venv not built; run: slop-check --install"
+cp "$REPO_DIR/lib/delegation_scorecard.py" "$SHARE_DIR/delegation_scorecard.py"
 chmod +x "$BIN_DST/o"
 rm -rf -- "$SHARE_DIR/orchestration_practices"
 cp -R "$REPO_DIR/orchestration_practices" "$SHARE_DIR/orchestration_practices"
 cp "$REPO_DIR/prompts/context/compact.md" "$SHARE_DIR/context-compact.md"
-chmod +x "$BIN_DST/oll" "$BIN_DST/oll-council" "$BIN_DST/oll-sync" "$BIN_DST/occ" "$BIN_DST/agent-tab-status" "$BIN_DST/warp-agent-event" "$BIN_DST/warp-agent-recovery" "$BIN_DST/codex-stop-hook" "$BIN_DST/codex-session-start" "$BIN_DST/agent-done-notify" "$BIN_DST/ticket-route" "$BIN_DST/provider-ask" "$BIN_DST/multi-council" "$BIN_DST/cross-review" "$BIN_DST/mem-audit" "$BIN_DST/memoryctl" "$BIN_DST/harness-sync" "$BIN_DST/core-export" "$BIN_DST/mut" "$BIN_DST/harness-verify" "$BIN_DST/harness-scan" "$BIN_DST/loop-queue" "$BIN_DST/loop-tick" "$BIN_DST/token-ledger" "$BIN_DST/model-catalog" "$BIN_DST/model-bench" "$BIN_DST/model-eval" "$BIN_DST/win-log" "$BIN_DST/delegate-ledger" "$BIN_DST/warp-ollama" "$BIN_DST/warp-model-pin" "$BIN_DST/zed-setup" "$BIN_DST/session-log" "$BIN_DST/sync-agent-skills" "$BIN_DST/orchestration-practice" "$BIN_DST/cogload" "$BIN_DST/tmux" "$BIN_DST/tmux-send" "$BIN_DST/harness-agent-run" "$BIN_DST/opencode-browser-mcp" "$BIN_DST/browser-mcp-contract" "$BIN_DST/gauntlet-judge" "$BIN_DST/xsearch" "$BIN_DST/memory-bridge-hermes.sh" "$BIN_DST/hermes-watch" "$BIN_DST/kpi-brief" "$BIN_DST/capacity" "$BIN_DST/task-plan" "$BIN_DST/agent-guard"
+cp "$REPO_DIR/bin/tlc-check" "$BIN_DST/tlc-check"
+chmod +x "$BIN_DST/tlc-check"
+cp "$REPO_DIR/deploy/tlc.lock" "$SHARE_DIR/tlc.lock"
+cp "$REPO_DIR/bin/slop-check" "$BIN_DST/slop-check"
+chmod +x "$BIN_DST/slop-check"
+mkdir -p "$SHARE_DIR/slop-rules"
+# Old rule files go first, so a rule that no longer ships cannot stay loaded.
+rm -f "$SHARE_DIR"/slop-rules/*.yaml
+cp "$REPO_DIR/deploy/slop-rules/"* "$SHARE_DIR/slop-rules/"
+"$BIN_DST/slop-check" --install --check >/dev/null 2>&1 || echo "  NOTE: slop-check venv not built; run: slop-check --install"
+chmod +x "$BIN_DST/opencode-compat" "$BIN_DST/oll" "$BIN_DST/oll-council" "$BIN_DST/oll-sync" "$BIN_DST/occ" "$BIN_DST/agent-tab-status" "$BIN_DST/warp-agent-event" "$BIN_DST/warp-agent-recovery" "$BIN_DST/codex-stop-hook" "$BIN_DST/codex-session-start" "$BIN_DST/agent-done-notify" "$BIN_DST/ticket-route" "$BIN_DST/provider-ask" "$BIN_DST/multi-council" "$BIN_DST/cross-review" "$BIN_DST/mem-audit" "$BIN_DST/memoryctl" "$BIN_DST/harness-sync" "$BIN_DST/core-export" "$BIN_DST/mut" "$BIN_DST/harness-verify" "$BIN_DST/harness-scan" "$BIN_DST/loop-queue" "$BIN_DST/loop-tick" "$BIN_DST/token-ledger" "$BIN_DST/model-catalog" "$BIN_DST/model-priors" "$BIN_DST/model-bench" "$BIN_DST/model-eval" "$BIN_DST/win-log" "$BIN_DST/delegate-ledger" "$BIN_DST/warp-ollama" "$BIN_DST/warp-model-pin" "$BIN_DST/zed-setup" "$BIN_DST/omp-setup" "$BIN_DST/session-log" "$BIN_DST/sync-agent-skills" "$BIN_DST/orchestration-practice" "$BIN_DST/cogload" "$BIN_DST/tmux" "$BIN_DST/tmux-send" "$BIN_DST/harness-agent-run" "$BIN_DST/opencode-browser-mcp" "$BIN_DST/browser-mcp-contract" "$BIN_DST/gauntlet-judge" "$BIN_DST/xsearch" "$BIN_DST/memory-bridge-hermes.sh" "$BIN_DST/hermes-watch" "$BIN_DST/kpi-brief" "$BIN_DST/capacity" "$BIN_DST/task-plan" "$BIN_DST/agent-guard"
 
 # bin/chrome-debug-wayland-shim → shadows google-chrome(-stable) on PATH (Linux only).
 # Any launch carrying --remote-debugging-port under a Wayland session gets
@@ -173,8 +243,15 @@ cp "$REPO_DIR/.claude/commands/gauntlet.md"    "$CLAUDE_DIR/commands/gauntlet.md
 cp "$REPO_DIR/.claude/commands/graduate.md"    "$CLAUDE_DIR/commands/graduate.md"
 cp "$REPO_DIR/.claude/commands/cheap-delegate.md" "$CLAUDE_DIR/commands/cheap-delegate.md"
 cp "$REPO_DIR/.claude/commands/worktree.md"    "$CLAUDE_DIR/commands/worktree.md"
+cp "$REPO_DIR/.claude/commands/model-refresh.md" "$CLAUDE_DIR/commands/model-refresh.md"
 
-say "Governed skill stack → Claude, Codex, OpenCode, and production Hermes"
+say "Governed skill stack → Claude, Codex, OpenCode, omp, and production Hermes"
+# omp's skill target is gated on ~/.omp/agent existing (sync-agent-skills never
+# probes PATH). omp creates the dir on first run; create it here when the binary
+# is installed so a never-launched omp still receives the governed skills.
+if command -v omp >/dev/null 2>&1 || [ -x "$BIN_DST/omp" ]; then
+  mkdir -p "$HOME/.omp/agent"
+fi
 # ADOPT + EXTEND: upstream payloads stay pinned in skills/external-stack.json;
 # this repo supplies the four-host lifecycle and the automatic anti-slop router.
 # The explicit skip is for offline installer contracts/recovery, not normal setup.
@@ -223,7 +300,8 @@ if command -v codex >/dev/null 2>&1; then
   }
   EXPECTED_PLUGIN_VERSION=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' \
     "$REPO_DIR/plugins/orchestratormaxxing/.codex-plugin/plugin.json")
-  codex plugin list --json 2>/dev/null | python3 -c \
+  # Verify only our local marketplace. A slow remote registry must not stall setup.
+  codex plugin list --json --marketplace personal 2>/dev/null | python3 -c \
     'import json, sys; expected=sys.argv[1]; data=json.load(sys.stdin); raise SystemExit(0 if any(p.get("pluginId") == "orchestratormaxxing@personal" and p.get("installed") is True and p.get("enabled") is True and p.get("version") == expected for p in data.get("installed", [])) else 1)' \
     "$EXPECTED_PLUGIN_VERSION" || {
       echo "  ERROR: orchestratormaxxing@personal is not installed+enabled at $EXPECTED_PLUGIN_VERSION after setup" >&2
@@ -234,7 +312,7 @@ if command -v codex >/dev/null 2>&1; then
   # apply_patch → agent-guard post). Codex refuses to run an untrusted/modified hook until
   # its hash is trusted in ~/.codex/config.toml. NEVER run this from install.sh: it spawns
   # `codex app-server` (an agent process) — the one-time step is the operator's.
-  echo "  run 'agent-guard trust-codex --apply' once to trust the two new guard hooks (then 'agent-guard trust-codex --check')"
+  echo "  check 'agent-guard trust-codex --check' and, after reviewing any changed plugin hooks, run 'agent-guard trust-codex --apply'"
 else
   echo "  (Codex not installed — plugin registration skipped; bootstrap.sh can install it)"
 fi
@@ -330,7 +408,7 @@ if updated != original:
 print("  Codex notifications enabled; normal full-screen TUI restored")
 PY
 
-say "Shell session helpers → $CFG_DIR/{warp-recovery,claude-c,codex-g,opencode-o}.sh (sourced by ~/.bashrc + ~/.zshrc)"
+say "Shell session helpers → $CFG_DIR/{warp-recovery,claude-c,codex-g,opencode-o,omp-om}.sh (sourced by ~/.bashrc + ~/.zshrc)"
 # The `c` / `cs` tmux session helpers. Repo file is the source of truth; deploy a COPY (the same
 # re-sync barrier as the bin/ tools) and make each present rc file source it via a marked block.
 # We manage ONLY our marked block — idempotent strip-then-append, so re-running keeps rc files in
@@ -347,7 +425,12 @@ cp "$REPO_DIR/shell/codex-g.sh" "$CODEX_SHELL_SNIPPET"
 echo "  wrote $CODEX_SHELL_SNIPPET"
 OPENCODE_SHELL_SNIPPET="$CFG_DIR/opencode-o.sh"
 cp "$REPO_DIR/shell/opencode-o.sh" "$OPENCODE_SHELL_SNIPPET"
+cp "$REPO_DIR/knowledge/model-catalog.json" "$CFG_DIR/model-catalog.json"
+cp "$REPO_DIR/knowledge/model-priors.json" "$CFG_DIR/model-priors.json"
 echo "  wrote $OPENCODE_SHELL_SNIPPET"
+OMP_SHELL_SNIPPET="$CFG_DIR/omp-om.sh"
+cp "$REPO_DIR/shell/omp-om.sh" "$OMP_SHELL_SNIPPET"
+echo "  wrote $OMP_SHELL_SNIPPET"
 C_BEGIN="# >>> orchestratormaxxing:c-command >>>"
 C_END="# <<< orchestratormaxxing:c-command <<<"
 for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
@@ -371,9 +454,10 @@ path = sys.argv[1]
 text = open(path).read().rstrip("\r\n")
 open(path, "w").write(text)
 PY
-  printf '\n%s\nexport PATH="%s:$PATH"\n[ -f "%s" ] && . "%s"\n[ -f "%s" ] && . "%s"\n[ -f "%s" ] && . "%s"\n[ -f "%s" ] && . "%s"\n%s\n' \
+  printf '\n%s\nexport PATH="%s:$PATH"\n[ -f "%s" ] && . "%s"\n[ -f "%s" ] && . "%s"\n[ -f "%s" ] && . "%s"\n[ -f "%s" ] && . "%s"\n[ -f "%s" ] && . "%s"\n%s\n' \
     "$C_BEGIN" "$BIN_DST" "$WARP_RECOVERY_SNIPPET" "$WARP_RECOVERY_SNIPPET" "$SHELL_SNIPPET" "$SHELL_SNIPPET" \
-    "$CODEX_SHELL_SNIPPET" "$CODEX_SHELL_SNIPPET" "$OPENCODE_SHELL_SNIPPET" "$OPENCODE_SHELL_SNIPPET" "$C_END" >> "$rc"
+    "$CODEX_SHELL_SNIPPET" "$CODEX_SHELL_SNIPPET" "$OPENCODE_SHELL_SNIPPET" "$OPENCODE_SHELL_SNIPPET" \
+    "$OMP_SHELL_SNIPPET" "$OMP_SHELL_SNIPPET" "$C_END" >> "$rc"
   echo "  sourced from $rc"
 done
 
@@ -382,6 +466,9 @@ done
 # the user's ~/.tmux.conf, preserving every unrelated tmux preference.
 TMUX_SNIPPET="$CFG_DIR/tmux.conf"
 cp "$REPO_DIR/shell/tmux.conf" "$TMUX_SNIPPET"
+CAPACITY_SEGMENT="$CFG_DIR/capacity-status.sh"
+cp "$REPO_DIR/shell/capacity-status.sh" "$CAPACITY_SEGMENT"
+chmod +x "$CAPACITY_SEGMENT"
 TMUX_USER_CONF="$HOME/.tmux.conf"
 TMUX_BEGIN="# >>> orchestratormaxxing:tmux >>>"
 TMUX_END="# <<< orchestratormaxxing:tmux <<<"
@@ -422,11 +509,102 @@ say "OpenCode coding agents → ~/.config/opencode/opencode.json"
 # their model and allow-all permission policy so `o delegate --auto` is prompt-free even when a
 # global config would otherwise ask. Skipped if OpenCode was never set up.
 OPENCODE_CFG_DIR="$HOME/.config/opencode"
+
+# Retire old planners and context adapters before installing current copies. Move only
+# identified harness plugins out of discovery paths. Native notes stay put.
+python3 - "$REPO_DIR" "$CODEX_DIR" <<'PY'
+import hashlib, json, os, shutil, sys, tempfile
+from pathlib import Path
+
+home = Path.home()
+root = Path(sys.argv[1]).resolve()
+codex = Path(sys.argv[2])
+
+def archive(entry):
+    parent = home / ".local/state/orchestratormaxxing/backups"
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix="retired-workflow-", dir=parent))
+    shutil.move(str(entry), str(backup / entry.name))
+    print(f"  archived {entry} in {backup}")
+
+# A name collision is insufficient evidence of ownership.
+for folder in (home / ".agents", home / ".claude", codex, home / ".config/opencode",
+               home / ".omp/agent", home / ".hermes"):
+    for name in ("solplan", "memory", "kimiplanglmbuild", "kimiplandeepseekprobuild"):
+        entry = folder / "skills" / name
+        marker = entry / ".orchestratormaxxing-source.json"
+        if entry.is_symlink() or not marker.is_file() or marker.is_symlink():
+            continue
+        try:
+            meta = json.loads(marker.read_bytes())
+        except (ValueError, OSError):
+            continue
+        if (isinstance(meta, dict) and meta.get("managed_by") == "orchestratormaxxing/bin/sync-agent-skills"
+                and meta.get("name") == name and meta.get("repo") == "local://orchestratormaxxing"
+                and meta.get("path") == f"plugins/orchestratormaxxing/skills/{name}"):
+            archive(entry)
+
+# Native Markdown copies have no ownership marker. Match the two last shipped
+# revisions byte for byte so a customized file with the same name stays intact.
+for relative, digests in {
+    ".config/opencode/agents/kimiplan.md": {
+        "ea7103c3d8daaab381acabff0913f0430285a28d8e83a3f42a197f6036c065a9",
+        "2909c52d0e58a4b675564b5ffaccf21aa17bb1538f847a6251fbccdc780f0d2d",
+    },
+    ".config/opencode/agents/oplanner.md": {
+        "6aef584c6ac3cde779670f3aea1b3341db9945eea4991ff52f2f58ae34132227",
+        "e48f12931a84ff5ad9b4237370f2e4b78b38ea426472c42c95ea737bfb2bb435",
+    },
+    ".config/opencode/commands/kimiplan.md": {
+        "9e91b5280d362c7b2674ffb16d84ec14ed6e062db6fbc9eb682c7c3f38988002",
+        "c7cfa88601bcf461255145c49be27f35245f292a5dfa1229a06328584a090d11",
+    },
+    ".config/opencode/commands/oplan.md": {
+        "10facff5fe34f93ca6c41cb4dd077303c1499e074dde331710f62f2c5f1ab206",
+        "55e2c3f53c58cf548ec5e23c4a4b3b225a41983df34d12d9b112fd24b85fd29c",
+    },
+    ".claude/commands/kimiplanglmbuild.md": {
+        "e58de2072610f7e783592369ef9c6feb10b669c3a953d24858e6ade070de8cb8",
+        "e1488378398eae475e90dccfc1c2d87fab50a167670810f90408a672ff997079",
+    },
+    ".claude/commands/kimiplandeepseekprobuild.md": {
+        "a394639c6dc024f9cad409856ec06ac3199fee4e2ffa1a9421635d6a634ce575",
+        "19315948718028f4c42873a495b18ab89be164f461cb2f4ec3b1f3ea39d0cf8a",
+    },
+}.items():
+    entry = home / relative
+    if entry.is_file() and not entry.is_symlink() and hashlib.sha256(entry.read_bytes()).hexdigest() in digests:
+        archive(entry)
+
+planner = codex / "agents/sol-planner.toml"
+if planner.is_file() and not planner.is_symlink() and planner.read_bytes().startswith(
+        b'name = "sol-planner"\ndescription = "Read-only GPT-6.2 Sol planner at Ultra reasoning with bounded delegation'):
+    archive(planner)
+
+
+legacy = home / ".claude/projects" / str(root).replace("/", "-") / "memory"
+if legacy.is_symlink() and os.readlink(legacy) == str(root / ".agents/memory"):
+    legacy.unlink()  # release only our direct link, including a dangling one
+
+for relative, header in (
+    (".config/opencode/plugins/orchestratormaxxing-memory.js", "// orchestratormaxxing — OpenCode governed-memory parity plugin."),
+    (".omp/agent/hooks/pre/orchestratormaxxing-memory.ts", "// orchestratormaxxing — oh-my-pi (omp) governed-memory parity hook."),
+):
+    hook = home / relative
+    if hook.is_symlink() or not hook.is_file():
+        continue
+    with hook.open("rb") as fh:
+        if fh.readline().rstrip() != header.encode():
+            continue
+    archive(hook)
+PY
 if [ -d "$OPENCODE_CFG_DIR" ] || command -v opencode >/dev/null 2>&1; then
   mkdir -p "$OPENCODE_CFG_DIR"
   python3 - "$OPENCODE_CFG_DIR/opencode.json" "$REPO_DIR" <<'PY'
-import json, os, sys
+import json, os, runpy, sys
 cfg_p, repo = sys.argv[1], sys.argv[2]
+policy = runpy.run_path(os.path.join(repo, "bin", "oll"))
+flash = policy["OLLAMA_DEFAULT_MODEL"]
 cfg = json.load(open(cfg_p)) if os.path.exists(cfg_p) else {"$schema": "https://opencode.ai/config.json"}
 
 # provider stub (no key — auth.json holds the ollama-cloud key, set by bootstrap.sh)
@@ -435,6 +613,14 @@ oc.setdefault("npm", "@ai-sdk/openai-compatible")
 oc.setdefault("name", "Ollama Cloud")
 oc.setdefault("options", {})["baseURL"] = "https://ollama.com/v1"
 models = oc.setdefault("models", {})
+models.setdefault(flash, {
+    "name": "DeepSeek V4.1 Flash 1214",
+    "limit": {"context": 1_000_000, "output": 32768},
+})
+models.setdefault("minimax-m3.1-flash", {
+    "name": "MiniMax M3.1 Flash",
+    "limit": {"context": 976_000, "output": 32768},
+})
 models.setdefault("kimi-k3", {
     "name": "Kimi K3",
     "limit": {"context": 1_000_000, "output": 32768},
@@ -447,7 +633,7 @@ if (k3.get("name") == "Kimi K3"
     k3["limit"] = {"context": 1_000_000, "output": 32768}
 
 # Canonical coding agents — Tab-selectable in the OpenCode TUI, or `opencode run --agent
-# kimi-coder ...`. They ride HEAVY frontier Ollama Cloud code models. The `model` pointer is
+# ember-coder ...`. Use native provider ids from the routing matrix. The `model` pointer is
 # kept current across version bumps; descriptive fields use setdefault so user edits survive.
 # Keep a short always-on prompt even though OpenCode also discovers the governed
 # skill stack. The prompt carries only invariants that must fire before skill
@@ -500,38 +686,48 @@ SHIPPED_PROMPTS = {
     PRE_ANTI_SLOP_PROMPT + LEGACY_PLAN_TO_REPO,
     PRE_ANTI_SLOP_PROMPT + LEGACY_PLAN_TO_REPO + ANTI_SLOP_SUFFIX,
 }
+def worker_spec(profile, description):
+    model = policy["resolve_stateful_route"](profile)["model"]
+    return {"model": model if "/" in model else "ollama-cloud/" + model,
+            "description": description.format(model=model)}
+
 AGENTS = {
-    "deepseekv4-coder": {"model": "ollama-cloud/deepseek-v4-flash:0731",
-                         "description": "Heavy coding agent on DeepSeek V4 Pro — dialogue, execution, and volume."},
-    "kimi-coder": {"model": "ollama-cloud/kimi-k2.7-code",
-                   "description": "Heavy coding agent on Kimi K2.7 Code (256k ctx) — bounded implementation, refactors, tests."},
-    "kimi-k3-coder": {"model": "ollama-cloud/kimi-k3",
-                      "description": "Heavy coding agent on Kimi K3 (1M ctx, multimodal) — long-horizon, multi-phase execution."},
-    "glm-coder":  {"model": "ollama-cloud/glm-5.3",
-                   "description": "Heavy coding agent on GLM-5.3 — hard problems and second-opinion implementations."},
-    "qwen-coder": {"model": "ollama-cloud/qwen3.5:397b",
-                   "description": "Heavy coding agent on Qwen 3.5 — general and broad-knowledge implementation."},
-    # The Tab-selectable coders use normal Ollama Cloud plan capacity. K3 is
-    # heavier, so routing selects it by capability rather than as the default.
-    "minimax-coder": {"model": "ollama-cloud/minimax-m3",
-                      "description": "Heavy coding agent on MiniMax M3 (512K–1M ctx, multimodal) — agentic/long-context work and cross-family third opinion."},
+    "ember-coder": worker_spec("volume", "Muse Ember 1.1 on OpenCode Go for volume and general work."),
+    "deepseekv4-coder": worker_spec("reasoning", "DeepSeek ({model}) for reasoning, bounded code, long context and long-horizon work."),
 }
 agents = cfg.setdefault("agent", {})
-# Rename the installer-owned volume agent without discarding user-tuned fields.
+# OpenCode's built-in Plan agent is independent of the Markdown planner commands.
+agents.setdefault("plan", {})["disable"] = True
+if cfg.get("default_agent") in {"plan", "oplan", "oplanner", "kimiplan"}:
+    cfg["default_agent"] = "build"
+# Older callers can still select a coder by its former name.
+for alias, profile in policy["STATEFUL_AGENT_ALIASES"].items():
+    AGENTS[alias] = worker_spec(profile, f"Compatibility alias for {profile} on {{model}}.")
+# Rename the installer-owned DeepSeek agent without discarding user-tuned fields.
 # If both names exist, the explicit new name wins and the stale old selector is
 # removed so OpenCode never presents duplicate DeepSeek V4 agents.
 if "deepseekv4-coder" not in agents and isinstance(agents.get("v4-coder"), dict):
     agents["deepseekv4-coder"] = agents["v4-coder"]
 agents.pop("v4-coder", None)
 SHIPPED_DESCRIPTIONS = {
+    "deepseekv4-coder": {f"DeepSeek ({flash}) for volume, reasoning, bounded code and long context.",
+                         "Coding agent on DeepSeek V4.1 Flash — dialogue, execution, and volume."},
+    "qwen-coder": {f"Compatibility alias for general on {flash}.",
+                   "Compatibility general selector on DeepSeek V4.1 Flash; Qwen 3.5 is retired."},
+    "kimi-k3-coder": {"Heavy coding agent on Kimi K3 — long-horizon, multi-phase, sequential roadmap work.",
+                      "Heavy coding agent on Kimi K3.1 Pro (1M ctx, multimodal) — long-horizon, multi-phase execution.",
+                      "Heavy coding agent on Kimi K3 (1M ctx, multimodal) — long-horizon, multi-phase execution."},
+    "minimax-coder": {"Heavy coding agent on MiniMax M3.1 Flash (976K ctx, multimodal) — agentic/long-context work and cross-family third opinion.",
+                      "Heavy coding agent on MiniMax M3 (512K–1M ctx, multimodal) — agentic/long-context work and cross-family third opinion."},
     "kimi-coder": {
         "Heavy coding agent on Kimi K2.7 Code (256k ctx) — implementation, refactors, tests.",
         "Heavy coding agent on Kimi K3 (1M ctx, multimodal) — implementation, refactors, tests.",
-        AGENTS["kimi-coder"]["description"],
+        "Heavy coding agent on Kimi K2.7 Code (256k ctx) — bounded implementation, refactors, tests.",
     },
     "glm-coder": {
         "Heavy coding agent on GLM-5.2 — hard problems and second-opinion implementations.",
-        AGENTS["glm-coder"]["description"],
+        "Heavy coding agent on GLM-5.3 — hard problems and second-opinion implementations.",
+        "Heavy coding agent on GLM-5.4 — hard problems and second-opinion implementations.",
     },
 }
 for name, spec in AGENTS.items():
@@ -561,13 +757,9 @@ browser.setdefault("enabled", True)
 browser.setdefault("environment", {}).setdefault("CDP_URL", "http://127.0.0.1:18800")
 
 json.dump(cfg, open(cfg_p, "w"), indent=2)
-print("  ensured OpenCode agents deepseekv4/glm/kimi-k2.7/kimi-k3/qwen/minimax + browser MCP in", cfg_p)
+print("  updated Ember and DeepSeek workers, disabled Plan and configured browser MCP in", cfg_p)
 PY
-  # Native OpenCode surfaces (markdown agents/commands, JS plugin) — repo is the
-  # source of truth, deploy COPIES like every other harness asset. kimiplan is
-  # canonical; oplanner and /oplan remain compatibility aliases on the same K3
-  # model. Also ships deep-researcher and /research /opus /sonnet /codex,
-  # and the done-notify plugin (session.idle → agent-done-notify --agent opencode).
+  # Deploy the execution, research and guard surfaces as native copies.
   for sub in agents commands plugins; do
     if [ -d "$REPO_DIR/opencode/$sub" ]; then
       mkdir -p "$OPENCODE_CFG_DIR/$sub"
@@ -577,6 +769,28 @@ PY
   echo "  deployed opencode/{agents,commands,plugins} → $OPENCODE_CFG_DIR"
 else
   echo "  (OpenCode not configured here — skipped; run ./bootstrap.sh to set it up)"
+fi
+
+say "omp (oh-my-pi) → Ollama Cloud key + model roles, harness hooks"
+# ADOPT omp's built-in ollama-cloud provider and its own config writer; omp-setup only
+# points models.yml's apiKey at `!omp-setup key` (the key is never copied) and derives
+# modelRoles from the oll matrix (@volume, @reasoning, @bounded-code, @long-horizon,
+# @long-context, @general; seed default/smol/slow/task/commit).
+# Deploy the guard and notification hooks as copies.
+if command -v omp >/dev/null 2>&1 || [ -x "$BIN_DST/omp" ] || [ -d "$HOME/.omp/agent" ]; then
+  "$BIN_DST/omp-setup" apply || echo "  (omp-setup could not apply — run 'omp-setup --check' for the reason)"
+  if [ -d "$REPO_DIR/omp/hooks" ]; then
+    # guard runs in pre/; notify observes turn ends → post/.
+    # `agent-guard status` reads the guard from hooks/pre (a guard in post/ is "missing").
+    mkdir -p "$HOME/.omp/agent/hooks/pre" "$HOME/.omp/agent/hooks/post"
+    for _omp_hook in orchestratormaxxing-guard.ts:pre orchestratormaxxing-notify.ts:post; do
+      _omp_file="${_omp_hook%%:*}"; _omp_dir="${_omp_hook##*:}"
+      [ -f "$REPO_DIR/omp/hooks/$_omp_file" ] && cp "$REPO_DIR/omp/hooks/$_omp_file" "$HOME/.omp/agent/hooks/$_omp_dir/"
+    done
+    echo "  deployed omp/hooks → $HOME/.omp/agent/hooks/{pre,post}"
+  fi
+else
+  echo "  (omp not installed — 'omp-setup install --confirm' installs the pinned $(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$REPO_DIR/deploy/omp.lock"))"
 fi
 
 # NOTE: the installer deliberately writes NO context/compaction config. Every host ships its
@@ -618,8 +832,10 @@ END="<!-- orchestratormaxxing:orchestrator:end -->"
 # Same marked doctrine block into every harness-aware agent's global context file:
 # Claude Code reads ~/.claude/CLAUDE.md; Codex reads ~/.codex/AGENTS.md;
 # OpenCode reads ~/.config/opencode/AGENTS.md; Zed's agent reads the always-on
-# ~/.config/zed/AGENTS.md (its "Instructions" file). Warp app and Agent CLI
-# document ~/.agents/AGENTS.md as their shared global rule file.
+# ~/.config/zed/AGENTS.md (its "Instructions" file). Warp Agent CLI documents
+# ~/.agents/AGENTS.md as its global rule file. Desktop consumption is unverified;
+# keep warp-global-rules.md as the desktop Warp Drive paste source. The 2026-09-06
+# CLI probe was credit-blocked, so it does not establish runtime consumption.
 case "$(uname -s)" in
   Darwin) WARP_SETTINGS_TOML="$HOME/.warp/settings.toml"; WARP_CLI_SETTINGS_TOML="$HOME/.warp_cli/settings.toml" ;;
   *) WARP_SETTINGS_TOML="${XDG_CONFIG_HOME:-$HOME/.config}/warp-terminal/settings.toml"; WARP_CLI_SETTINGS_TOML="${XDG_CONFIG_HOME:-$HOME/.config}/warp-terminal/cli/settings.toml" ;;
@@ -633,6 +849,12 @@ fi
 if [ -d "$HOME/.config/zed" ] || command -v zed >/dev/null 2>&1; then
   mkdir -p "$HOME/.config/zed"
   POINTER_TARGETS+=("$HOME/.config/zed/AGENTS.md")
+fi
+# omp reads ~/.omp/agent/AGENTS.md as its global context file (native provider wins
+# its user-wide scope, so this — not the OpenCode file — is the one omp loads).
+if [ -d "$HOME/.omp/agent" ] || command -v omp >/dev/null 2>&1; then
+  mkdir -p "$HOME/.omp/agent"
+  POINTER_TARGETS+=("$HOME/.omp/agent/AGENTS.md")
 fi
 if [ -f "$WARP_SETTINGS_TOML" ] || [ -f "$WARP_CLI_SETTINGS_TOML" ]; then
   mkdir -p "$HOME/.agents"
@@ -666,32 +888,46 @@ open(path, "w").write(t)
 PY
 fi
 HOST_ROUTING=""
-if [ "$GLOBAL_MD" = "$CODEX_DIR/AGENTS.md" ]; then
-  HOST_ROUTING='- **Codex plan-first routing:** use the namespaced `$orchestratormaxxing:*` skills; nontrivial unplanned work → `$orchestratormaxxing:solplan` → root review → `$orchestratormaxxing:fanout` only for independent chunks. Use `$orchestratormaxxing:astraplan` for Astra planning, demanding bounded Sol implementation, and cheap-delegate for routine chunks; Root retains policy and sign-off.'
+if [ "$GLOBAL_MD" = "$CLAUDE_DIR/CLAUDE.md" ]; then
+  # Claude only (knowledge/opus-5-6-playbook-2026-12-23.md). read + quoted heredoc because
+  # the text holds apostrophes, which $(cat <<'X') misparses on macOS bash 3.2.
+  read -r -d '' HOST_ROUTING <<'CLAUDE_RULES' || true
+- **Claude working rules (every project):**
+  - Run the tests for what you changed, once. Run the full suite once at the end.
+  - Don't benchmark, compare old and new, or re-run passing tests unless I ask.
+  - Do what I asked. If you notice other work worth doing, list it at the end and leave it alone.
+  - For a bug that's hard to reproduce, or a risky change like a migration, check as much as you need to.
+  - A check that the project's instructions or the task's contract name (a contract run, a mutation gate, a prove-it-fails step, a release verifier) counts as asked for. Run it where they say.
+  - Do independent thinking. Don't just blindly trust/obey other bots. A hook, guard or permission block is a rule, not another bot's opinion: stop and report it.
+CLAUDE_RULES
+elif [ "$GLOBAL_MD" = "$CODEX_DIR/AGENTS.md" ]; then
+  HOST_ROUTING='- **Codex plan-first routing:** use $orchestratormaxxing:astraplan for nontrivial work without a plan. Root reviews the read-only GPT-6.3 Astra Max plan. Use Sol for demanding bounded implementation, cheap-delegate for routine chunks and $orchestratormaxxing:fanout only for independent assignments. Keep the current session model.'
 elif [ "$GLOBAL_MD" = "$HOME/.agents/AGENTS.md" ]; then
-  HOST_ROUTING='- **Warp routing:** interactive human surface; command_denylist confirms before execution. Launch c/g/o in a Warp terminal for host lifecycle hooks, governed memory and notifications. Native Warp agent hooks and third-party child config inheritance are not assumed; use installed portable skills and project doctrine.'
+  HOST_ROUTING='- **Warp routing:** interactive human surface; command_denylist confirms before execution. Launch c/g/o in a Warp terminal for host lifecycle hooks and notifications. Native Warp agent hooks and third-party child config inheritance are not assumed; use installed portable skills and project doctrine.'
 elif [ "$GLOBAL_MD" = "$OPENCODE_CFG_DIR/AGENTS.md" ]; then
-  HOST_ROUTING='- **OpenCode routing:** the orchestratormaxxing workflow skills are installed natively. Use `/kimiplan` for read-only planning, then `fanout` only for independent chunks; `o delegate/send/handoff/close` remains the stateful worker lifecycle.'
+  HOST_ROUTING='- **OpenCode routing:** plan in Codex (`$orchestratormaxxing:astraplan`, GPT-6.3 Astra Max) or Claude (`/fableplan`). Use OpenCode to execute approved work through `o delegate/send/handoff/close`.'
+elif [ "$GLOBAL_MD" = "$HOME/.omp/agent/AGENTS.md" ]; then
+  HOST_ROUTING='- **omp routing:** you are oh-my-pi (`om` sessions, `om-ubuntu`/`ompi-ubuntu` on the GPU box), the successor host to OpenCode. Model roles mirror the oll matrix: `@volume` (default), `@reasoning`, `@bounded-code`, `@long-horizon`, `@long-context`. Use Codex (`astraplan`, GPT-6.3 Astra Max) or Claude (`/fableplan`) for planning. The orchestratormaxxing workflow skills are installed natively; agent-guard and done-notify run as omp hooks. Until `om` ships a stateful worker lifecycle, `o delegate/send/handoff/close` stays the bounded-worker runtime and the same Root-authored contract gate applies.'
 elif [ "$GLOBAL_MD" = "$HOME/.hermes/AGENTS.md" ]; then
-  HOST_ROUTING='- **Hermes routing:** the orchestratormaxxing workflow skills are installed natively; Hermes keeps its richer native `plan-to-repo`. Use `solplan` for read-only planning and the same `oll`/`o` deterministic worker lifecycle.'
+  HOST_ROUTING='- **Hermes routing:** the orchestratormaxxing workflow skills are installed natively; Hermes keeps its richer native `plan-to-repo`. Use Codex (`astraplan`, GPT-6.3 Astra Max) or Claude (`/fableplan`) for planning and the same `oll`/`o` deterministic worker lifecycle.'
 fi
 cat >> "$GLOBAL_MD" <<MD
 
 $BEGIN
-## Frontier orchestrator workers (Ollama Cloud)
+## Frontier orchestrator workers (OpenCode Go and Ollama Cloud)
 
-The primary host (Claude, Codex, OpenCode, or Hermes) orchestrates + verifies; heavy Ollama Cloud models do bounded bulk work.
+The primary host (Claude, Codex, OpenCode, or Hermes) orchestrates and verifies. Bare \`oll\`, \`volume\` and \`general\` use Muse Ember 1.1 on OpenCode Go (30-day retention). Reasoning, bounded code, long context and long-horizon work use DeepSeek V4.1 Flash 1214 on Ollama Cloud.
 - **Delegate** bulk/parallel/low-stakes work (summarize, classify, draft, first-pass code/tests/review). **Keep in the primary frontier thread:** cross-file architecture, risky edits, final sign-off/merge.
 - **Iron rule of verification:** verification cost scales with the *spec*, not the *solution* — never re-do a worker's work to check it. Author the contract (tests/checklist) first; read only pass/fail. If you can't cheaply specify "correct," keep it in the frontier thread.
 - **Physical delegation gate:** Root persists read-only \`.results/delegation/<run-id>/contract.md\` + \`brief.md\` before dispatch; workers never author/certify their gate. New OpenCode briefs mark exactly one complete bounded turn-1 assignment with \`<!-- o-delegate-turn-1:begin -->\` / \`<!-- o-delegate-turn-1:end -->\`: \`o delegate\` executes it immediately, while \`o send\` is repair-only and never the initial task (unmarked legacy bounded briefs execute as a whole). Direct \`oll\` is response-only (no files/shell/tests); workspace reads/edits, commands/tests, persistent artifacts, and repairs route through the public \`o\` worker runtime (\`o delegate/send/handoff\`; \`o output\` is pane diagnostics; then \`o close\` — an unclosed worker leaks a process tree); \`occ\` is internal one-shot transport.
-- Tools (on PATH): \`oll "<task>" --model <m>\` · \`oll-council "<q>"\` · \`memoryctl\` · \`mem-audit\`. Workflows: Claude \`/gauntlet\` (divide a broad request into gated increments, one step before planning; promotes, never accepts) + \`/fanout\` + \`/ideas\`; Codex \`\$orchestratormaxxing:gauntlet\` + \`\$orchestratormaxxing:fanout\` + \`\$orchestratormaxxing:ideas\` + \`\$orchestratormaxxing:memory\`. Optional agent: \`ollama-worker\`.
-- **Workspace modes (\`workspace: shared|worktree|container\`):** \`task-workspace resolve --mode <m> --project <path> [--branch task/<slug>]\` resolves where a task runs; \`c/g/o -W <mode>\` (aliases \`-wt\`, \`-c\`) launch there. \`shared\` keeps the shared-tree rule (reread the diff, stage only owned hunks); \`worktree\` is a worktrunk (\`wt\`) worktree under \`~/dev/.worktrees/<repo>.<branch>\` (Mac \`~/Dev/.worktrees/\`), merged with \`task-workspace merge\`; \`container\` is a Coder workspace on the GPU box or the Mac via \`coder-ws\` (loopback server, SSH re-exec, same absolute project path). Skills: \`/worktree\` · \`\$orchestratormaxxing:worktree\` · \`/coder-workspace\`.
+- Tools (on PATH): \`oll "<task>" --model <m>\` · \`oll-council "<q>"\`. Workflows: Claude \`/gauntlet\` (divide a broad request into gated increments, one step before planning; promotes, never accepts) + \`/fanout\` + \`/ideas\`; Codex \`\$orchestratormaxxing:gauntlet\` + \`\$orchestratormaxxing:fanout\` + \`\$orchestratormaxxing:ideas\`. Optional agent: \`ollama-worker\`.
+- **Workspace modes (\`workspace: shared|worktree|container\`):** \`task-workspace resolve --mode <m> --project <path> [--branch task/<slug>]\` resolves where a task runs; \`c/g/o -W <mode>\` (aliases \`-wt\`, \`-c\` this machine's container, \`-hc\` the GPU box's) launch there; containers are created/started on demand by \`coder-ws ensure\`. \`shared\` keeps the shared-tree rule (reread the diff, stage only owned hunks); \`worktree\` is a worktrunk (\`wt\`) worktree under \`~/dev/.worktrees/<repo>.<branch>\` (Mac \`~/Dev/.worktrees/\`), merged with \`task-workspace merge\`; \`container\` is a Coder workspace on the GPU box or the Mac via \`coder-ws\` (loopback server, SSH re-exec, same absolute project path). Skills: \`/worktree\` · \`\$orchestratormaxxing:worktree\` · \`/coder-workspace\`.
 $HOST_ROUTING
 - **Shared-skill vocabulary:** inside an OpenCode or Hermes session, "root Codex" in a shared workflow means the current primary host. Keep the invariant and use the host routing above; do not launch Codex merely to rename the orchestrator.
-- **Memory governance:** Claude and Codex share the file-backed \`<git-root>/.agents/memory/\` store. Use \`memoryctl show/add/supersede/consolidate\`; never scrape Codex SQLite. Supersede (don't append) on conflict; stamp \`created\`/\`last_verified\` + decay (reference 30d / project 14d → re-verify when stale); gate only belief-changing writes with a different-family critic; keep \`MEMORY.md\` one line per active fact. Above 25 facts, merge safe groups with atomic \`memoryctl consolidate\` or bind a no-safe-merge review to the exact semantic set with \`memoryctl review-consolidation --decision no-safe-merge\`; any meaning or membership change reopens it. Run \`mem-audit\` and act on its flags — never re-read the vault to re-derive staleness.
+- **Code as memory.** Check the current code, tests, configuration and Git history before relying on prior context. Preserve new technical decisions in tests or focused documentation. Keep personal notes outside Git. Never create, load or update a memory vault or session log automatically.
 
 ### Compact Instructions
-Preserve the objective/current dispatch, acceptance criteria, constraints, decisions and evidence, modified paths, exact verification state, unresolved questions, and next steps. Drop repeated tool output, superseded reasoning, and repository text that can be read again. Never claim an unrun gate passed. After compaction, use reloaded shared memory and the session log as bounded external state.
+Preserve the objective/current dispatch, acceptance criteria, constraints, decisions and evidence, modified paths, exact verification state, unresolved questions, and next steps. Drop repeated tool output, superseded reasoning, and repository text that can be read again. Never claim an unrun gate passed. After compaction, check Git status and the relevant files again.
 $END
 MD
 echo "  wrote doctrine block into $GLOBAL_MD"
@@ -781,7 +1017,7 @@ else
   echo "  (no production Hermes here — command-guard plugin not deployed)"
 fi
 
-say "Hooks → $CLAUDE_DIR/settings.json (global SessionStart: shared memory, loop-tick, session-log; Stop: memory/log audit)"
+say "Hooks → $CLAUDE_DIR/settings.json (global watcher and lifecycle hooks)"
 GLOBAL_SETTINGS="$CLAUDE_DIR/settings.json"
 python3 - "$GLOBAL_SETTINGS" <<'PY'
 import json, sys
@@ -839,37 +1075,34 @@ ss = hooks.get("SessionStart")
 if not isinstance(ss, list):
     ss = []
 
-# idempotent: drop prior shared-memory entries, then re-add fresh (lets commands evolve)
-def is_memaudit(entry):
-    if not isinstance(entry, dict):
-        return False
-    return any(isinstance(h, dict) and "mem-audit" in (h.get("command") or "")
-               for h in entry.get("hooks", []))
-ss = [e for e in ss if not is_memaudit(e)]
+# Retire old note commands individually. Mixed groups can contain user hooks.
+def retire_note_hooks(groups):
+    result = []
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+            result.append(group)
+            continue
+        kept = []
+        for hook in group["hooks"]:
+            cmd = (hook.get("command") or "").strip() if isinstance(hook, dict) else ""
+            cmd = cmd.replace('"$HOME/.local/bin/memoryctl"', 'memoryctl')
+            cmd = cmd.replace('"$HOME/.local/bin/mem-audit"', 'mem-audit')
+            if cmd.startswith(("memoryctl brief ", 'o="$(mem-audit 2>/dev/null)";',
+                               'o="$(session-log check 2>/dev/null)";')) or cmd in {
+                "memoryctl brief", "session-log tail 2>/dev/null; true",
+                "session-log check", "mem-audit; true", "mem-audit"
+            }:
+                continue
+            kept.append(hook)
+        if kept or not group["hooks"]:
+            result.append({**group, "hooks": kept})
+    return result
 
-def is_memorybrief(entry):
-    if not isinstance(entry, dict):
-        return False
-    return any(isinstance(h, dict) and "memoryctl" in (h.get("command") or "")
-               and " brief " in (h.get("command") or "") for h in entry.get("hooks", []))
-ss = [e for e in ss if not is_memorybrief(e)]
-
-# Both Claude and Codex receive the same bounded active-memory index. Sensitive
-# bodies are omitted; an agent explicitly reads one only when the task needs it.
-ss.append({"hooks": [{"type": "command",
-                      "command": '"$HOME/.local/bin/memoryctl" brief --max-bytes 12000 2>/dev/null; true',
-                      "timeout": 15, "statusMessage": "Loading shared Claude/Codex memory…"}]})
-
-# bare `mem-audit` (on PATH); silent when clean, surfaces flags into context otherwise
-cmd = ('o="$("$HOME/.local/bin/mem-audit" 2>/dev/null)"; echo "$o" | grep -qE "⚠|✗" && '
-       'printf "Memory audit flags (re-verify stale/superseded memory before trusting it):'
-       '\\n%s\\n" "$o"; true')
-ss.append({"hooks": [{"type": "command", "command": cmd,
-                      "timeout": 15, "statusMessage": "Auditing project memory…"}]})
+ss = retire_note_hooks(ss)
 
 # --- continuous watcher (loop engineering): capture harness flaws into the forward queue ---
 # loop-tick self-scopes to the orchestratormaxxing harness (silent IDLE elsewhere), so this is safe
-# as a GLOBAL SessionStart hook. It enqueues harness-verify reds / mem-audit drift the moment
+# as a GLOBAL SessionStart hook. It enqueues harness-verify reds the moment
 # they appear — the "continuous watching" half; rounds are still fired event-driven off the
 # queue, never on a clock. Idempotent (loop-queue dedupes), silent unless it captures something.
 def is_looptick(entry):
@@ -884,21 +1117,6 @@ ltcmd = ('loop-tick --kick --quiet >/dev/null 2>&1; n="$(loop-queue status --jso
          '"$(loop-queue list 2>/dev/null)"; true')
 ss.append({"hooks": [{"type": "command", "command": ltcmd,
                       "timeout": 5, "statusMessage": "Watching harness health…"}]})
-
-# --- session-log: per-project changelog + WIP (fires in EVERY project — NOT self-scoped) ---
-# Unlike mem-audit/loop-tick (which self-scope to this harness), the session-log hooks are
-# meant to work everywhere: SessionStart loads the recent changelog tail + current WIP so a new
-# session resumes with prior state. Silent in projects that haven't adopted session-log (no
-# docs/ log yet). The Stop half (below) reminds — never blocks — when an adopted project's log
-# went stale this session. Both are deterministic (no LLM) and use bare `session-log` on PATH.
-def is_sessionlog(entry):
-    if not isinstance(entry, dict):
-        return False
-    return any(isinstance(h, dict) and "session-log" in (h.get("command") or "")
-               for h in entry.get("hooks", []))
-ss = [e for e in ss if not is_sessionlog(e)]
-ss.append({"hooks": [{"type": "command", "command": "session-log tail 2>/dev/null; true",
-                      "timeout": 15, "statusMessage": "Loading project session log…"}]})
 
 # --- Warp/tmux attention state: one shared helper, host lifecycle as the signal ---
 ss = [e for e in ss if not is_agenttab(e)]
@@ -959,24 +1177,14 @@ if isinstance(subagent_stop, list):
     hooks["SubagentStop"] = [e for e in subagent_stop
                              if not is_legacy_notify(e) and not is_agentnotify(e)]
 
-# Stop hook: nudge /wrap-up if this session changed source but didn't log it. `session-log check`
-# is silent unless an *adopted* project's log is stale, so this never nags throwaway/cloned repos.
 st = hooks.get("Stop")
 if not isinstance(st, list):
     st = []
-st = [e for e in st if not is_sessionlog(e) and not is_memaudit(e)
-      and not is_legacy_notify(e) and not is_agentnotify(e)]
+st = [e for e in retire_note_hooks(st) if not is_legacy_notify(e) and not is_agentnotify(e)]
 st = [e for e in st if not is_agenttab(e)]
 st.append({"hooks": [{"type": "command",
                       "command": f'{agenttab} attention 2>/dev/null; {warpevent} claude stop 2>/dev/null; true',
                       "timeout": 5}]})
-st.append({"hooks": [{"type": "command",
-                      "command": ('o="$("$HOME/.local/bin/mem-audit" 2>/dev/null)"; echo "$o" | grep -qE "⚠|✗" && '
-                                  'printf "Shared memory needs attention:\\n%s\\n" "$o"; true'),
-                      "timeout": 15, "statusMessage": "Checking shared memory…"}]})
-st.append({"hooks": [{"type": "command",
-                      "command": 'o="$(session-log check 2>/dev/null)"; [ -n "$o" ] && printf "%s\\n" "$o"; true',
-                      "timeout": 15, "statusMessage": "Checking session log…"}]})
 st.append({"hooks": [{"type": "command",
                       "command": '"$HOME/.local/bin/agent-done-notify" 2>/dev/null; true',
                       "timeout": 15, "statusMessage": "Notificando a Proyectos…"}]})
@@ -987,7 +1195,7 @@ data["hooks"] = hooks
 with open(path, "w") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
-print("  merged SessionStart (shared memory, loop-tick, session-log) + Stop audit/log hooks into", path)
+print("  merged watcher and lifecycle hooks into", path)
 PY
 # PreToolUse Bash → `agent-guard pre` (dangerous-command denylist, exit 2 blocks) and
 # PostToolUse Edit|Write|MultiEdit|NotebookEdit → `agent-guard post` (security guidance as
@@ -1120,6 +1328,11 @@ Darwin)
 Linux)
   # Linux → systemd --user timer (orchestratormaxxing-loop.service + orchestratormaxxing-loop.timer).
   SD_DST="$HOME/.config/systemd/user"
+  # Ship the optional task-kit parity check. Scheduling remains opt-in.
+  if [ -f "$REPO_DIR/deploy/task-kit-fleet.timer" ] && [ -f "$REPO_DIR/deploy/task-kit-fleet.service" ]; then
+    mkdir -p "$SD_DST"
+    cp "$REPO_DIR/deploy/task-kit-fleet.service" "$REPO_DIR/deploy/task-kit-fleet.timer" "$SD_DST/" || exit 1
+  fi
   if [ -f "$REPO_DIR/deploy/orchestratormaxxing-loop.service" ] && command -v systemctl >/dev/null 2>&1; then
     mkdir -p "$SD_DST"
     sed "s#__HOME__#$HOME#g" "$REPO_DIR/deploy/orchestratormaxxing-loop.service" > "$SD_DST/orchestratormaxxing-loop.service"
@@ -1343,11 +1556,15 @@ elif [ ! -f "$CFG_DIR/fleet.env" ]; then
   echo "  standalone client: no $CFG_DIR/fleet.env — fleet features stay off (template: deploy/fleet.env.example)"
 fi
 
+install_task_update || exit 1
+python3 "$REPO_DIR/orchestrator/scripts/task-kit" install || exit 1
+
 say "DONE — verify:"
 echo "  command -v oll oll-council oll-sync mem-audit xsearch"
 echo "  agent-guard status --gate && agent-guard selftest   # every present host wired, corpus green"
-echo "  (cd /tmp && oll 'say hi' --model glm-5.3)"
+echo "  (cd /tmp && oll 'say hi' --model glm-5.4)"
 echo "  (cd /tmp && xsearch 'test query' --days 1)"
 echo "  Claude: new session → /gauntlet (divide broad requests into increments) · /fanout · /ideas"
-echo '  Codex:  new thread  → $orchestratormaxxing:gauntlet to divide broad requests · $orchestratormaxxing:solplan first for nontrivial work · $orchestratormaxxing:fanout after planning · $orchestratormaxxing:memory; shell: g / g ls'
-echo '  Fleet:  c-ubuntu · g-ubuntu · o-ubuntu · harness-sync status · gpu-agent c|g|o|ls|send'
+echo '  Codex:  new thread  → $orchestratormaxxing:gauntlet to divide broad requests · $orchestratormaxxing:astraplan first for nontrivial work · $orchestratormaxxing:fanout after planning; shell: g / g ls'
+echo '  omp:    om / om ls · omp-setup status · omp-setup --check   (models: om --model @reasoning|@bounded-code|@long-horizon)'
+echo '  Fleet:  c-ubuntu · g-ubuntu · o-ubuntu · om-ubuntu (= ompi-ubuntu) · harness-sync status · gpu-agent c|g|o|om|ls|send'

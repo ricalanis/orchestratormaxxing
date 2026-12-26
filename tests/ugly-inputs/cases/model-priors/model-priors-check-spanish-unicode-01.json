@@ -1,0 +1,36 @@
+{
+ "argv": [
+  "check",
+  "--root",
+  "{SANDBOX}",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  ".claude/agents/a.md": "---\nmodel: glm-5.2\n---\nUses kimi-k2.6, gpt-5.5 and Opus 4.8 for review.\n",
+  "home/.codex/models_cache.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"models\": [{\"slug\": \"gpt-6.2-sol\", \"visibility\": \"list\", \"priority\": 1}, {\"slug\": \"gpt-6-luna\", \"visibility\": \"list\", \"priority\": 3}, {\"slug\": \"hidden\", \"visibility\": \"hide\"}]}",
+  "knowledge/model-catalog.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"live_ids\": [\"glm-5.4\", \"Se\\u00f1or Pe\\u00f1a pidi\\u00f3 m\\u00e1s caf\\u00e9 \\u2615 en \\u00d1u\\u00f1oa: \\u00bfcu\\u00e1nto? \\u00a1ya!\", \"\\u202egnp.exe\\u202c factura\"], \"models\": {\"\\u00f1and\\u00fa \\ud83c\\udf89\\ud83d\\udc69\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66 \\ud83c\\uddf2\\ud83c\\uddfd \\u00bfs\\u00ed? \\u2014 \\u00abg\\u00fcero\\u00bb\": {\"description\": \"\\u200f\\u0645\\u0631\\u062d\\u0628\\u0627\\u200f cotizaci\\u00f3n \\u200e\"}}}",
+  "knowledge/model-priors.json": "{\"anthropic\": {\"latest\": {\"opus\": \"5.6\", \"sonnet\": \"5.6\"}, \"verified_at\": \"2026-12-24\"}}"
+ },
+ "id": "model-priors-check-spanish-unicode-01",
+ "kinds": [
+  "spanish-unicode"
+ ],
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/model-priors"
+}

@@ -80,22 +80,6 @@ def list_threads() -> dict:
     }
 
 
-def get_thread(thread_id) -> Optional[dict]:
-    try:
-        wanted = int(thread_id)
-    except (TypeError, ValueError):
-        return None
-    conn = db.get_conn()
-    try:
-        row = conn.execute(
-            "SELECT t.*, p.name AS project_name, p.slug AS project_slug "
-            "FROM threads t LEFT JOIN projects p ON p.id = t.project_id "
-            "WHERE t.thread_id = ?", (wanted,)).fetchone()
-    finally:
-        conn.close()
-    return _row(row) if row is not None else None
-
-
 def update_thread(thread_id, fields: dict) -> dict:
     """PATCH one registry row. Only the keys PRESENT in `fields` are written —
     `{"project_id": null}` clears the binding, an absent `project_id` leaves it

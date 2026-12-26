@@ -21,7 +21,7 @@ mod = runpy.run_path(sys.argv[1])
 FIX = sys.argv[2]
 
 for name in ("parse_rows", "row_name_for", "parse_context", "USAGE_ORDER",
-             "usage_rank", "facts_from_page", "cached_models", "merge_facts"):
+             "usage_rank", "facts_from_page"):
     assert name in mod, f"C0 FAIL: bin/model-catalog exposes no {name}"
 
 parse_rows = mod["parse_rows"]
@@ -29,13 +29,6 @@ row_name_for = mod["row_name_for"]
 parse_context = mod["parse_context"]
 usage_rank = mod["usage_rank"]
 facts_from_page = mod["facts_from_page"]
-cached_models = mod["cached_models"]
-merge_facts = mod["merge_facts"]
-
-assert cached_models(["bad-root"]) == {}, \
-    "C0 FAIL: non-object cache root was accepted"
-assert cached_models({"models": ["bad-models"]}) == {}, \
-    "C0 FAIL: non-object models collection was accepted"
 
 # ---- C1: exact facts out of a real saved page, no interpretation ------------
 qwen = open(f"{FIX}/qwen3.5.html").read()
@@ -90,78 +83,6 @@ assert usage_rank("Low Usage") < usage_rank("Medium Usage") < usage_rank("High U
 # unknown model slip under a ceiling it was never measured against.
 assert usage_rank(None) is None and usage_rank("Bogus Usage") is None, \
     "C6 FAIL: an unknown usage label was given a rank"
-
-# ---- C10: a page that still publishes context/modalities but TEMPORARILY
-# omits the usage tier must not drop the model or clobber a good cache. The
-# prior usage is carried (marked + timestamped, never invented); fresh fields
-# stay fresh; a later published usage removes the carry provenance.
-# Synthetic markup: usage field absent, context + modalities present.
-degraded = ('<a href="/library/qwen3.5"><span><p>qwen3.5:397b-cloud</p></span>'
-            '<p class="flex text-neutral-500">1M context window · Text, Image</p></a>')
-drows = parse_rows(degraded)
-assert "qwen3.5:397b-cloud" in drows, "C10 FAIL: degraded row not parsed"
-assert drows["qwen3.5:397b-cloud"]["usage_label"] is None, \
-    "C10 FAIL: a missing usage label was invented"
-assert drows["qwen3.5:397b-cloud"]["context"] == 1_000_000, \
-    "C10 FAIL: context on a degraded row was lost"
-assert drows["qwen3.5:397b-cloud"]["modalities"] == ["Text", "Image"], \
-    "C10 FAIL: modalities on a degraded row were lost"
-
-# facts_from_page alone still refuses to fabricate usage for a degraded row.
-assert facts_from_page("qwen3.5:397b", drows) is None, \
-    "C10 FAIL: facts_from_page invented usage for a degraded row"
-
-# merge_facts carries the prior usage, marked + timestamped, keeps fresh fields.
-prior = {"usage_label": "Medium Usage", "usage_rank": 1, "context": 256_000,
-         "output": None, "modalities": ["Text", "Image"], "vision": True,
-         "usage_label_source": "published",
-         "usage_label_observed": "2026-09-01T00:00:00Z"}
-merged = merge_facts(prior, drows["qwen3.5:397b-cloud"])
-assert merged["usage_label"] == "Medium Usage", f"C10 FAIL: usage not carried: {merged!r}"
-assert merged["usage_label_source"] == "carried", f"C10 FAIL: carry not marked: {merged!r}"
-assert merged["usage_label_observed"] == "2026-09-01T00:00:00Z", \
-    f"C10 FAIL: original observation time not kept: {merged!r}"
-assert merged["context"] == 1_000_000, f"C10 FAIL: fresh context not kept: {merged!r}"
-assert merged["modalities"] == ["Text", "Image"], f"C10 FAIL: fresh modalities not kept: {merged!r}"
-assert merged["usage_rank"] == 1, f"C10 FAIL: carried usage lost its rank: {merged!r}"
-
-legacy_prior = {"usage_label": "Medium Usage", "context": 256_000,
-                "modalities": ["Text"]}
-legacy_merged = merge_facts(legacy_prior, drows["qwen3.5:397b-cloud"])
-assert legacy_merged["usage_rank"] == 1, \
-    f"C10 FAIL: legacy carry did not restore usage_rank: {legacy_merged!r}"
-assert "output" in legacy_merged and legacy_merged["output"] is None, \
-    f"C10 FAIL: legacy carry did not restore output field: {legacy_merged!r}"
-
-# A repeated carry does NOT advance the observation timestamp.
-merged2 = merge_facts(merged, drows["qwen3.5:397b-cloud"])
-assert merged2["usage_label_observed"] == "2026-09-01T00:00:00Z", \
-    f"C10 FAIL: repeated carry advanced the timestamp: {merged2!r}"
-
-# A later PUBLISHED usage removes the carry provenance.
-fresh = {"usage_label": "High Usage", "usage_rank": 2, "context": 1_000_000,
-         "output": None, "modalities": ["Text", "Image"], "vision": True,
-         "usage_label_source": "published",
-         "usage_label_observed": "2026-09-08T00:00:00Z"}
-recovered = merge_facts(merged2, {"usage_label": "High Usage", "context": 1_000_000,
-                                  "modalities": ["Text", "Image"]},
-                        observed_at="2026-09-08T00:00:00Z")
-assert recovered["usage_label"] == "High Usage", f"C10 FAIL: published usage not taken: {recovered!r}"
-assert recovered["usage_label_source"] == "published", \
-    f"C10 FAIL: carry provenance not removed on published usage: {recovered!r}"
-assert recovered["usage_label_observed"] == "2026-09-08T00:00:00Z", \
-    f"C10 FAIL: published observation time not taken: {recovered!r}"
-
-# Without prior evidence, missing usage stays UNKNOWN (None) under existing
-# semantics — merge_facts must not invent a value from nothing.
-assert merge_facts(None, drows["qwen3.5:397b-cloud"]) is None, \
-    "C10 FAIL: merge_facts invented usage with no prior evidence"
-assert merge_facts("corrupt-cache-entry", drows["qwen3.5:397b-cloud"]) is None, \
-    "C10 FAIL: malformed prior cache entry was treated as usable evidence"
-# Prior usage alone cannot rescue a row that has also lost fresh context.
-assert merge_facts(prior, {"usage_label": None, "context": None,
-                           "modalities": []}) is None, \
-    "C10 FAIL: stale usage made an empty row look useful"
 print("parse checks pass")
 PY
 
@@ -208,14 +129,10 @@ FIX = sys.argv[2]
 g = mod["cmd_refresh"].__globals__   # the LIVE namespace (mod itself is a copy)
 
 pages = {
-    "https://ollama.com/library/qwen3.5": open(f"{FIX}/qwen3.5.html").read(),
-    "https://ollama.com/library/deepseek-v4-pro": open(f"{FIX}/deepseek-v4-pro.html").read(),
-    "https://ollama.com/library/glm-5.3-flash": open(f"{FIX}/glm-5.3-flash.html").read(),
+    "https://ollama.com/library/qwen3.5/tags": open(f"{FIX}/qwen3.5.html").read(),
+    "https://ollama.com/library/deepseek-v4-pro/tags": open(f"{FIX}/deepseek-v4-pro.html").read(),
+    "https://ollama.com/library/glm-5.3-flash/tags": open(f"{FIX}/glm-5.3-flash.html").read(),
 }
-
-# synthetic degraded page: usage tier absent, context + modalities present
-degraded = ('<a href="/library/qwen3.5"><span><p>qwen3.5:397b-cloud</p></span>'
-            '<p class="flex text-neutral-500">1M context window · Text, Image</p></a>')
 
 class Resp:
     def __init__(self, body): self.body = body.encode("utf-8")
@@ -379,101 +296,382 @@ with tempfile.TemporaryDirectory() as d:
     except SystemExit as ex:
         assert "ERROR reading" in str(ex), f"C9e FAIL: wrong abort: {ex!r}"
 
-    # ---- C11: a refresh that resolves ZERO useful facts while the cache holds
-    # useful facts must NOT clobber the good cache. It returns nonzero, leaves
-    # the cache bytes unchanged, and leaves no temporary file.
-    json.dump({"ollama-cloud": {"key": "test-key-c8"}}, open(auth, "w"))
-    good = os.path.join(d, "good.json")
-    good_bytes = json.dumps({"fetched_at": "2026-09-01T00:00:00Z", "models": {
-        "qwen3.5:397b": {"usage_label": "Medium Usage", "context": 256_000,
-                         "modalities": ["Text", "Image"]}}}).encode("utf-8")
-    open(good, "wb").write(good_bytes)
-    # the only live id's library fetch fails -> zero useful facts resolved; the
-    # cache already holds useful facts, so the refresh must refuse to clobber it.
-    g["urllib"].request.urlopen = make_stub(["broken-model"])
-    rc, out = run(["refresh", "--cache", good])
-    assert rc != 0, f"C11 FAIL: a zero-useful-facts refresh must return nonzero, got {rc}"
-    assert open(good, "rb").read() == good_bytes, \
-        "C11 FAIL: a zero-useful-facts refresh overwrote a good cache"
-    assert not os.path.exists(good + ".tmp"), "C11 FAIL: leftover .tmp after refused refresh"
-
-    # ---- C11b: one successful page cannot hide loss of another live model
-    # that has prior evidence. Refuse the whole refresh and preserve bytes.
-    partial = os.path.join(d, "partial-good.json")
-    partial_bytes = json.dumps({"fetched_at": "2026-09-01T00:00:00Z", "models": {
-        "qwen3.5:397b": {"usage_label": "Medium Usage", "context": 256_000,
-                          "modalities": ["Text", "Image"]},
-        "broken-model": {"usage_label": "Low Usage", "context": 64_000,
-                          "modalities": ["Text"]}}}).encode("utf-8")
-    open(partial, "wb").write(partial_bytes)
-    g["urllib"].request.urlopen = make_stub(["qwen3.5:397b", "broken-model"])
-    rc, out = run(["refresh", "--cache", partial])
-    assert rc != 0, f"C11b FAIL: partial prior-fact loss returned success: {rc}"
-    assert open(partial, "rb").read() == partial_bytes, \
-        "C11b FAIL: partial degradation overwrote the good cache"
-    assert not os.path.exists(partial + ".tmp"), "C11b FAIL: leftover .tmp"
-
-    # ---- C12: end-to-end — a degraded page (usage absent, context/modalities
-    # present) with a prior cache carries the usage through the real refresh CLI.
-    carry = os.path.join(d, "carry.json")
-    json.dump({"fetched_at": "2026-09-01T00:00:00Z", "models": {
-        "qwen3.5:397b": {"usage_label": "Medium Usage", "usage_rank": 1,
-                         "context": 256_000, "output": None,
-                         "modalities": ["Text", "Image"], "vision": True,
-                         "usage_label_source": "published",
-                         "usage_label_observed": "2026-09-01T00:00:00Z"}}},
-        open(carry, "w"))
-    pages["https://ollama.com/library/qwen3.5"] = degraded
-    g["urllib"].request.urlopen = make_stub(["qwen3.5:397b"])
-    rc, out = run(["refresh", "--cache", carry])
-    assert rc == 0, f"C12 FAIL: degraded refresh with prior cache must exit 0, got {rc}"
-    cp = json.load(open(carry))
-    cq = cp["models"]["qwen3.5:397b"]
-    assert cq["usage_label"] == "Medium Usage", f"C12 FAIL: usage not carried: {cq!r}"
-    assert cq["usage_label_source"] == "carried", f"C12 FAIL: carry not marked: {cq!r}"
-    assert cq["usage_label_observed"] == "2026-09-01T00:00:00Z", \
-        f"C12 FAIL: original observation time not kept: {cq!r}"
-    assert cq["context"] == 1_000_000, f"C12 FAIL: fresh context not kept: {cq!r}"
-    assert cq["modalities"] == ["Text", "Image"], f"C12 FAIL: fresh modalities not kept: {cq!r}"
-    assert not os.path.exists(carry + ".tmp"), "C12 FAIL: leftover .tmp"
-
-    # ---- C13: an existing but corrupt cache is evidence we cannot safely
-    # interpret, not the same as a normal first refresh. Fail before transport
-    # and preserve its bytes exactly.
-    corrupt = os.path.join(d, "corrupt.json")
-    corrupt_bytes = b'{"models":'
-    open(corrupt, "wb").write(corrupt_bytes)
-    def forbidden_transport(*_args, **_kwargs):
-        raise AssertionError("C13 FAIL: corrupt cache reached network transport")
-    g["urllib"].request.urlopen = forbidden_transport
-    rc, out = run(["refresh", "--cache", corrupt])
-    assert rc != 0, f"C13 FAIL: corrupt existing cache returned success: {rc}"
-    assert open(corrupt, "rb").read() == corrupt_bytes, \
-        "C13 FAIL: corrupt existing cache bytes were overwritten"
-    assert not os.path.exists(corrupt + ".tmp"), "C13 FAIL: leftover .tmp"
-
-    invalid_utf8 = os.path.join(d, "invalid-utf8.json")
-    invalid_utf8_bytes = b'{"models":"\xff\xfe"}'
-    open(invalid_utf8, "wb").write(invalid_utf8_bytes)
-    g["urllib"].request.urlopen = forbidden_transport
-    rc, out = run(["refresh", "--cache", invalid_utf8])
-    assert rc != 0, "C13 FAIL: invalid UTF-8 cache returned success"
-    assert open(invalid_utf8, "rb").read() == invalid_utf8_bytes, \
-        "C13 FAIL: invalid UTF-8 cache bytes were overwritten"
-
-    # Valid JSON with an unreadable schema is still existing evidence. Refuse
-    # it before transport instead of laundering it into an empty prior cache.
-    for bad_shape in (["bad-root"], {"models": ["bad-models"]}):
-        shaped = os.path.join(d, "bad-shape.json")
-        shaped_bytes = json.dumps(bad_shape).encode("utf-8")
-        open(shaped, "wb").write(shaped_bytes)
-        g["urllib"].request.urlopen = forbidden_transport
-        rc, out = run(["refresh", "--cache", shaped])
-        assert rc != 0, f"C13 FAIL: invalid cache shape returned success: {bad_shape!r}"
-        assert open(shaped, "rb").read() == shaped_bytes, \
-            "C13 FAIL: invalid-shape cache bytes were overwritten"
-
 print("refresh-path offline checks pass")
+PY
+
+# ---- C10: a cache must be CURRENT, not merely present (lq-3bab3818) ---------
+# `check`'s own docstring has promised "2 cache missing/stale" since the tool
+# was written, but only MISSING was implemented — a months-old cache exited 0.
+# Everything here is offline: staleness is arithmetic on a stamp, never a fetch.
+python3 - "$ROOT/bin/model-catalog" <<'PY'
+import contextlib, io, json, os, runpy, sys, tempfile, time
+
+mod = runpy.run_path(sys.argv[1])
+for name in ("cache_age_days", "CATALOG_STALE_DAYS", "STAMP_FORMAT"):
+    assert name in mod, f"C10 FAIL: bin/model-catalog exposes no {name}"
+age_of = mod["cache_age_days"]
+LIMIT = mod["CATALOG_STALE_DAYS"]
+FMT = mod["STAMP_FORMAT"]
+main = mod["main"]
+
+def stamp(days_ago):
+    """Negative days_ago => a stamp in the FUTURE (the corrupted-cache case)."""
+    return time.strftime(FMT, time.gmtime(time.time() - days_ago * 86400))
+
+# the writer and every reader share ONE format literal, so a writer change
+# cannot silently make every cache on disk read as "unparseable"
+assert FMT == "%Y-%m-%dT%H:%M:%SZ", f"C10a FAIL: stamp format drifted: {FMT!r}"
+assert age_of({"fetched_at": stamp(45)}) == 45, "C10a FAIL: 45d cache misdated"
+assert age_of({"fetched_at": stamp(0)}) == 0, "C10a FAIL: fresh cache misdated"
+
+# "age unknown" must NEVER read as fresh: None, not 0
+for bad in ({}, {"fetched_at": None}, {"fetched_at": 12345},
+            {"fetched_at": "2026-08-26"}, {"fetched_at": "not a date"},
+            {"fetched_at": "2026-08-26T00:00:00+00:00"}):
+    assert age_of(bad) is None, f"C10b FAIL: undatable stamp read as an age: {bad!r}"
+assert age_of(None) is None, "C10b FAIL: a missing cache must not raise"
+
+# A FUTURE stamp is the subtle half: it is perfectly parseable, so the naive
+# arithmetic yields a NEGATIVE age that passes every `age > limit` test and the
+# cache reads as GREEN forever — the same flaw class, merely narrowed. Found by
+# a cross-family critic of this round, not by the first contract.
+assert age_of({"fetched_at": stamp(-90)}) is None, \
+    "C10f FAIL: a stamp 90d in the FUTURE read as an age (negative age => silent/fresh)"
+assert age_of({"fetched_at": stamp(-400)}) is None, \
+    "C10f FAIL: a wildly future stamp read as an age"
+# ...but sub-day clock skew between hosts is normal and must NOT be reported
+assert age_of({"fetched_at": stamp(-2 / 24.0)}) == 0, \
+    "C10f FAIL: 2h of clock skew was reported instead of absorbed"
+
+def check(cache_obj):
+    with tempfile.TemporaryDirectory() as d:
+        c = os.path.join(d, "catalog.json")
+        with open(c, "w") as fh:
+            json.dump(cache_obj, fh)
+        old = sys.argv
+        sys.argv = ["model-catalog", "check", "--cache", c]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), \
+                 contextlib.redirect_stderr(io.StringIO()) as e:
+                rc = main()
+        finally:
+            sys.argv = old
+        return rc, e.getvalue()
+
+covered = {"live_ids": ["m1"], "models": {"m1": {"usage_label": "Low Usage"}}}
+
+# A1/A3 — the boundary is exact
+assert check(dict(covered, fetched_at=stamp(1)))[0] == 0, "C10c FAIL: 1d cache not ok"
+assert check(dict(covered, fetched_at=stamp(LIMIT)))[0] == 0, \
+    f"C10c FAIL: age == {LIMIT}d must still be fresh (off-by-one)"
+rc, msg = check(dict(covered, fetched_at=stamp(LIMIT + 1)))
+assert rc == 2, f"C10c FAIL: age == {LIMIT}+1d must exit 2, got {rc}"
+assert "refresh" in msg and str(LIMIT) in msg, f"C10c FAIL: unhelpful message: {msg!r}"
+
+# A4/A5 — undatable is reported, never silently accepted, never an exception
+for bad, label in ((dict(covered), "absent"),
+                   (dict(covered, fetched_at="garbage"), "unparseable")):
+    rc, msg = check(bad)
+    assert rc == 2, f"C10d FAIL: {label} fetched_at must exit 2, got {rc}"
+    assert "refresh" in msg, f"C10d FAIL: {label} gave no remedy: {msg!r}"
+
+# a future stamp must reach the SAME exit 2 as an unparseable one
+rc, msg = check(dict(covered, fetched_at=stamp(-90)))
+assert rc == 2, f"C10f FAIL: a future-dated cache must exit 2, got {rc}"
+assert "refresh" in msg, f"C10f FAIL: no remedy for a future stamp: {msg!r}"
+
+# ordering is deliberate: incomplete COVERAGE outranks a stale stamp, so a stale
+# cache can never mask the harder defect (and C8's exit-3 case stays independent
+# of how old its fixture happens to be)
+rc, _ = check({"fetched_at": stamp(LIMIT + 99), "live_ids": ["m1", "m2"],
+               "models": {"m1": {}}})
+assert rc == 3, f"C10e FAIL: incomplete coverage must outrank staleness, got {rc}"
+print("staleness gate in check(): pass")
+PY
+
+# ---- C11: harness-verify's REAL probe, on fixture caches (Tier 1c) ----------
+# Drives the real catalog_staleness_findings() against a real bin/model-catalog
+# in a fixture bindir, so the tool's own DEFAULT_CACHE resolution runs for real
+# without a 7-minute audit and without touching the maintainer's cache.
+python3 - "$ROOT" <<'PY'
+import json, os, re, runpy, shutil, sys, tempfile, time
+
+root = sys.argv[1]
+src = open(os.path.join(root, "bin", "harness-verify")).read()
+hv = {"__name__": "hv_probe"}
+try:
+    exec(compile(src, "harness-verify", "exec"), hv)
+except SystemExit:
+    pass
+assert "catalog_staleness_findings" in hv, \
+    "C11 FAIL: harness-verify exposes no catalog_staleness_findings"
+findings = hv["catalog_staleness_findings"]
+
+mc = runpy.run_path(os.path.join(root, "bin", "model-catalog"))
+FMT, LIMIT = mc["STAMP_FORMAT"], mc["CATALOG_STALE_DAYS"]
+
+def stamp(days_ago):
+    return time.strftime(FMT, time.gmtime(time.time() - days_ago * 86400))
+
+def probe(cache_obj, limit_override=None, write=True):
+    """Fixture bindir: the real tool, the real loader, fixture data."""
+    d = tempfile.mkdtemp()
+    try:
+        os.makedirs(os.path.join(d, "bin"))
+        os.makedirs(os.path.join(d, "knowledge"))
+        text = open(os.path.join(root, "bin", "model-catalog")).read()
+        if limit_override is not None:
+            # Match the ASSIGNMENT, not one exact spelling of it: pinning
+            # `CATALOG_STALE_DAYS = 30` byte-for-byte would make a cosmetic
+            # reformat of bin/model-catalog a false red, which is how a contract
+            # freezes an implementation accident into a requirement.
+            text, n = re.subn(r"^CATALOG_STALE_DAYS\s*=\s*\d+",
+                              f"CATALOG_STALE_DAYS = {limit_override}",
+                              text, count=1, flags=re.M)
+            assert n == 1, "C11 FAIL: could not rewrite the threshold constant"
+        open(os.path.join(d, "bin", "model-catalog"), "w").write(text)
+        cache = os.path.join(d, "knowledge", "model-catalog.json")
+        if write:
+            with open(cache, "w") as fh:
+                fh.write(cache_obj if isinstance(cache_obj, str)
+                         else json.dumps(cache_obj))
+        return findings(os.path.join(d, "bin"))
+    finally:
+        shutil.rmtree(d)
+
+def one_warn(out, needle, case):
+    assert len(out) == 1, f"{case} FAIL: expected 1 finding, got {out!r}"
+    sev, where, msg = out[0]
+    assert sev == "warn", f"{case} FAIL: severity must be warn, got {sev!r}"
+    assert needle in msg, f"{case} FAIL: message lacks {needle!r}: {msg!r}"
+    return where, msg
+
+# A1 — a fresh cache is SILENT (what keeps the gate quiet day to day)
+assert probe({"fetched_at": stamp(1)}) == [], "C11a FAIL: a fresh cache warned"
+assert probe({"fetched_at": stamp(LIMIT)}) == [], \
+    f"C11a FAIL: age == {LIMIT}d must be fresh here too"
+
+# A2 — stale warns exactly once, names the measured age, and stays a WARN. An
+# error would halt the loop over work no offline round can do.
+where, msg = one_warn(probe({"fetched_at": stamp(LIMIT + 15)}),
+                      f"{LIMIT + 15}d", "C11b")
+assert where == "knowledge/model-catalog.json", f"C11b FAIL: wrong subject {where!r}"
+assert "refresh" in msg, f"C11b FAIL: no remedy: {msg!r}"
+
+# A4/A5 — undatable and unreadable both report; neither reads as fresh
+one_warn(probe({"models": {}}), "unparseable", "C11c")
+one_warn(probe({"fetched_at": "nope"}), "unparseable", "C11c")
+one_warn(probe("{not json"), "unparseable", "C11d")
+one_warn(probe({"fetched_at": stamp(-90)}), "unparseable", "C11d")   # future stamp
+
+# a MISSING cache is silent here — the ceiling gate already reports absence, and
+# one defect must not produce two lines
+assert probe(None, write=False) == [], "C11e FAIL: absent cache double-reported"
+
+# the probe's own failure is a THIRD state, blamed on the TOOL, never on bin/oll
+# and never mistaken for "fresh"
+_empty = tempfile.mkdtemp()
+try:
+    where, msg = one_warn(findings(os.path.join(_empty, "bin")), "could not run", "C11f")
+finally:
+    shutil.rmtree(_empty)
+assert where == "bin/model-catalog", f"C11f FAIL: misattributed to {where!r}"
+
+# A6 behaviorally, not by grep: the threshold lives ONCE. Move it in
+# bin/model-catalog and harness-verify's verdict MUST follow. A second literal
+# hidden in harness-verify fails one of these two.
+assert probe({"fetched_at": stamp(5)}, limit_override=1), \
+    "C11g FAIL: threshold=1 did not make a 5d cache stale — harness-verify is " \
+    "not reading bin/model-catalog's constant"
+assert probe({"fetched_at": stamp(5)}, limit_override=3650) == [], \
+    "C11g FAIL: threshold=3650 still called a 5d cache stale — harness-verify " \
+    "has its own hardcoded threshold"
+print("harness-verify staleness probe: pass")
+PY
+
+# ---- C12: --cache BEFORE the verb is honoured (2026-09-25) ------------------
+# main()'s comment promised "--cache is accepted on BOTH sides of the verb", but
+# every sub-parser inherited the same default, and argparse lets a sub-parser's
+# default overwrite what the top-level parser already parsed. So
+# `model-catalog --cache /tmp/x refresh` silently wrote the TRACKED
+# knowledge/model-catalog.json — measured when a scratch refresh resolving 0/17
+# replaced the 19-row catalog. Every earlier case put --cache after the verb,
+# which is why none saw it. Only read verbs here: no network, no tracked writes.
+python3 - "$ROOT/bin/model-catalog" <<'PY'
+import json, os, shutil, subprocess, sys, tempfile
+tool = sys.argv[1]
+d = tempfile.mkdtemp()
+try:
+    cache = os.path.join(d, "catalog.json")
+    json.dump({"fetched_at": "2026-09-25T00:00:00Z", "ids": ["c12-sentinel"],
+               "models": {"c12-sentinel": {"context": 4242, "modalities": ["Text"],
+                          "output": None, "usage_label": "Low Usage",
+                          "usage_rank": 0, "vision": False}}}, open(cache, "w"))
+    for label, argv in (("before", ["--cache", cache, "limits", "c12-sentinel"]),
+                        ("after", ["limits", "c12-sentinel", "--cache", cache])):
+        r = subprocess.run([sys.executable, tool] + argv, capture_output=True,
+                           text=True, timeout=30)
+        assert r.returncode == 0 and "4242" in r.stdout, \
+            f"C12 FAIL: --cache {label} the verb was ignored (rc={r.returncode}, " \
+            f"out={r.stdout.strip()!r} err={r.stderr.strip()!r})"
+    r = subprocess.run([sys.executable, tool, "--cache", cache, "show", "--json"],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and "c12-sentinel" in r.stdout, \
+        "C12 FAIL: show read a different cache than --cache named before the verb"
+    # an explicit value AFTER the verb still wins over one before it (last wins)
+    r = subprocess.run([sys.executable, tool, "--cache", cache + ".nope", "limits",
+                        "c12-sentinel", "--cache", cache],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and "4242" in r.stdout, \
+        "C12 FAIL: --cache after the verb must override one before it"
+    # and with no --cache at all the default is still the repo catalog
+    r = subprocess.run([sys.executable, tool, "limits", "c12-sentinel"],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 3, \
+        f"C12 FAIL: default cache path changed (rc={r.returncode})"
+finally:
+    shutil.rmtree(d)
+print("--cache on both sides of the verb: pass")
+PY
+
+# ---- C13: the TAGS-page shape (2026-09-25, lq-63bec7ca) ---------------------
+# ollama.com stopped printing the usage class on the model page; the tags page
+# kept it, with "•" separators, a digest in front and "input" after the
+# modalities. These fixtures are the live pages saved the day the break landed.
+# ---- C14: refresh never trades a known fact for UNKNOWN (lq-63bec7ca) --------
+# The break turned every id UNKNOWN and refresh still REPLACED the cache, so
+# obeying harness-verify's staleness warning erased every usage_label the
+# ROLE_USAGE_CEILING gate reads.
+python3 - "$ROOT/bin/model-catalog" "$FIX" <<'PY'
+import contextlib, io, json, os, runpy, sys, tempfile
+
+mod = runpy.run_path(sys.argv[1])
+FIX = sys.argv[2]
+parse_rows, facts_from_page = mod["parse_rows"], mod["facts_from_page"]
+
+assert mod["LIBRARY_URL"].format(name="glm-5.3") == "https://ollama.com/library/glm-5.3/tags", \
+    f"C13 FAIL: refresh does not read the tags page: {mod['LIBRARY_URL']!r}"
+
+oss = parse_rows(open(f"{FIX}/gpt-oss.tags.html").read())
+f = facts_from_page("gpt-oss:120b", oss)
+assert f and (f["usage_label"], f["context"]) == ("Medium Usage", 128_000), f"C13 FAIL: {f!r}"
+assert f["modalities"] == ["Text"] and f["vision"] is False, \
+    f"C13 FAIL: 'Text input' must read ['Text']: {f!r}"
+f = facts_from_page("gpt-oss:20b", oss)
+assert f and f["usage_label"] == "Low Usage", f"C13 FAIL: {f!r}"
+# the LOCAL gpt-oss:120b (65GB) sits on the same page: a size, never a class
+assert oss["gpt-oss:120b"]["usage_label"] is None and oss["gpt-oss:120b"]["size"] == "65GB", \
+    f"C13 FAIL: local tags row read as cloud: {oss['gpt-oss:120b']!r}"
+pro = parse_rows(open(f"{FIX}/deepseek-v4-pro.tags.html").read())
+f = facts_from_page("deepseek-v4-pro:0813", pro)
+assert f and (f["usage_label"], f["context"]) == ("Extra High Usage", 1_000_000), f"C13 FAIL: {f!r}"
+# a multi-modality tags row strips "input" from the LAST item only
+mini = ('<a href="/library/z:cloud" class="md:hidden flex"><span>z:cloud</span>'
+        '<span class="font-mono">0123456789ab</span> • Low Usage • 256K context window'
+        ' • Text, Image input • 3 months ago</a>')
+f = facts_from_page("z", parse_rows(mini))
+assert f and f["modalities"] == ["Text", "Image"] and f["vision"] is True, f"C13 FAIL: {f!r}"
+# a tags row with no usage class (the model page's new "- ·" shape) stays UNKNOWN
+dash = mini.replace("Low Usage", "-")
+assert facts_from_page("z", parse_rows(dash)) is None, "C13 FAIL: '-' became a fact"
+print("tags-page shape: pass")
+
+# ---- C14 through the real CLI, offline ---------------------------------------
+g = mod["cmd_refresh"].__globals__
+ok_page = mini
+broken_page = dash      # what the provider served the day it broke
+state = {"page": ok_page}
+
+class Resp:
+    def __init__(self, body): self.body = body.encode()
+    def read(self): return self.body
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+def stub(req, timeout=None, context=None):
+    if req.full_url == "https://ollama.com/v1/models":
+        return Resp(json.dumps({"data": [{"id": i} for i in state["ids"]]}))
+    return Resp(state["page"])
+
+def run(argv):
+    old, sys.argv = sys.argv, ["model-catalog"] + argv
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = g["main"]()
+    finally:
+        sys.argv = old
+    return rc, out.getvalue() + err.getvalue()
+
+with tempfile.TemporaryDirectory() as d:
+    auth = os.path.join(d, "auth.json")
+    json.dump({"ollama-cloud": {"key": "k"}}, open(auth, "w"))
+    g["AUTH_JSON"] = auth
+    g["urllib"].request.urlopen = stub
+    cache = os.path.join(d, "c.json")
+
+    state["ids"] = ["z"]
+    assert run(["refresh", "--cache", cache])[0] == 0, "C14a FAIL: first refresh"
+    good = open(cache).read()
+
+    # a) the collapse: the known live model now reads UNKNOWN -> refuse, file untouched
+    state["page"] = broken_page
+    rc, out = run(["refresh", "--cache", cache])
+    assert rc == 4, f"C14a FAIL: a collapse must exit 4, got {rc}: {out!r}"
+    assert "z" in out and "--allow-loss" in out, f"C14a FAIL: refusal unexplained: {out!r}"
+    assert open(cache).read() == good, "C14a FAIL: the refused refresh rewrote the cache"
+    assert not os.path.exists(cache + ".tmp"), "C14a FAIL: refused refresh left a .tmp"
+
+    # b) --allow-loss is the explicit override and still records UNKNOWN (exit 3)
+    rc, _ = run(["refresh", "--allow-loss", "--cache", cache])
+    assert rc == 3 and json.load(open(cache))["unknown"] == ["z"], \
+        f"C14b FAIL: --allow-loss did not write the UNKNOWN (rc={rc})"
+    # f) an id ALREADY recorded UNKNOWN is not "known": the next refresh that
+    #    still cannot read it is a normal exit-3 write, never a permanent refusal
+    #    (refutes a critic's reading that cached UNKNOWNs pin the guard shut)
+    rc, _ = run(["refresh", "--cache", cache])
+    assert rc == 3, f"C14f FAIL: a cached UNKNOWN was treated as a loss (rc={rc})"
+    # g) a row that still PARSES but lost its usage class (a size-led or "-"
+    #    head) is a loss too — the label, not the row, is what the gate reads
+    open(cache, "w").write(good)
+    state["page"] = ok_page.replace("Low Usage", "65GB")
+    rc, _ = run(["refresh", "--cache", cache])
+    assert rc == 4 and open(cache).read() == good, \
+        f"C14g FAIL: a known label erased by a size-led row was not refused (rc={rc})"
+    state["page"] = ok_page
+
+    # c) a NEW unknown id (never known) is not a loss: normal exit-3 write
+    open(cache, "w").write(good)
+    state["page"], state["ids"] = ok_page, ["z", "new-model"]
+    rc, _ = run(["refresh", "--cache", cache])
+    assert rc == 3 and json.load(open(cache))["unknown"] == ["new-model"], \
+        f"C14c FAIL: a never-known unknown was treated as a loss (rc={rc})"
+
+    # d) a model that LEFT the live catalog is retirement, not loss
+    open(cache, "w").write(good)
+    state["ids"] = ["other"]
+    state["page"] = ok_page.replace("z:cloud", "other:cloud")
+    assert run(["refresh", "--cache", cache])[0] == 0, "C14d FAIL: retirement refused"
+
+    # e) no cache / unreadable cache: nothing to lose, never refused
+    for c in (os.path.join(d, "absent.json"), os.path.join(d, "junk.json")):
+        if c.endswith("junk.json"):
+            open(c, "w").write("{not json")
+        state["ids"], state["page"] = ["z"], broken_page
+        assert run(["refresh", "--cache", c])[0] == 3, f"C14e FAIL: {c} refused"
+print("refresh loss guard: pass")
+PY
+
+python3 - "$ROOT/bin/model-catalog" "$FIX" <<'PY'
+import runpy, sys
+mod = runpy.run_path(sys.argv[1]); FIX = sys.argv[2]
+pb = mod["parse_blurb"]
+b = pb(open(FIX + "/glm-5.3-flash.html").read())
+assert b and b.startswith("Z.ai's first natively multimodal") and "&#39;" not in b, f"C15 FAIL: {b!r}"
+assert len(pb('<meta name="description" content="' + "word " * 100 + '">')) <= 201, "C15 FAIL: not trimmed"
+assert pb("<html>no description</html>") is None and pb("") is None and pb(None) is None, \
+    "C15 FAIL: a blurb must be absent, never invented"
+print("blurb parse: pass")
 PY
 
 echo "model-catalog contract: PASS"

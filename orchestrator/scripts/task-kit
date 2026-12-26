@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""Install and check the task command without starting agents or changing tasks.
+
+Set TASK_KIT_OFFLINE=1 for an install that skips dashboard access setup.
+"""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import types
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+BEGIN = "<!-- task-update:begin v1 -->"
+END = "<!-- task-update:end -->"
+BLOCK = f"""{BEGIN}
+When work relates to Ricardo's task (an id such as t_ab12cd34 in the request,
+or a thread started from a task), use task-update to comment what was done
+and propose a status when it should change. Never change a task's status.
+Use task-update find <words> to locate it and task-update doctor to check access.
+The command already uses the right dashboard for this machine. Sign as your
+own host: set OMAXX_AGENT=<your host> if automatic detection is unavailable.
+{END}"""
+HOSTS = ("claude", "codex", "opencode", "cursor", "omp", "devin", "hermes", "warp", "zed", "t3")
+DESTINATION = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*\Z")
+
+
+def read(path):
+    try:
+        return path.read_text()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def same(source, target):
+    try:
+        return source.read_bytes() == target.read_bytes()
+    except OSError:
+        return False
+
+
+def atomic(path, data, mode=0o600):
+    if isinstance(data, str):
+        data = data.encode()
+    if path.is_file() and path.read_bytes() == data and stat.S_IMODE(path.stat().st_mode) == mode:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".task-kit-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def harness_name(repo):
+    for name in ("orchestratormaxxing", "orchestratormaxxing"):
+        if (repo / "plugins" / name / "skills/task-update").is_dir():
+            return name
+    raise ValueError("task-update source skill is missing")
+
+
+def command_module(repo):
+    source = repo / "orchestrator/scripts/task-update"
+    module = types.ModuleType("task_update_kit")
+    module.__file__ = str(source)
+    exec(compile(source.read_bytes(), str(source), "exec"), module.__dict__)
+    return module
+
+
+def configure(repo, dry_run=False):
+    """Follow the installer's fleet.env precedence; never replace operator configuration."""
+    home = Path.home()
+    harness = harness_name(repo)
+    config = home / ".config/task-update"
+    values = {}
+    for line in read(home / ".config" / harness / "fleet.env").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key and not key.startswith("#"):
+            values[key.strip()] = value.strip().strip("\"'")
+
+    def value(key):
+        key = harness.upper() + "_" + key
+        return os.environ.get(key, values.get(key, ""))
+
+    host = socket.gethostname().lower()
+    local = bool(value("SERVER_HOSTNAME")) and value("SERVER_HOSTNAME").lower() in (host, host.split(".")[0])
+    address = value("TASK_UPDATE_LOCAL_URL") if local else value("DASHBOARD_URL")
+    parsed = urlsplit(address)
+    planned = {"machine": host.split(".")[0]}
+    if (parsed.scheme in ("http", "https") and parsed.netloc and not parsed.username and not parsed.password
+            and not parsed.query and not parsed.fragment
+            and (not local or parsed.hostname in ("localhost", "127.0.0.1", "::1"))):
+        planned["url"] = address
+    python = str(repo / "orchestrator/.venv/bin/python") if local else value("TASK_UPDATE_PYTHON")
+    script = str(repo / "orchestrator/scripts/dashboard-agent-token.py") if local else value("TASK_UPDATE_SCRIPT")
+    if (all(re.fullmatch(r"/[A-Za-z0-9_./-]+", part) for part in (python, script))
+            and (local or DESTINATION.fullmatch(value("SERVER_SSH")))):
+        issuer = {"mode": "local" if local else "ssh", "python": python, "script": script}
+        if not local:
+            issuer["ssh"] = value("SERVER_SSH")
+        planned["issuer"] = json.dumps(issuer)
+    if not dry_run:
+        config.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for name, content in planned.items():
+            if not (config / name).exists():
+                atomic(config / name, content + "\n")
+
+
+def layout(repo):
+    home = Path.home()
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    devin = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "devin"
+    shared = home / ".agents/skills"
+    warp_rules = home / ".config" / harness_name(repo) / "warp-global-rules.md"
+    # Devin's bundled skills documentation reports XDG_CONFIG_HOME/devin/skills.
+    specs = {
+        "claude": (home / ".claude", home / ".claude/skills", home / ".claude/CLAUDE.md"),
+        "codex": (codex, codex / "skills", codex / "AGENTS.md"),
+        "opencode": (home / ".config/opencode", home / ".config/opencode/skills",
+                     home / ".config/opencode/AGENTS.md"),
+        "cursor": (home / ".cursor", shared, home / ".cursor/rules/task-update.mdc"),
+        "omp": (home / ".omp", home / ".omp/agent/skills", home / ".omp/agent/AGENTS.md"),
+        "devin": (devin, devin / "skills", None),
+        "hermes": (home / ".hermes", home / ".hermes/skills", home / ".hermes/SOUL.md"),
+        "warp": (home / ".warp", shared, warp_rules),
+        "zed": (home / ".config/zed", shared, home / ".config/zed/AGENTS.md"),
+        "t3": (home / ".t3", shared, None),
+    }
+    found = {}
+    for host, (base, skills, instructions) in specs.items():
+        if base.exists() or (host == "warp" and warp_rules.exists()) or shutil.which(host):
+            # A host without a skill folder of its own reads the shared one.
+            found[host] = {"skills": skills if skills.is_dir() else shared, "instructions": instructions}
+    roots = {shared, devin.parent / "cognition/skills", *(skills for _, skills, _ in specs.values())}
+    instructions = {path for _, _, path in specs.values() if path is not None and path.is_file()}
+    if (home / ".cursor/rules").is_dir():
+        instructions.add(specs["cursor"][2])
+    return found, sorted(root for root in roots if root.is_dir()), sorted(instructions)
+
+
+def with_block(content):
+    start = content.find(b"<!-- task-update:begin")
+    end = content.find(END.encode(), max(start, 0))
+    if start >= 0 and end >= start:
+        return content[:start] + BLOCK.encode() + content[end + len(END):]
+    if start >= 0 or END.encode() in content:
+        raise ValueError("incomplete task-update instruction markers")
+    separator = b"" if not content or content.endswith(b"\n") else b"\n"
+    return content + separator + BLOCK.encode() + b"\n"
+
+
+def install(repo, dry_run=False):
+    home = Path.home()
+    offline = os.environ.get("TASK_KIT_OFFLINE") == "1"
+    found, roots, instructions = layout(repo)
+    errors, changes = [], []
+    harness = harness_name(repo)
+    for name in ("task-update", "task-kit", "task-autoupdate"):
+        source = repo / "orchestrator/scripts" / name
+        if source.is_file():
+            changes.append(str(home / ".local/bin" / name))
+            if not dry_run:
+                atomic(home / ".local/bin" / name, source.read_bytes(), 0o755)
+    for root in roots:
+        for skill_name in ("task-update", "task-batch"):
+            skill = repo / "plugins" / harness / "skills" / skill_name
+            for source in sorted(skill.rglob("*")):
+                if source.is_file():
+                    target = root / skill_name / source.relative_to(skill)
+                    changes.append(str(target))
+                    if not dry_run:
+                        atomic(target, source.read_bytes(), stat.S_IMODE(source.stat().st_mode))
+            marker = root / skill_name / ".orchestratormaxxing-source.json"
+            # An upgrade changes the payload hash. atomic() leaves an identical
+            # marker untouched, including its modification time.
+            if not dry_run and (skill / "SKILL.md").is_file():
+                digest = hashlib.sha256()
+                for source in sorted(path for path in skill.rglob("*") if path.is_file()):
+                    relative = source.relative_to(skill).as_posix()
+                    digest.update(relative.encode() + b"\0")
+                    digest.update(hashlib.sha256(source.read_bytes()).hexdigest().encode() + b"\n")
+                provenance = {"managed_by": "orchestratormaxxing/bin/sync-agent-skills", "name": skill_name,
+                              "repo": "local://" + harness, "commit": "0" * 40,
+                              "path": str(skill.relative_to(repo)), "license": "MIT", "tree_sha256": digest.hexdigest()}
+                atomic(marker, json.dumps(provenance, indent=2, sort_keys=True) + "\n", 0o644)
+                # The main installer can also manage this copy under its own name.
+                native = marker.with_name(f".{harness}-source.json")
+                if native != marker and native.is_file() and not native.is_symlink():
+                    owner = f"{harness}/bin/sync-agent-skills"
+                    old = json.loads(native.read_text())
+                    if old.get("managed_by") == owner and old.get("name") == skill_name:
+                        atomic(native, json.dumps(dict(provenance, managed_by=owner),
+                                                  indent=2, sort_keys=True) + "\n", 0o644)
+    for path in instructions:
+        # A link into a state folder must stay a link: rewrite the file it points to.
+        path = path.resolve()
+        try:
+            old = path.read_bytes() if path.exists() else b"---\nalwaysApply: true\n---\n\n"
+            new = with_block(old)
+            if old != new:
+                changes.append(str(path))
+                if not dry_run:
+                    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
+                    backup = Path(str(path) + ".before-task-kit")
+                    if path.exists() and not backup.exists():
+                        atomic(backup, old, mode)
+                    atomic(path, new, mode)
+        except (OSError, ValueError) as error:
+            errors.append(f"{path}: {error}")
+    env = home / ".hermes/.env"
+    if env.is_file() and not re.search(r"(?m)^\s*(?:export\s+)?OMAXX_AGENT\s*=", read(env)):
+        changes.append(str(env))
+        if not dry_run:
+            env = env.resolve()
+            old = env.read_bytes()
+            atomic(env, old + (b"" if old.endswith(b"\n") else b"\n") + b"OMAXX_AGENT=hermes\n",
+                   stat.S_IMODE(env.stat().st_mode))
+    configure(repo, dry_run)
+    if not dry_run:
+        atomic(home / ".local/state/task-kit/source.json", json.dumps({"repo": str(repo.resolve())}) + "\n")
+        for host in (() if offline else found):
+            env = clean_env(host)
+            try:
+                result = subprocess.run([sys.executable, str(home / ".local/bin/task-update"), "setup"],
+                                        env=env, capture_output=True, text=True, timeout=50)
+                if result.returncode:
+                    errors.append(f"{host}: token setup failed (exit {result.returncode})")
+            except (OSError, subprocess.SubprocessError):
+                errors.append(f"{host}: token setup failed")
+        auto = shutil.which("task-autoupdate") or str(home / ".local/bin/task-autoupdate")
+        if Path(auto).is_file():
+            try:
+                result = subprocess.run([auto, "install-hooks"], capture_output=True, timeout=30)
+                if result.returncode:
+                    errors.append("task-autoupdate: install-hooks failed")
+            except (OSError, subprocess.SubprocessError):
+                errors.append("task-autoupdate: install-hooks failed")
+    return {"ok": not errors, "dry_run": dry_run, "offline": offline,
+            "hosts": list(found), "changes": changes, "errors": errors}
+
+
+def clean_env(host):
+    # A kit always checks/issues each host's own file, never an inherited agent token.
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("TASK_UPDATE_TOKEN", "TASK_UPDATE_TOKEN_FILE")}
+    env["OMAXX_AGENT"] = host
+    return env
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def health(address):
+    try:
+        parsed = urlsplit(address)
+        if (parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password
+                or parsed.query or parsed.fragment):
+            raise ValueError
+        with build_opener(NoRedirect()).open(address.rstrip("/") + "/api/health", timeout=8) as response:
+            return {"url": address, "ok": response.status == 200}
+    except (OSError, ValueError):
+        return {"url": address, "ok": False}
+
+
+def doctor(repo):
+    home = Path.home()
+    config = home / ".config/task-update"
+    address = os.environ.get("TASK_UPDATE_URL", read(config / "url")).strip().rstrip("/")
+    command = home / ".local/bin/task-update"
+    module = command_module(repo)
+    found, _, _ = layout(repo)
+    skill = repo / "plugins" / harness_name(repo) / "skills/task-update"
+    rows = []
+    machine = module.machine_name(config)
+    for host, paths in found.items():
+        target = paths["skills"] / "task-update"
+        skill_current = target.is_dir() and all(same(path, target / path.relative_to(skill))
+                                               for path in skill.rglob("*") if path.is_file())
+        instruction = paths["instructions"]
+        current = instruction is None or not instruction.exists() or BLOCK in read(instruction)
+        token = config / ("token." + host)
+        present = token.is_file()
+        recognized = False
+        try:
+            secret = token.read_text().strip() if present else ""
+            if secret and not stat.S_IMODE(token.stat().st_mode) & 0o077:
+                request = Request(address + "/api/v1/agent", headers={"Authorization": "Bearer " + secret})
+                with build_opener(NoRedirect()).open(request, timeout=8) as response:
+                    recognized = json.load(response).get("member") == host + "@" + machine
+        except (OSError, ValueError, AttributeError):
+            pass
+        row = {"host": host, "installed": True, "skill_current": skill_current,
+               "instruction_current": current, "command_reachable": command.is_file() and os.access(command, os.X_OK),
+               "signs_as": host + "@" + machine, "token_present": present, "recognized": recognized}
+        row["errors"] = [key for key in ("skill_current", "instruction_current", "command_reachable",
+                                        "token_present", "recognized") if not row[key]]
+        row["invocation"] = "OMAXX_AGENT=" + host + " task-update"
+        row["identity_method"] = ("native marker" if host in ("claude", "codex", "opencode", "cursor", "omp",
+                                                             "hermes", "warp") else "OMAXX_AGENT=" + host)
+        row["instruction_applicable"] = instruction is not None and instruction.exists()
+        if not row["instruction_applicable"]:
+            row["instruction_note"] = "No standing instruction file present; use the task-update skill."
+        if host == "warp":
+            row["instruction_note"] = "Paste source only; Warp Drive application is not verified."
+        row["ok"] = not row["errors"]
+        rows.append(row)
+    result = {"machine": machine, "hosts": rows, "dashboard": health(address),
+              "command_current": same(repo / "orchestrator/scripts/task-update", command),
+              "kit_current": same(repo / "orchestrator/scripts/task-kit", home / ".local/bin/task-kit"),
+              "autoupdate_current": (not (repo / "orchestrator/scripts/task-autoupdate").exists()
+                                     or same(repo / "orchestrator/scripts/task-autoupdate",
+                                             home / ".local/bin/task-autoupdate"))}
+    result["ok"] = all(row["ok"] for row in rows) and all(result[key] for key in ("command_current", "kit_current", "autoupdate_current"))
+    result["ok"] = result["ok"] and result["dashboard"]["ok"]
+    return result
+
+
+def fleet(repo):
+    local = doctor(repo)
+    machines = [{"name": local["machine"], **local}]
+    for line in read(Path.home() / ".config/task-update/fleet").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        parts = line.split()
+        name = parts[0]
+        try:
+            if len(parts) != 2 or not DESTINATION.fullmatch(parts[1]):
+                raise ValueError("invalid SSH destination")
+            result = subprocess.run(["/usr/bin/ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                                     parts[1], ".local/bin/task-kit", "doctor", "--json"],
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            if result.returncode and not result.stdout.strip():
+                raise ValueError("machine unreachable")
+            remote = json.loads(result.stdout)
+            if (not isinstance(remote, dict) or not isinstance(remote.get("ok"), bool)
+                    or not isinstance(remote.get("hosts"), list) or not isinstance(remote.get("dashboard"), dict)
+                    or any(not isinstance(row, dict) or not isinstance(row.get("host"), str)
+                           or not isinstance(row.get("ok"), bool) or not isinstance(row.get("errors"), list)
+                           for row in remote.get("hosts", []))):
+                raise ValueError("invalid doctor response")
+            machines.append({**remote, "name": name, "ok": remote["ok"] and result.returncode == 0})
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            unreachable = (isinstance(error, (OSError, subprocess.SubprocessError))
+                           or str(error) == "machine unreachable")
+            message = "unreachable" if unreachable else "invalid doctor response or destination"
+            machines.append({"name": name, "ok": False, "hosts": [], "error": message})
+    # Each machine checked its own dashboard address from where it stands. Probing it again from here would test
+    # this machine's loopback, or a name this machine may not resolve.
+    dashboards = [{"machine": m["name"], **m["dashboard"]} for m in machines if isinstance(m.get("dashboard"), dict)]
+    report = {"ok": all(m["ok"] for m in machines) and all(d.get("ok") is True for d in dashboards),
+              "timestamp": datetime.now(timezone.utc).isoformat(), "machines": machines, "dashboards": dashboards}
+    atomic(Path.home() / ".local/state/task-kit/fleet.json", json.dumps(report, indent=2) + "\n")
+    return report
+
+
+def render_doctor(report):
+    lines = [f"{report['machine']}: {'OK' if report['ok'] else 'FAIL'} dashboard={report['dashboard']['ok']}"]
+    for row in report["hosts"]:
+        checks = " ".join(f"{key}={row[key]}" for key in (
+            "installed", "skill_current", "instruction_current", "command_reachable", "token_present", "recognized"))
+        lines.append(f"{row['host']}: {'OK' if row['ok'] else 'FAIL'} {row['signs_as']} {checks}")
+    return "\n".join(lines)
+
+
+def render_fleet(report):
+    lines = []
+    for machine in report["machines"]:
+        if not machine["hosts"]:
+            lines.append(f"{machine['name']}: {'OK' if machine['ok'] else 'FAIL'} {machine.get('error', '')}")
+        for host in machine["hosts"]:
+            lines.append(f"{machine['name']} {host['host']}: {'OK' if machine['ok'] and host['ok'] else 'FAIL'} "
+                         + ", ".join(host["errors"]))
+    return "\n".join(lines)
+
+
+def source_repo():
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "orchestrator/scripts/task-kit").is_file():
+        return candidate
+    try:
+        return Path(json.loads(read(Path.home() / ".local/state/task-kit/source.json"))["repo"])
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("source checkout missing; run task-kit install from the checkout") from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("verb", choices=("install", "doctor", "fleet"))
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    if args.dry_run and args.verb != "install":
+        parser.error("--dry-run is only for install")
+    try:
+        repo = source_repo()
+        result = install(repo, args.dry_run) if args.verb == "install" else globals()[args.verb](repo)
+        if args.json or args.verb == "install":
+            print(json.dumps(result))
+        else:
+            print(render_doctor(result) if args.verb == "doctor" else render_fleet(result))
+        return 0 if result["ok"] else 1
+    except (OSError, ValueError) as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "show",
+  "--root",
+  "{SANDBOX}",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  ".claude/agents/a.md": "---\nmodel: glm-5.2\n---\nUses kimi-k2.6, gpt-5.5 and Opus 4.8 for review.\n",
+  "home/.codex/models_cache.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"models\": [{\"slug\": \"gpt-6.2-sol\", \"visibility\": \"list\", \"priority\": 1}, {\"slug\": \"gpt-6-luna\", \"visibility\": \"list\", \"priority\": 3}, {\"slug\": \"hidden\", \"visibility\": \"hide\"}]}",
+  "knowledge/model-catalog.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"source\": \"synthetic\", \"live_ids\": [\"glm-5.4\", \"glm-5.3\", \"kimi-k3\", \"deepseek-v4.1-flash\"], \"models\": {\"glm-5.4\": {\"description\": \"razonamiento\", \"context\": 200000}}, \"unknown\": []}",
+  "knowledge/model-priors.json": "base64:eyJhbnRo//5yb3BpYyI6IHsibGF0ZXN0IjogeyJvcHVzIjogIjUuNiIsICJzb25uZXQiOiAiNS42In0sICJ2ZXJpZmllZF9hdCI6ICIyMDI2LTEyLTI0In19"
+ },
+ "id": "model-priors-show-invalid-utf8-02",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "the ugliness is in knowledge/model-priors.json",
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/model-priors"
+}

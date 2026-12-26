@@ -184,8 +184,10 @@ fi
 codex_resume+=' -C /srv/api resume codex-exact-7'
 grep -qxF "$codex_resume" "$LOG" || fail 'Codex exact resume bypassed platform-specific g behavior'
 : > "$LOG"
-TMUX=/tmp/tmux ROOT="$ROOT" bash --noprofile --norc -c ". \"$ROOT/shell/opencode-o.sh\"; o recovered -- -s ses-oc-42" >/dev/null 2>&1
-grep -qx 'opencode -s ses-oc-42' "$LOG" || fail 'OpenCode exact resume bypassed o behavior'
+TMUX=/tmp/tmux ROOT="$ROOT" bash --noprofile --norc -c ". "$ROOT/shell/opencode-o.sh"; o recovered -- -s ses-oc-42" >/dev/null 2>&1
+# Every o-launched session carries --auto (2026-09-13, the skip-permissions
+# equivalent) ahead of the resume pass-through.
+grep -qx 'opencode --auto -s ses-oc-42' "$LOG" || fail 'OpenCode exact resume bypassed o behavior'
 
 # Startup recovery is ARMED by the rc file, but claim/attach must wait until
 # Warp has installed its shell integration and reached precmd. It must also

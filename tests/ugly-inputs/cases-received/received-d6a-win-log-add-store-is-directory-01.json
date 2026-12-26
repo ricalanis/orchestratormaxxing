@@ -1,0 +1,42 @@
+{
+ "argv": [
+  "add",
+  "--class",
+  "class-alpha",
+  "--shape",
+  "single",
+  "--workers",
+  "worker-a",
+  "--delivered"
+ ],
+ "dirs": [
+  "knowledge/orchestration-wins.jsonl"
+ ],
+ "expect": {
+  "exit": [
+   1
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stderr_has": [
+   "cannot write"
+  ],
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "received-d6a-win-log-add-store-is-directory-01",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "variant named in the handoff: the corpus path is a directory; the add says it cannot write the corpus, exits 1 and leaves no temporary file behind",
+ "origin": "dataflow-sweep",
+ "received": {
+  "finding": "D6a",
+  "fix": "78b9445 on t3/cleanup-3-6-dataflow-sweep-architecture",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/dataflow-sweep-to-ugly-inputs-6.md"
+ },
+ "stdin": "",
+ "surface": "bin/win-log"
+}

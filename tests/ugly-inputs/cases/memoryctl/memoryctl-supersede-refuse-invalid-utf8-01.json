@@ -1,0 +1,40 @@
+{
+ "argv": [
+  "supersede",
+  "alpha-fact",
+  "gamma-fact",
+  "--resolution-rule",
+  "per-rule",
+  "--description",
+  "d",
+  "--source",
+  "s",
+  "--body",
+  "b"
+ ],
+ "expect": {
+  "exit": [
+   1
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stderr_has": [
+   "memoryctl: alpha-fact.md is not valid UTF-8"
+  ],
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "memory/MEMORY.md": "# Shared project memory\n\nOne line per active fact. Read the linked file only when relevant.\n\n- [alpha-fact](alpha-fact.md) \u2014 Alpha description\n- [beta-fact](beta-fact.md) \u2014 Beta description\n",
+  "memory/alpha-fact.md": "base64:LS0tCm5hbWU6IGFscGhhLWZhY3QKZGVzY3JpcHRpb246ICJBbHBoYSBkZXNjcmlwdGlvbiIKbWV0YWRhdGE6CiAgbm9kZV90eXBlOiBtZW1vcnkKICB0eXBlOiBwcm9qZWN0CiAgb3JpZ2luOiBzaGFyZWQtbWVtb3J5CiAgY3JlYXRlZDogMjAyNi0xMi0yMAogIGxhc3RfdmVyaWZpZWQ6IDIwMjYtMTItMjAKICB2YWxpZF9mcm9tOiAyMDI2LTEyLTIwCiAgdmFsaWRfdG86IAogIHN0YXR1czogYWN0aXZlCiAgc3VwZXJzZWRlZF9ieTogCiAgcmVzb2x1dGlvbl9ydWxlOgogIHNlbnNpdGl2aXR5OiBub3JtYWwKICBzb3VyY2U6ICJzeW50aGV0aWMiCi0tLQpCb2R5IG9mIGFscGhhLWZhY3QuCmNhZukg//4K",
+  "memory/beta-fact.md": "---\nname: beta-fact\ndescription: \"Beta description\"\nmetadata:\n  node_type: memory\n  type: reference\n  origin: shared-memory\n  created: 2026-12-20\n  last_verified: 2026-12-20\n  valid_from: 2026-12-20\n  valid_to: \n  status: active\n  superseded_by: \n  resolution_rule:\n  sensitivity: normal\n  source: \"synthetic\"\n---\nBody of beta-fact.\n"
+ },
+ "id": "memoryctl-supersede-refuse-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/memoryctl"
+}

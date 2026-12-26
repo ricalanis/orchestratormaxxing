@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "check",
+  "--json"
+ ],
+ "cwd": "repo",
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "docs/WIP.md": "# WIP\n_Updated: 2026-12-24 17:49_\n\nSiguiente paso: nada.\n",
+  "docs/changelog.md": "# Changelog\n\n## 2026-12-24T12:00:00+14:00 \u2014 feat\nEntrada.\n"
+ },
+ "id": "session-log-check-odd-dates-06",
+ "kinds": [
+  "odd-dates"
+ ],
+ "note": "entry heading date = '2026-12-24T12:00:00+14:00'",
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/session-log"
+}

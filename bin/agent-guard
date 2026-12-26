@@ -117,18 +117,6 @@ def ere_to_rust(pattern):
     return pattern.replace("[:space:]", r"\s")
 
 
-def read_pattern_lines(path):
-    """Raw ERE lines (comments and blanks dropped), in file order."""
-    lines = []
-    with open(path, encoding="utf-8") as fh:
-        for raw in fh:
-            line = raw.rstrip("\n").rstrip("\r")
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-            lines.append(line)
-    return lines
-
-
 def load_patterns(directory):
     """(present, compiled [(raw, regex)], errors [{line, pattern, error}])."""
     path = os.path.join(directory, PATTERNS_FILE)
@@ -1344,7 +1332,7 @@ def cmd_zed(args):
 
 HOOK_STATE_HEADER = re.compile(r'^\[hooks\.state\."((?:[^"\\]|\\.)*)"\]\s*$')
 HOOK_STATE_ROOT = re.compile(r"^\[hooks\.state\]\s*$")
-TRUSTED_HASH_LINE = re.compile(r'^(\s*trusted_hash\s*=\s*)"((?:[^"\\]|\\.)*)"(\s*(?:#.*)?)$')
+TRUSTED_HASH_LINE = re.compile(r'^(\s*(trusted_(?:content_)?hash)\s*=\s*)"((?:[^"\\]|\\.)*)"(\s*(?:#.*)?)$')
 ANY_HEADER = re.compile(r"^\s*\[")
 
 
@@ -1420,8 +1408,19 @@ def toml_key_encode(key):
     return '"' + key.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _codex_trust_fields(digest):
+    # hooks/list joins the hook identity and the plugin content digest.
+    # Codex reads them from separate TOML keys. Older clients return one hash.
+    if "/" not in digest:
+        return {"trusted_hash": digest}
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}/sha256:[0-9a-f]{64}", digest):
+        raise ValueError("malformed Codex hook/content hash pair")
+    identity, content = digest.split("/")
+    return {"trusted_hash": identity, "trusted_content_hash": content}
+
+
 def codex_rewrite(text, wanted):
-    """Targeted edit: replace/insert trusted_hash lines in existing tables, append new
+    """Targeted edit: replace/insert trust hashes in existing tables, append new
     tables after the last [hooks.state.*] table (or [hooks.state]), else at EOF."""
     lines = text.splitlines(keepends=True)
     new, origins = [], []
@@ -1455,17 +1454,18 @@ def codex_rewrite(text, wanted):
         if key not in tables:
             continue
         h, end = tables[key]
-        found = None
+        pending = _codex_trust_fields(digest)
         for idx in range(h + 1, end):
             tm = TRUSTED_HASH_LINE.match(lines[idx].rstrip("\r\n"))
-            if tm:
-                found = idx
-                if toml_basic_decode(tm.group(2)) != digest:
-                    nl = lines[idx][len(lines[idx].rstrip("\r\n")):]
-                    replace_at[idx] = tm.group(1) + toml_basic_encode(digest) + tm.group(3) + nl
-                break
-        if found is None:
-            insert_after_header[h] = "trusted_hash = %s\n" % toml_basic_encode(digest)
+            if not tm or tm.group(2) not in pending:
+                continue
+            value = pending.pop(tm.group(2))
+            if toml_basic_decode(tm.group(3)) != value:
+                nl = lines[idx][len(lines[idx].rstrip("\r\n")):]
+                replace_at[idx] = tm.group(1) + toml_basic_encode(value) + tm.group(4) + nl
+        if pending:
+            insert_after_header[h] = [f"{field} = {toml_basic_encode(value)}\n"
+                                      for field, value in pending.items()]
     appended = [k for k in wanted if k not in tables]
     for idx, line in enumerate(lines):
         if idx in replace_at:
@@ -1474,8 +1474,8 @@ def codex_rewrite(text, wanted):
         else:
             new.append(line)
             origins.append(("orig", idx, None))
-        if idx in insert_after_header:
-            new.append(insert_after_header[idx])
+        for added in insert_after_header.get(idx, ()):
+            new.append(added)
             origins.append(("ins", None, None))
         if appended and last_state_end is not None and idx + 1 == last_state_end:
             _append_tables(new, origins, appended, wanted, lines[idx].endswith("\n"), following=lines[idx + 1:idx + 2])
@@ -1496,8 +1496,9 @@ def _append_tables(new, origins, keys, wanted, prev_terminated, following):
             origins.append(("ins", None, None))
         new.append("[hooks.state.%s]\n" % toml_key_encode(key))
         origins.append(("ins", None, None))
-        new.append("trusted_hash = %s\n" % toml_basic_encode(wanted[key]))
-        origins.append(("ins", None, None))
+        for field, value in _codex_trust_fields(wanted[key]).items():
+            new.append(f"{field} = {toml_basic_encode(value)}\n")
+            origins.append(("ins", None, None))
         prev_blank = False
     if following and following[0].strip() != "":
         new.append("\n")
@@ -1511,12 +1512,14 @@ def codex_reconstruct(origins, new_text, original_lines):
     rebuilt = []
     for line, (kind, idx, _part) in zip(new_lines, origins):
         if kind == "ins":
-            if not (line.strip() == "" or line.startswith("[hooks.state.") or line.startswith("trusted_hash = ")):
-                raise ValueError("inserted a line that is not a hooks.state table or trusted_hash: %r" % line)
+            if not (line.strip() == "" or line.startswith("[hooks.state.") or TRUSTED_HASH_LINE.fullmatch(line)):
+                raise ValueError("inserted a line outside hooks.state or its trust hashes: %r" % line)
             continue
         if kind == "repl":
-            if not TRUSTED_HASH_LINE.match(original_lines[idx].rstrip("\r\n")) or not TRUSTED_HASH_LINE.match(line.rstrip("\r\n")):
-                raise ValueError("replaced a non-trusted_hash line %d" % (idx + 1))
+            before = TRUSTED_HASH_LINE.match(original_lines[idx].rstrip("\r\n"))
+            after = TRUSTED_HASH_LINE.match(line.rstrip("\r\n"))
+            if not before or not after or before.group(2) != after.group(2):
+                raise ValueError("replaced a nonmatching trust field on line %d" % (idx + 1))
             rebuilt.append(original_lines[idx])
             continue
         if line != original_lines[idx]:
@@ -1644,6 +1647,24 @@ def host_opencode():
     return _host("wired" if os.path.isfile(path) else "missing", path)
 
 
+def omp_agent_dir():
+    """oh-my-pi's agent dir: $OMP_AGENT_DIR (test/profile override), else ~/.omp/agent."""
+    override = os.environ.get("OMP_AGENT_DIR")
+    return override if override else os.path.expanduser("~/.omp/agent")
+
+
+def host_omp():
+    # omp discovers direct .ts/.js files in <agent>/hooks/pre (gates) and /post
+    # (observers) — https://omp.sh/docs/hooks. The guard is a gate → hooks/pre.
+    root = omp_agent_dir()
+    path = os.path.join(root, "hooks", "pre", "orchestratormaxxing-guard.ts")
+    if os.path.isfile(path):
+        return _host("wired", path)
+    if os.path.isdir(root) or shutil.which("omp"):
+        return _host("missing", path, "omp present but the guard hook is not deployed")
+    return _host("absent", path)
+
+
 def hermes_enabled_plugins(config_path):
     """`plugins.enabled` from Hermes's config.yaml with a stdlib-only reader."""
     try:
@@ -1760,6 +1781,7 @@ def build_status(repo):
         "claude": host_claude(),
         "codex": host_codex(repo),
         "opencode": host_opencode(),
+        "omp": host_omp(),
         "hermes": host_hermes(),
         "warp": host_warp(patterns),
         "zed": host_zed(patterns),

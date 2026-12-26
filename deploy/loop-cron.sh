@@ -345,7 +345,7 @@ if [ "${LOOP_DRY:-0}" = "1" ]; then
 fi
 
 if [ "$gate" -eq 2 ]; then
-  log "HALT — a deterministic watcher errored (harness-verify/mem-audit). Not firing; needs a look."
+  log "HALT — harness-verify reported a watcher error. Not firing; needs a look."
   exit 0
 fi
 

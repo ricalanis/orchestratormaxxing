@@ -1,0 +1,41 @@
+{
+ "argv": [
+  "audit",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_has": [
+   "\"called_last_14d\": false",
+   "\"unreadable\": 0",
+   "\"complete\": true",
+   "\"calls\": 1"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.claude.json": "{\"mcpServers\": {\"alpha\": {\"command\": \"x\", \"env\": {\"K\": \"v\"}}}, \"claudeAiMcpEverConnected\": [\"claude.ai Figma\"]}",
+  "home/.claude/projects/proj/s1.jsonl": "{\"message\": {\"content\": [{\"type\": \"tool_use\", \"name\": \"mcp__alpha__write\"}]}}\n{\"message\": {\"content\": [{\"type\": \"tool_",
+  "home/.config/systemd/user/cmx-loop.service": "[Service]\nExecStart=/bin/true\nRuntimeMaxSec=3600\n",
+  "home/.config/systemd/user/cmx-loop.timer": "[Unit]\nDescription=loop\n\n[Timer]\nOnCalendar=*-*-* 07:00:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
+  "repo/.results/round-usage.jsonl": "{\"input\": 10, \"output\": 5, \"cache_read\": 1, \"cache_creation\": 2, \"ts\": \"2026-12-24T12:00:00Z\"}\n{\"input\": 20, \"output\": 7, \"cache_read\": 0, \"cache_creation\": 0, \"ts\": \"2026-12-24T12:00:00Z\"}\n",
+  "repo/CLAUDE.md": "# doctrine\n"
+ },
+ "id": "token-ledger-audit-transcript-truncated-01",
+ "kinds": [
+  "truncated"
+ ],
+ "note": "a half-written last line is skipped and the scan stays complete",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/token-ledger",
+ "symlinks": {
+  "home/.config/systemd/user/timers.target.wants/cmx-loop.timer": "../cmx-loop.timer"
+ }
+}

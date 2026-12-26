@@ -7,22 +7,21 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 O="$ROOT/bin/o"
 [[ -x "$O" ]] || { printf 'o-runtime: public bin/o missing\n' >&2; exit 1; }
 . "$ROOT/tests/lib/precondition.sh"
+. "$ROOT/tests/o/blocked-turn.sh"
 harness_need_cmd tmux "o-runtime: tmux"
 TMUX_BIN="$(command -v tmux)"
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/o-runtime.XXXXXX")"
 STUBS="$SCRATCH/bin"
-export TMPDIR="$SCRATCH/tmp"
-mkdir -p "$TMPDIR"
 RUN_DIR="$ROOT/.results/delegation/o-runtime-$$"
+SECOND_RUN_DIR="$ROOT/.results/delegation/o-runtime-second-$$"
 PROFILE_RUN_DIR="$ROOT/.results/delegation/o-runtime-profile-$$"
 DEFERRED_RUN_DIR="$ROOT/.results/delegation/o-runtime-deferred-$$"
 ENGLISH_RUN_DIR="$ROOT/.results/delegation/o-runtime-english-deferred-$$"
 MALFORMED_RUN_DIR="$ROOT/.results/delegation/o-runtime-malformed-$$"
 MARKED_RUN_DIR="$ROOT/.results/delegation/o-runtime-marked-$$"
-TIMEOUT_RUN_DIR="$ROOT/.results/delegation/o-runtime-timeout-$$"
-mkdir -p "$STUBS" "$RUN_DIR" "$PROFILE_RUN_DIR" "$DEFERRED_RUN_DIR" \
-  "$ENGLISH_RUN_DIR" "$MALFORMED_RUN_DIR" "$MARKED_RUN_DIR" "$TIMEOUT_RUN_DIR"
+mkdir -p "$STUBS" "$RUN_DIR" "$SECOND_RUN_DIR" "$PROFILE_RUN_DIR" "$DEFERRED_RUN_DIR" \
+  "$ENGLISH_RUN_DIR" "$MALFORMED_RUN_DIR" "$MARKED_RUN_DIR"
 export TMUX_TMPDIR="$SCRATCH/tmux"
 mkdir -p "$TMUX_TMPDIR"
 unset TMUX TMUX_PANE
@@ -31,8 +30,8 @@ cleanup() {
   while IFS= read -r session; do
     [[ -n "$session" ]] && tmux kill-session -t "=$session" 2>/dev/null || true
   done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)
-  rm -rf "$SCRATCH" "$RUN_DIR" "$PROFILE_RUN_DIR" "$DEFERRED_RUN_DIR" \
-    "$ENGLISH_RUN_DIR" "$MALFORMED_RUN_DIR" "$MARKED_RUN_DIR" "$TIMEOUT_RUN_DIR"
+  rm -rf "$SCRATCH" "$RUN_DIR" "$SECOND_RUN_DIR" "$PROFILE_RUN_DIR" "$DEFERRED_RUN_DIR" \
+    "$ENGLISH_RUN_DIR" "$MALFORMED_RUN_DIR" "$MARKED_RUN_DIR"
 }
 trap cleanup EXIT
 fail() { printf 'o-runtime: %s\n' "$*" >&2; exit 1; }
@@ -49,6 +48,7 @@ wait_pane_marker() {   # session marker seconds — respawned panes repaint asyn
 
 ln -s "$ROOT/tests/o/fake-opencode.py" "$STUBS/opencode"
 ln -s "$TMUX_BIN" "$STUBS/tmux"
+ln -s "$(command -v python3)" "$STUBS/python3"
 cat > "$STUBS/agent-tab-status" <<'SH'
 #!/bin/sh
 if [ -n "${OPENCODE_STARTUP_MARKER:-}" ]; then
@@ -124,14 +124,15 @@ if [[ "${O_STARTUP_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
-# A human-started interactive session keeps OpenCode's normal permission mode.
-# Auto-approval belongs only to sessions born through `o delegate`.
+# Every `o`-launched session auto-approves permissions not explicitly denied —
+# the OpenCode equivalent of `c`'s --dangerously-skip-permissions (2026-09-13;
+# before that, --auto was delegation-only and interactive sessions stalled on
+# approval dialogs). A session wanting normal permission mode runs `opencode`
+# directly.
 bash -c 'source "$1"; ORCHESTRATORMAXXING_HARNESS_CHILD=1 TMUX=1 o interactive-control --agent glm-coder </dev/null' \
   _ "$ROOT/shell/opencode-o.sh" >/dev/null
-grep -Fxq -- '--agent glm-coder' "$OPENCODE_ARGS_LOG" \
-  || fail 'ordinary interactive OpenCode launch did not preserve normal permission mode'
-! grep -Fxq -- '--agent glm-coder --auto' "$OPENCODE_ARGS_LOG" \
-  || fail 'ordinary interactive OpenCode launch gained delegation-only auto mode'
+grep -Fq -- '--auto --agent glm-coder' "$OPENCODE_ARGS_LOG" \
+  || fail 'interactive OpenCode launch is missing --auto (the skip-permissions equivalent)'
 
 # Contract-at-birth: no session may be created while either immutable input is
 # missing. This ordering is the regression target, not just the final error.
@@ -240,7 +241,18 @@ sleep 1
 marked_handoff="$($O handoff opencode-marked-turn1 --timeout 5 --json)"
 [[ "$marked_handoff" == *'"status":"completed_retrievable"'* ]] \
   || fail 'valid marked turn-1 task did not complete'
+[[ "$(cat "$MARKED_RUN_DIR/output.md")" == "FINAL-TURN-1" ]] \
+  || fail 'completed handoff did not atomically publish exact UTF-8 output.md'
 $O close opencode-marked-turn1 --json >/dev/null
+# Completed run directories retain their evidence; a new worker needs a fresh one.
+set +e
+reused="$($O delegate reused-result --agent glm-coder --run-dir "$MARKED_RUN_DIR" --json 2>/dev/null)"
+reused_rc=$?
+set -e
+[[ "$reused_rc" -eq 2 && "$reused" == *'"status":"invalid_contract"'* ]] \
+  || fail 'new delegation accepted a previous output artifact'
+[[ "$(cat "$MARKED_RUN_DIR/output.md")" == "FINAL-TURN-1" ]] \
+  || fail 'refusing reused evidence changed the previous output'
 
 delegated="$($O delegate contract-first --agent glm-coder --run-dir "$RUN_DIR" --json)"
 python3 - "$delegated" <<'PY'
@@ -254,26 +266,34 @@ assert row["turn1_mode"] == "legacy", row
 assert len(row["contract_sha256"]) == 64, row
 assert len(row["brief_sha256"]) == 64, row
 PY
-grep -Eq -- '^run --format json --agent glm-coder ' "$OPENCODE_ARGS_LOG" \
+grep -Eq -- '^run --format json --auto --agent deepseekv4-coder ' "$OPENCODE_ARGS_LOG" \
   || fail 'delegated worker did not use the TUI-less run transport'
 [[ "$(tmux show-options -v -t '=opencode-contract-first:' @orchestratormaxxing_transport 2>/dev/null)" == run ]] \
   || fail 'delegated worker not tagged with the run transport'
 
-# Canonical profiles are resolved by the shared Ollama policy before OpenCode
-# starts. The receipt surface attests both the selected agent and exact model.
-profiled="$($O delegate profile-route --profile bounded-code --run-dir "$PROFILE_RUN_DIR" --json)"
+# A Go route must work independently of the Ollama catalog and must never
+# inherit Ollama budget controls or the ollama-cloud/ prefix.
+set +e
+missing="$(FAKE_GO_UNAVAILABLE=1 "$O" delegate profile-route --profile volume --run-dir "$PROFILE_RUN_DIR" --json)"
+missing_rc=$?
+effort="$("$O" delegate profile-route --profile volume --effort high --run-dir "$PROFILE_RUN_DIR" --json)"
+effort_rc=$?
+set -e
+[[ $missing_rc == 3 && "$missing" == *'model_unavailable'* ]] || fail "unavailable Go route: $missing"
+[[ $effort_rc == 2 && "$effort" == *'unmeasured_effort_provider'* ]] || fail "Go effort: $effort"
+profiled="$(OPENCODE_BIN=/does/not/exist OLL_MODEL_CATALOG="$SCRATCH/absent" "$O" delegate profile-route --profile volume --run-dir "$PROFILE_RUN_DIR" --json)"
 python3 - "$profiled" <<'PY'
 import json, sys
 row = json.loads(sys.argv[1])
 assert row["status"] == "sent", row
-assert row["profile"] == "bounded-code", row
-assert row["agent"] == "kimi-coder", row
-assert row["model"] == "kimi-k2.7-code", row
+assert row["profile"] == "volume", row
+assert row["agent"] == "ember-coder", row
+assert row["model"] == "opencode-go/muse-ember-1.1", row
 assert row["selection_source"] == "profile", row
 PY
-sleep 1
-grep -Eq -- '^run --format json --agent kimi-coder ' "$OPENCODE_ARGS_LOG" \
-  || fail 'profile-selected worker did not use the TUI-less run transport'
+"$O" handoff opencode-profile-route --timeout 8 --json >/dev/null
+grep -Eq -- '^run --format json --auto --agent ember-coder .*--model opencode-go/muse-ember-1\.1( |$)' "$OPENCODE_ARGS_LOG" \
+  || fail 'volume did not pin the native Go model on the command line'
 $O close opencode-profile-route --json >/dev/null
 
 # A caller can still name a custom installed agent, but cannot combine that
@@ -303,6 +323,8 @@ assert row["status"] == "completed_retrievable", row
 assert row["turn"] == 1 and row["text"] == "FINAL-TURN-1", row
 assert row["opencode_session"].startswith("ses_fake"), row
 PY
+[[ "$(cat "$RUN_DIR/output.md")" == "FINAL-TURN-1" ]] \
+  || fail 'turn-1 handoff did not publish output.md'
 
 # Follow-up stays in the same session and uses the literal-safe tmux-send path.
 before="$(tmux list-sessions -F '#{session_name}' | wc -l)"
@@ -318,6 +340,23 @@ import json, sys
 row = json.loads(sys.argv[1])
 assert row["turn"] == 2 and row["text"] == "FINAL-TURN-2", row
 PY
+[[ "$(cat "$RUN_DIR/output.md")" == "FINAL-TURN-2" ]] \
+  || fail 'turn-2 handoff did not republish output.md'
+
+# Another lifecycle operation holds the artifact lock. Both clients must fail
+# without removing its lock or changing the completed result.
+mkdir "$RUN_DIR/.output-operation"
+set +e
+locked_send="$($O send opencode-contract-first --prompt repair --json)"; locked_send_rc=$?
+locked_handoff="$($O handoff opencode-contract-first --timeout 0 --json)"; locked_handoff_rc=$?
+set -e
+[[ "$locked_send_rc" -eq 4 && "$locked_send" == *'"status":"lock_unavailable"'* ]] \
+  || fail 'send bypassed an active output operation'
+[[ "$locked_handoff_rc" -eq 4 && "$locked_handoff" == *'"status":"lock_unavailable"'* ]] \
+  || fail 'handoff bypassed an active output operation'
+[[ -d "$RUN_DIR/.output-operation" && "$(cat "$RUN_DIR/output.md")" == "FINAL-TURN-2" ]] \
+  || fail 'contending operation changed another operation lock or output'
+rmdir "$RUN_DIR/.output-operation"
 
 # Terminal states stay distinct. None may degrade to a generic empty pane or
 # accidentally return the previous repair's text.
@@ -328,6 +367,10 @@ for spec in \
   'OVERSIZE_FINAL:oversize'; do
   prompt="${spec%%:*}"; want="${spec#*:}"
   "$O" send opencode-contract-first --prompt "$prompt" --json >/dev/null
+  # A new dispatch must invalidate the previous turn's output.md before it can
+  # certify the new turn's pass receipt (turn-2 published FINAL-TURN-2 above).
+  [[ -e "$RUN_DIR/output.md" ]] \
+    && fail "$want send dispatched while previous output.md remained eligible"
   set +e
   typed="$($O handoff opencode-contract-first --timeout 5 --json)"
   typed_rc=$?
@@ -339,81 +382,9 @@ row = json.loads(sys.argv[1])
 assert row["status"] == sys.argv[2], row
 assert row.get("text", "") != "FINAL-TURN-2", row
 PY
+  [[ -e "$RUN_DIR/output.md" ]] \
+    && fail "$want handoff left a stale output.md eligible for a passing receipt"
 done
-
-# Output-budget truncation is a failed turn with recoverable evidence. It must
-# be visible in the pane, remain rejected by handoff, and preserve both the
-# partial text and raw transport under restrictive permissions.
-rm -f "$RUN_DIR/output-partial.md"
-printf 'PARTIAL-SENTINEL' > "$RUN_DIR/partial-sentinel"
-ln "$RUN_DIR/partial-sentinel" "$RUN_DIR/output-partial.md"
-next_turn=$(( $(tmux show-options -v -t '=opencode-contract-first:' @orchestratormaxxing_turn) + 1 ))
-printf 'TRANSPORT-SENTINEL' > "$SCRATCH/transport-sentinel"
-ln -s "$SCRATCH/transport-sentinel" "$RUN_DIR/turn-${next_turn}.transport.log"
-"$O" send opencode-contract-first --prompt TRUNCATED_PARTIAL --json >/dev/null
-wait_pane_marker opencode-contract-first TURN-DONE-ERROR:truncated-length 6 \
-  || fail 'a length-truncated turn was reported as an idle success'
-set +e
-truncated="$($O handoff opencode-contract-first --timeout 5 --json)"
-truncated_rc=$?
-set -e
-[[ "$truncated_rc" -eq 65 ]] || fail "truncated handoff rc=$truncated_rc, wanted 65"
-python3 - "$truncated" "$RUN_DIR/output-partial.md" <<'PY'
-import json, os, stat, sys
-row = json.loads(sys.argv[1])
-assert row["status"] == "incomplete_tool_call", row
-assert row["text"] == "", row
-assert row["partial_bytes"] == len("PARTIAL-WORK"), row
-assert open(sys.argv[2]).read() == "PARTIAL-WORK"
-assert stat.S_IMODE(os.stat(sys.argv[2]).st_mode) == 0o600
-PY
-[[ "$(cat "$RUN_DIR/partial-sentinel")" == 'PARTIAL-SENTINEL' ]] \
-  || fail 'partial-output temp handling clobbered a pre-existing hardlink target'
-[[ "$(cat "$SCRATCH/transport-sentinel")" == 'TRANSPORT-SENTINEL' ]] \
-  || fail 'transport retention followed a pre-existing symlink target'
-[[ ! -L "$RUN_DIR/turn-${next_turn}.transport.log" ]] \
-  || fail 'transport retention did not replace the planted symlink entry'
-[[ ! -e "$RUN_DIR/output.md" || "$(cat "$RUN_DIR/output.md")" != 'PARTIAL-WORK' ]] \
-  || fail 'a truncated turn was published as an accepted output.md'
-python3 - "$RUN_DIR" <<'PY'
-import glob, os, stat, sys
-paths = glob.glob(os.path.join(sys.argv[1], "turn-*.transport.log"))
-assert paths, "run-turn deleted every transport log"
-assert all(stat.S_IMODE(os.stat(p).st_mode) == 0o600 for p in paths), paths
-PY
-
-# Compatibility callers may supply a readable non-.prompt file on a read-only
-# mount. They keep the old temporary-stream behavior; runtime turn-N.prompt
-# files above still retain their transport beside the prompt.
-compat_dir="$SCRATCH/read-only-prompt"
-mkdir "$compat_dir"
-printf 'COMPAT-PROMPT' > "$compat_dir/input.txt"
-chmod 555 "$compat_dir"
-set +e
-compat_out="$(ORCHESTRATORMAXXING_HARNESS_CHILD=1 ORCHESTRATORMAXXING_O_DELEGATED=1 \
-  "$O" run-turn --agent glm-coder --prompt-file "$compat_dir/input.txt" --timeout 3 2>&1)"
-compat_rc=$?
-set -e
-chmod 755 "$compat_dir"
-[[ "$compat_rc" -eq 0 ]] || fail "read-only compatibility prompt failed: $compat_out"
-[[ "$(cat "$compat_dir/input.txt")" == 'COMPAT-PROMPT' ]] \
-  || fail 'compatibility stream handling modified the prompt file'
-
-# An error after multiple message ids salvages only the latest message. Older
-# abandoned text must not be concatenated into misleading repair evidence.
-"$O" send opencode-contract-first --prompt ERROR_MULTI_PARTIAL --json >/dev/null
-set +e
-multi="$($O handoff opencode-contract-first --timeout 6 --json)"
-multi_rc=$?
-set -e
-[[ "$multi_rc" -eq 69 ]] || fail "multi-message timeout rc=$multi_rc, wanted 69"
-python3 - "$multi" "$RUN_DIR/output-partial.md" <<'PY'
-import json, sys
-row = json.loads(sys.argv[1])
-assert row["status"] == "provider_error", row
-assert row["partial_bytes"] == len("LATEST-PARTIAL"), row
-assert open(sys.argv[2]).read() == "LATEST-PARTIAL"
-PY
 
 # Bounded read distinguishes captured, truly empty, missing, and unreadable.
 captured="$($O output opencode-contract-first --lines 40 --json)"
@@ -471,12 +442,6 @@ unreadable_rc=$?
 set -e
 [[ "$unreadable_rc" -eq 4 && "$unreadable" == *'"status":"unreadable"'* ]] || fail 'unreadable pane collapsed into empty/missing'
 
-# A delegated worker is closeable, and closing it takes the process with it.
-# Without this the lifecycle has no terminator: every delegation leaks an
-# OpenCode process plus its MCP children for the life of the tmux server.
-worker_pid="$(tmux display-message -p -t '=opencode-contract-first:' '#{pane_pid}')"
-[[ "$worker_pid" =~ ^[0-9]+$ ]] || fail 'could not resolve delegated worker pid'
-
 # The janitor only proposes sessions born of a delegation; an untagged session
 # (a human's own TUI, or the raw one above) must never be a candidate.
 dry="$(O_REAP_IDLE_SECONDS=0 $O reap --dry-run --json)"
@@ -493,6 +458,9 @@ tmux has-session -t '=opencode-contract-first' 2>/dev/null || fail 'dry-run reap
 # and a second send both fail with distinct typed states; neither may submit an
 # overlapping task or fall back to pane lore.
 O_TURN_TIMEOUT_SECONDS=300 $O send opencode-contract-first --prompt NO_EVENT --json >/dev/null
+# An owned pending/stale handoff must invalidate a previous turn's output.md so
+# it cannot certify a pass receipt for the never-completed turn.
+printf 'stale previous turn' > "$RUN_DIR/output.md"
 set +e
 pending="$($O handoff opencode-contract-first --timeout 0 --json)"
 pending_rc=$?
@@ -501,25 +469,24 @@ overlap_rc=$?
 set -e
 [[ "$pending_rc" -eq 4 && "$pending" == *'"status":"readiness_failure"'* ]] \
   || fail 'pending turn was not a typed readiness failure'
+[[ ! -e "$RUN_DIR/output.md" ]] \
+  || fail 'pending handoff left a stale output.md eligible for a passing receipt'
 [[ "$overlap_rc" -eq 4 && "$overlap" == *'"status":"not_ready"'* ]] \
   || fail 'overlapping send was not refused as not_ready'
 
-# Closing a worker with an IN-FLIGHT turn must take the turn's process group too:
-# the NO_EVENT run above is still sleeping inside the pane's process tree.
-inflight_pids="$(pgrep -f "o-runtime-$$/turn-.*\.prompt|NO_EVENT" 2>/dev/null | tr '\n' ' ' || true)"
-[[ -n "${inflight_pids// /}" ]] || fail 'expected an in-flight NO_EVENT run before close'
+# Observe this attempt's provider directly. A global prompt search can pick up
+# a parallel test or the previous attempt after a harness timeout.
+turn_pid="$(blocked_turn_pid)" || fail 'blocked provider did not start'
+# Each turn respawns the pane. Between turns its PID can be empty or stale.
+worker_pid="$(tmux display-message -p -t '=opencode-contract-first:' '#{pane_pid}')"
+[[ "$worker_pid" =~ ^[0-9]+$ ]] && kill -0 "$worker_pid" 2>/dev/null \
+  || fail 'could not resolve live delegated worker pid'
 closed="$($O close opencode-contract-first --json)"
 [[ "$closed" == *'"status":"closed"'* ]] || fail 'close lacks typed success'
 ! tmux has-session -t '=opencode-contract-first' 2>/dev/null || fail 'closed session still exists'
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$worker_pid" 2>/dev/null || break; sleep 0.2; done
 ! kill -0 "$worker_pid" 2>/dev/null || fail 'close left the worker process running'
-# every in-flight fake run process must be gone (the trap forwards TERM to the group)
-sleep 1
-for ip in $inflight_pids; do
-  if kill -0 "$ip" 2>/dev/null && ps -o args= -p "$ip" 2>/dev/null | grep -E 'NO_EVENT|turn-.*\.prompt' >/dev/null; then
-    fail "close left an in-flight turn process running: $(ps -o pid=,pgid=,ppid=,args= -p "$ip" 2>/dev/null)"
-  fi
-done
+assert_turn_stopped "$turn_pid"
 
 set +e
 gone="$($O close opencode-contract-first --json 2>/dev/null)"
@@ -532,7 +499,17 @@ set -e
 
 # Real reap: a delegated worker idle past the threshold is collected, and the
 # untagged session beside it survives.
-second="$($O delegate contract-second --agent glm-coder --run-dir "$RUN_DIR" --json)"
+# Even a run with no output is already owned once a worker was admitted.
+set +e
+reused_empty="$($O delegate reused-empty --agent glm-coder --run-dir "$RUN_DIR" --json 2>/dev/null)"
+reused_empty_rc=$?
+set -e
+[[ "$reused_empty_rc" -eq 2 && "$reused_empty" == *'"status":"invalid_contract"'* ]] \
+  || fail 'new delegation reused an already bound run directory without output'
+cp "$RUN_DIR/brief.md" "$SECOND_RUN_DIR/brief.md"
+cp "$RUN_DIR/contract.md" "$SECOND_RUN_DIR/contract.md"
+chmod 444 "$SECOND_RUN_DIR/brief.md" "$SECOND_RUN_DIR/contract.md"
+second="$($O delegate contract-second --agent glm-coder --run-dir "$SECOND_RUN_DIR" --json)"
 [[ "$second" == *'"status":"sent"'* ]] || fail 'second delegation did not dispatch'
 # Poll instead of a fixed sleep: under load the turn can finish late enough
 # that (now - window_activity) has not yet crossed the 1s idle threshold.
@@ -551,42 +528,5 @@ PY
 ! tmux has-session -t '=opencode-contract-second' 2>/dev/null || fail 'reap did not close the idle delegated worker'
 tmux has-session -t '=opencode-empty' 2>/dev/null || fail 'reap killed an untagged session'
 
-# A stale handoff file with a current terminal binding used to run for longer
-# than --timeout because every fixed polling tick also paid interpreter startup.
-printf '# Acceptance\nA1 must pass.\n' > "$TIMEOUT_RUN_DIR/contract.md"
-printf '# Brief\nWork only in the current project.\n' > "$TIMEOUT_RUN_DIR/brief.md"
-chmod a-w "$TIMEOUT_RUN_DIR/contract.md" "$TIMEOUT_RUN_DIR/brief.md"
-timeout_delegated="$($O delegate handoff-timeout --agent glm-coder --run-dir "$TIMEOUT_RUN_DIR" --json)"
-[[ "$timeout_delegated" == *'"status":"sent"'* ]] || fail 'handoff-timeout delegation did not dispatch'
-sane_handoff="$($O handoff opencode-handoff-timeout --timeout 5 --json)"
-[[ "$sane_handoff" == *'"status":"completed_retrievable"'* ]] \
-  || fail 'handoff-timeout worker did not complete before corrupting its handoff.json'
-python3 -c 'import json,sys
-p=sys.argv[1]; o=json.load(open(p)); assert o["turn"]==1, o
-o["turn"]=99; json.dump(o, open(p,"w"))' "$TIMEOUT_RUN_DIR/handoff.json"
-
-REAL_PYTHON3="$(command -v python3)"
-SLOWDIR="$SCRATCH/slow-python3"
-mkdir -p "$SLOWDIR"
-cat > "$SLOWDIR/python3" <<SH
-#!/bin/sh
-sleep 0.6
-exec "$REAL_PYTHON3" "\$@"
-SH
-chmod +x "$SLOWDIR/python3"
-t0="$SECONDS"
-set +e
-slow_out="$(PATH="$SLOWDIR:$PATH" $O handoff opencode-handoff-timeout --timeout 2 --json)"
-slow_rc=$?
-set -e
-elapsed=$((SECONDS - t0))
-[[ "$slow_rc" -eq 4 ]] || fail "corrupted handoff did not fail typed (rc=$slow_rc)"
-[[ "$slow_out" == *'"status":"bound_not_retrievable"'* ]] \
-  || fail "expected bound_not_retrievable, got: $slow_out"
-[[ "$slow_out" == *'message_id=msg_fake'* && "$slow_out" == *'finish=stop'* ]] \
-  || fail "bound_not_retrievable detail lost terminal identity: $slow_out"
-[[ "$elapsed" -le 6 ]] \
-  || fail "o handoff exceeded its real timeout under slow validation: ${elapsed}s"
-$O close opencode-handoff-timeout --json >/dev/null
-
+bash "$ROOT/tests/o/reliability.sh"
 printf 'o-runtime: PASS\n'

@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "list",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_has": [
+   "dl-de658061",
+   "dl-0badf00d",
+   "dl-feedbeef"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/delegation-ledger.jsonl": "base64:eyJpZCI6ICJkbC1kZTY1ODA2MSIsICJ0cyI6ICIyMDI2LTEyLTI0VDEyOjAwOjAwWiIsICJydW5faWQiOiAicjEiLCAidGFza19jbGFzcyI6ICJmaXJzdC1wYXNzLWNvZGUiLCAibGFuZSI6ICJvbGwiLCAibW9kZWwiOiAiZGVlcHNlZWstdjQuMS1mbGFzaCIsICJhdHRlbXB0IjogMSwgInZlcmRpY3QiOiAicGFzcyIsICJjb3N0X2NsYXNzIjogImluY2x1ZGVkIiwgImhvc3QiOiBudWxsLCAic291cmNlIjogInJlY29yZCIsICJyZXBhaXJfcm91bmRzIjogbnVsbCwgImR1cmF0aW9uX3MiOiBudWxsLCAic3Vydml2b3JzIjogbnVsbCwgImNvc3RfdXNkIjogbnVsbCwgIm5vdGUiOiAib2sg6YAifQp7ImlkIjogImRsLTBiYWRmMDBkIiwgInRzIjogIjIwMjYtMTItMjRUMTI6MDA6MDBaIiwgInJ1bl9pZCI6ICJyMiIsICJ0YXNrX2NsYXNzIjogImZpcnN0LXBhc3MtY29kZSIsICJsYW5lIjogImNvZGV4IiwgIm1vZGVsIjogImdwdC02LWx1bmEiLCAiYXR0ZW1wdCI6IDIsICJ2ZXJkaWN0IjogImZhaWwiLCAiY29zdF9jbGFzcyI6ICJzdWJzY3JpcHRpb24iLCAiaG9zdCI6ICJ1Z2x5LWhvc3QiLCAic291cmNlIjogInJlY29yZCIsICJyZXBhaXJfcm91bmRzIjogMiwgImR1cmF0aW9uX3MiOiA2MS41LCAic3Vydml2b3JzIjogMywgImNvc3RfdXNkIjogMC40MiwgIm5vdGUiOiBudWxsfQp7ImlkIjogImRsLWZlZWRiZWVmIiwgInRzIjogIjIwMjYtMTItMDFUMTA6MDA6MDBaIiwgInJ1bl9pZCI6ICJyMyIsICJ0YXNrX2NsYXNzIjogInJldmlldyIsICJsYW5lIjogIm8iLCAibW9kZWwiOiAiZ2xtLTUuNCIsICJhdHRlbXB0IjogMSwgInZlcmRpY3QiOiAiaW5mcmEiLCAiY29zdF9jbGFzcyI6ICJpbmNsdWRlZCIsICJob3N0IjogbnVsbCwgInNvdXJjZSI6ICJpbXBvcnQiLCAicmVwYWlyX3JvdW5kcyI6IDAsICJkdXJhdGlvbl9zIjogNSwgInN1cnZpdm9ycyI6IDAsICJjb3N0X3VzZCI6IDAsICJub3RlIjogInRyYW5zcG9ydCBoYW5nIn0K"
+ },
+ "id": "delegate-ledger-keeps-invalid-utf8-01",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "bytes that are not UTF-8 inside one text field: every record is still listed",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/delegate-ledger"
+}

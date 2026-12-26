@@ -1,4 +1,4 @@
 interface:
-  display_name: "Astra Plan"
-  short_description: "Astra plans; Sol and cheap workers execute"
-  default_prompt: "Use $orchestratormaxxing:astraplan to plan this work with Astra, assign demanding implementation to Sol, and cheap-delegate the routine chunks."
+  display_name: "Astra Max Plan"
+  short_description: "Astra Max plans work for Sol and other workers"
+  default_prompt: "Use $orchestratormaxxing:astraplan to plan this work with GPT-6.3 Astra Max, assign demanding implementation to Sol, and cheap-delegate the routine chunks."

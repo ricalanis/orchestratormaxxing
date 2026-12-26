@@ -1,0 +1,30 @@
+{
+ "argv": [
+  "--check"
+ ],
+ "dirs": [
+  "home/.config/zed"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/zed/settings.json": "expand:[\"{\\\"agent\\\": \", [\"{\\\"a\\\":\", 100000], [\"}\", 100001]]"
+ },
+ "id": "zed-setup-check-deep-nesting-01",
+ "kinds": [
+  "deep-nesting"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/zed-setup"
+}

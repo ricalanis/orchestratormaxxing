@@ -273,6 +273,44 @@ class TaskRunEnvelope(unittest.TestCase):
         self.assertEqual("done", result["status"])
         self.assertEqual("completed", governance.get_run_envelope("t_verified")["status"])
 
+    def test_born_done_record_stays_done_on_report_result(self):
+        """2026-09-30 dispatcher-race regression (t_3610f473 + born-done fix).
+
+        A cron session creates an episodic briefing record born closed
+        (--initial-status done) and closes the loop with report_result after
+        delivering. The card must STAY done: routing it through route_result
+        escalates to 'review' (medium trust, autonomy NULL, no verification
+        ledger row), and the dispatcher's review lane would then spawn a
+        duplicate worker on already-delivered work — the same waste the
+        born-done fix exists to kill, one hop later.
+        """
+        conn = sqlite3.connect(self.path)
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,assignee,pool,autonomy,created_at) "
+            "VALUES ('t_born_done','AE Briefing (episodic record)','done','worker',0,NULL,0)")
+        conn.commit()
+        conn.close()
+        result = loop.report_result("t_born_done", "briefing delivered to Telegram",
+                                    True, agent="worker")
+        self.assertEqual("done", result["status"])
+        self.assertEqual("born_done", result["routed"])
+        conn = sqlite3.connect(self.path)
+        row = conn.execute(
+            "SELECT status, result, completed_at, reviewed_at FROM tasks "
+            "WHERE id = 't_born_done'").fetchone()
+        events = conn.execute(
+            "SELECT kind, payload FROM task_events WHERE task_id = 't_born_done'").fetchall()
+        conn.close()
+        self.assertEqual("done", row[0])
+        self.assertEqual("briefing delivered to Telegram", row[1])
+        self.assertIsNotNone(row[2])
+        self.assertIsNotNone(row[3])
+        kinds = [e[0] for e in events]
+        self.assertIn("result_reported", kinds)
+        self.assertNotIn("escalated_review", kinds)
+        payload = json.loads(next(e[1] for e in events if e[0] == "result_reported"))
+        self.assertEqual("born_done", payload.get("decision"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

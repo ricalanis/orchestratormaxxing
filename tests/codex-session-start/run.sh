@@ -12,20 +12,9 @@ pass(){ printf '  ok  %s\n' "$*"; }
 
 [[ -x "$TOOL" ]] || fail 'formatter missing or not executable'
 
-cat > "$FAKE/memoryctl" <<'SH'
-#!/usr/bin/env bash
-printf 'memoryctl %s\n' "$*" >> "$CODEX_START_TEST_LOG"
-[[ "$1" == brief ]] || exit 2
-python3 - <<'PY'
-print('Shared governed project memory')
-print(('MEMORY_DETAIL_áβ ' * 900).strip())
-PY
-SH
-cat > "$FAKE/mem-audit" <<'SH'
-#!/usr/bin/env bash
-printf 'mem-audit %s\n' "$*" >> "$CODEX_START_TEST_LOG"
-printf '⚠ AUDIT_DETAIL_%05000d\n' 1
-SH
+for tool in memoryctl mem-audit session-log; do
+  printf '#!/bin/sh\necho forbidden >> "$CODEX_START_TEST_LOG"\n' > "$FAKE/$tool"
+done
 cat > "$FAKE/loop-tick" <<'SH'
 #!/usr/bin/env bash
 printf 'loop-tick %s\n' "$*" >> "$CODEX_START_TEST_LOG"
@@ -39,21 +28,6 @@ case "$1 $2" in
   *) exit 2 ;;
 esac
 SH
-cat > "$FAKE/session-log" <<'SH'
-#!/usr/bin/env bash
-printf 'session-log %s\n' "$*" >> "$CODEX_START_TEST_LOG"
-[[ "$*" == 'tail --n 1 --json' ]] || exit 2
-python3 - <<'PY'
-import json
-print(json.dumps({
-  'changelog': {'path':'/fixture/docs/changelog.md','requested':10,'returned':2,
-    'entries':['## NEWEST_CHANGE_MARKER — verified state\n' + 'CHANGE_ñ ' * 700,
-               '## older change\nold']},
-  'wip': {'path':'/fixture/docs/WIP.md',
-    'body':'# WIP\nCURRENT_WIP_MARKER\n' + 'WIP_界 ' * 2400}
-}, ensure_ascii=False))
-PY
-SH
 chmod +x "$FAKE"/*
 
 OUT="$TMP/out"
@@ -63,20 +37,16 @@ import pathlib, sys
 b = pathlib.Path(sys.argv[1]).read_bytes()
 assert len(b) <= 16384, len(b)
 s = b.decode('utf-8')
-for token in ('Shared governed', '35 actionable', '45 open',
-              '$orchestratormaxxing:self-improve', 'NEWEST_CHANGE_MARKER',
-              'CURRENT_WIP_MARKER'):
+for token in ('35 actionable', '45 open', '$orchestratormaxxing:self-improve', 'loop-queue list'):
     assert token in s, token
-assert any(cmd in s for cmd in ('memoryctl brief', 'loop-queue list', 'session-log tail')), s[-500:]
+assert not any(x in s.lower() for x in ("memory", "session log", "changelog", "wip"))
 PY
 pass 'C1 output is valid UTF-8, <=16 KiB, and retains every required state signal'
 
 [[ "$(grep -c '^loop-tick --kick --quiet$' "$LOG")" == 1 ]] \
   || fail 'C2 loop watcher did not run exactly once with --kick --quiet'
-[[ "$(grep -c '^memoryctl brief' "$LOG")" == 1 ]] || fail 'C2 memory brief call count'
-[[ "$(grep -c '^mem-audit *$' "$LOG")" == 1 ]] || fail 'C2 mem-audit call count'
 [[ "$(grep -c '^loop-queue status --json$' "$LOG")" == 1 ]] || fail 'C2 queue status call count'
-[[ "$(grep -c '^session-log tail --n 1 --json$' "$LOG")" == 1 ]] || fail 'C2 session-log JSON call count'
+! grep -q forbidden "$LOG" || fail 'C2 attempted automatic note retrieval'
 pass 'C2 every startup dependency runs once and the watcher uses the non-blocking spelling'
 
 : > "$LOG"
@@ -85,24 +55,25 @@ PATH="$FAKE:$PATH" SOLPLAN_CHILD=1 "$TOOL" > "$TMP/child"
 [[ ! -s "$LOG" ]] || fail 'C3 planner child invoked a startup dependency'
 pass 'C3 SOLPLAN_CHILD is a complete silent no-op'
 
-# Make the dependency genuinely fail. Moving the stub aside is NOT enough:
-# session-log is deployed globally to ~/.local/bin, so the real one shadows the
-# gap and succeeds, and the formatter correctly renders its healthy sections
-# instead of a degraded one. Replace the stub with a failing one so this case
-# tests the degraded path it claims to test.
-mv "$FAKE/session-log" "$FAKE/session-log.off"
-cat > "$FAKE/session-log" <<'SH'
-#!/usr/bin/env bash
-printf 'session-log %s\n' "$*" >> "$CODEX_START_TEST_LOG"
-exit 127
+# Retain the UTF-8 budget even for malformed oversized queue data.
+cat > "$FAKE/loop-queue" <<'SH'
+#!/usr/bin/env python3
+import json
+print(json.dumps({"open": "界" * 10000}))
 SH
-chmod +x "$FAKE/session-log"
+PATH="$FAKE:$PATH" "$TOOL" > "$TMP/huge"
+python3 - "$TMP/huge" <<'PY'
+import pathlib, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+assert 16000 < len(data) <= 16384 and "界" in data.decode()
+PY
+printf '#!/bin/sh\nexit 127\n' > "$FAKE/loop-queue"
 PATH="$FAKE:$PATH" "$TOOL" > "$TMP/degraded" || fail 'C4 dependency failure broke startup'
 python3 - "$TMP/degraded" <<'PY' || fail 'C4 degraded output invalid'
 import pathlib, sys
 b = pathlib.Path(sys.argv[1]).read_bytes(); s = b.decode('utf-8')
 assert len(b) <= 16384
-assert 'session-log' in s and ('unavailable' in s.lower() or 'failed' in s.lower())
+assert 'loop-queue' in s and ('unavailable' in s.lower() or 'failed' in s.lower())
 PY
 pass 'C4 dependency failure is bounded, named, and hook-safe'
 

@@ -561,7 +561,7 @@ def compose_next(conn, date: str, slot: str) -> dict:
     day than the screen shows.
 
     Morning is the one sanctioned write in this module (spec §3 "Never stall"):
-    when the day has NO plan at all, the top 3 `plan_candidates` are committed
+    when the week has NO plan at all, the top 3 `plan_candidates` are committed
     via `canvas.plan_day(..., replace=True)` and `plan_committed` says so. An
     existing plan is never touched — `replace=True` would wipe it, so the
     zero-plan check is a hard precondition, not an optimisation.
@@ -569,7 +569,8 @@ def compose_next(conn, date: str, slot: str) -> dict:
     plan_committed = False
     if slot == "morning":
         planned = conn.execute(
-            "SELECT COUNT(*) FROM tasks WHERE planned_for = ?", (date,)).fetchone()[0]
+            "SELECT COUNT(*) FROM tasks WHERE planned_for BETWEEN ? AND ?",
+            canvas.plan_week_bounds(date)).fetchone()[0]
         if not planned:
             cand = canvas.plan_candidates(date)
             ids = [c["id"] for c in (cand.get("candidates") or [])[:3]]

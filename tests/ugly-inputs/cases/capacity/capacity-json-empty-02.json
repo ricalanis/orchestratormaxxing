@@ -1,0 +1,31 @@
+{
+ "argv": [
+  "--json",
+  "--url",
+  "http://127.0.0.1:{PORT}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "codex-reply.txt": "{\"id\": {ID}, \"result\": {\"rateLimits\": {\"limitId\": \"codex\", \"limitName\": null, \"primary\": {\"usedPercent\": 69, \"windowDurationMins\": 10080, \"resetsAt\": 1766900000}, \"secondary\": {\"usedPercent\": 12, \"windowDurationMins\": 300, \"resetsAt\": 1766600000}}}}"
+ },
+ "id": "capacity-json-empty-02",
+ "kinds": [
+  "empty"
+ ],
+ "note": "Hermes answers 404",
+ "origin": "synthetic",
+ "serve": {},
+ "stdin": "",
+ "surface": "bin/capacity"
+}

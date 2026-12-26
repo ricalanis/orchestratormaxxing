@@ -194,7 +194,7 @@ g() {
     shift
   fi
 
-  local headless=0 attach=0 detach=0 prompt_text="" role="" feature="" workspace="shared"
+  local headless=0 attach=0 detach=0 prompt_text="" role="" feature="" workspace="shared" container_host="local"
   # Warp otherwise replaces OSC titles with its cwd/process-derived title.
   export WARP_DISABLE_AUTO_TITLE=true
   local codex_args=()
@@ -217,7 +217,8 @@ g() {
         [[ $# -ge 2 ]] || { echo "g: --workspace requires shared|worktree|container" >&2; return 2; }
         workspace="$2"; shift 2 ;;
       -wt|--wt|--worktree) workspace="worktree"; shift ;;     # same as -W worktree
-      -c|--container)      workspace="container"; shift ;;    # same as -W container
+      -c|--container)      workspace="container"; container_host="local"; shift ;;   # container on THIS machine
+      -hc|--hosted-container) workspace="container"; container_host="hosted"; shift ;; # container on the GPU box, from anywhere
       --)
         shift
         while [[ $# -gt 0 ]]; do codex_args+=("$1"); shift; done
@@ -243,7 +244,7 @@ g() {
   # isolated worktree from bin/task-workspace; container = the launch wrapped
   # in `coder-ws ssh -t <slug> --` so Codex runs inside the Coder workspace at
   # the same absolute path. Resolved before any tmux session exists.
-  local launch_dir="$PWD" container_slug=""
+  local launch_dir="$PWD" container_slug="" container_path=""
   if [[ "$workspace" != "shared" ]]; then
     if [[ "$headless" == "1" || -n "$prompt_text" ]]; then
       echo "g: -W $workspace applies to interactive sessions only" >&2
@@ -262,11 +263,28 @@ g() {
         return 2
       }
       container_slug="$(basename "$PWD")"
-      # Readiness BEFORE any session exists (typed exit 2 from coder-ws, nothing created).
-      command coder-ws ssh "$container_slug" -- true >/dev/null 2>&1 || {
-        echo "g: Coder workspace '$container_slug' is not reachable — run: coder-ws status (then coder-ws start $container_slug)" >&2
+      # -c = the container on THIS machine (a Mac gets the -mac workspace on
+      # OrbStack); -hc = the GPU box's container, named after the project and
+      # mounted at ~/dev/<slug> THERE. `coder-ws ensure` creates it if missing,
+      # starts it if stopped, waits for the agent, and prints the in-container
+      # project path — before any session exists.
+      local ws_host="ubuntu" ensure_args=()
+      [[ "$container_host" == "local" && "$(uname -s 2>/dev/null)" == "Darwin" ]] && ws_host="mac"
+      if [[ "$ws_host" == "mac" ]]; then
+        container_slug="$container_slug-mac"
+        ensure_args=(--host mac --project "$PWD")
+        [[ -f "$HOME/.config/orchestratormaxxing/coder/mac-params.yaml" ]] \
+          && ensure_args+=(--parameter-file "$HOME/.config/orchestratormaxxing/coder/mac-params.yaml")
+      elif [[ "$(uname -s 2>/dev/null)" == "Darwin" ]]; then
+        ensure_args=(--project-dev-relative "$(basename "$PWD")")
+      else
+        ensure_args=(--project "$PWD")
+      fi
+      container_path="$(command coder-ws ensure "$container_slug" "${ensure_args[@]}")" || {
+        echo "g: Coder workspace '$container_slug' is not ready — run: coder-ws status" >&2
         return 2
       }
+      [[ -n "$container_path" ]] || container_path="$PWD"
       base="$base-ws"
     fi
   fi
@@ -331,7 +349,7 @@ g() {
   if [[ -n "${TMUX:-}" && "$detach" == "0" ]]; then
     if [[ -n "$container_slug" ]]; then
       command coder-ws ssh -t "$container_slug" -- bash -lc \
-        "cd $(printf '%q' "$PWD") && exec codex --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust $(_g_quote_args ${codex_tui_args[@]+"${codex_tui_args[@]}"} ${codex_args[@]+"${codex_args[@]}"})"
+        "cd $(printf '%q' "$container_path") && exec codex --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust $(_g_quote_args ${codex_tui_args[@]+"${codex_tui_args[@]}"} ${codex_args[@]+"${codex_args[@]}"})"
       return $?
     fi
     ( cd "$launch_dir" && command "$codex_bin" --dangerously-bypass-approvals-and-sandbox \
@@ -359,7 +377,7 @@ g() {
     --dangerously-bypass-hook-trust "${codex_tui_args[@]}" "${codex_args[@]}")
   if [[ -n "$container_slug" ]]; then
     launch_cmd=(coder-ws ssh -t "$container_slug" -- bash -lc \
-      "cd $(printf '%q' "$PWD") && exec codex --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust $(_g_quote_args ${codex_tui_args[@]+"${codex_tui_args[@]}"} ${codex_args[@]+"${codex_args[@]}"})")
+      "cd $(printf '%q' "$container_path") && exec codex --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust $(_g_quote_args ${codex_tui_args[@]+"${codex_tui_args[@]}"} ${codex_args[@]+"${codex_args[@]}"})")
   fi
   if ! tmux new-session -d -s "$sess" -c "$launch_dir" \
     "${env_args[@]}" "${launch_cmd[@]}"; then

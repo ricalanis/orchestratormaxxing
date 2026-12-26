@@ -1,0 +1,29 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "{\"n\": 1, \"method\": \"PATCH\", \"status\": 422, \"rules\": [\"string_type\"]}",
+   "{\"n\": 2, \"method\": \"PATCH\", \"status\": 422, \"rules\": [\"string_type\"]}",
+   "{\"n\": 3, \"method\": \"PATCH\", \"status\": 422, \"rules\": [\"string_type\"]}",
+   "{\"n\": 4, \"method\": \"PATCH\", \"status\": 422, \"rules\": [\"string_type\"]}"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-rejected-nan-infinity-01",
+ "kinds": [
+  "nan-infinity"
+ ],
+ "note": "title is not a string: three non-finite numbers and, as the control, a list",
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"{\\\"title\\\": NaN}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"PATCH\", \"path\": \"/api/tasks/t_missing\"}\n{\"body\": \"{\\\"title\\\": Infinity}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"PATCH\", \"path\": \"/api/tasks/t_missing\"}\n{\"body\": \"{\\\"title\\\": -Infinity}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"PATCH\", \"path\": \"/api/tasks/t_missing\"}\n{\"body\": \"{\\\"title\\\": [1]}\", \"headers\": {\"Content-Type\": \"application/json\"}, \"method\": \"PATCH\", \"path\": \"/api/tasks/t_missing\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

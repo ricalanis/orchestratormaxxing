@@ -1,51 +1,45 @@
 #!/usr/bin/env python3
 """
-oll — one-shot worker call to an Ollama Cloud model (OpenAI-compatible).
-
-The "worker" primitive for the orchestrator pattern: Claude (the orchestrator)
-delegates a well-scoped task to a cheap/strong Ollama Cloud model via this CLI,
-keeping Opus budget and rate limits for orchestration + verification.
+oll — response-only worker calls. Volume uses OpenCode Go. Other profiles
+use Ollama Cloud. A prompt never selects a model implicitly by its content.
 
 Usage:
-    bin/oll "summarize this" --model gpt-oss:120b
-    cat file.py | bin/oll "review for bugs" --model glm-5.3
+    cat file.py | bin/oll "review for bugs" --reasoning
     bin/oll "summarize this"
-    bin/oll "design the architecture" --reasoning
 
-Reads the key from OpenCode's auth store (~/.local/share/opencode/auth.json,
-provider "ollama-cloud") — single source of truth, no secret here.
+OpenCode handles its own login. Only Ollama calls read the Ollama key.
 """
-import argparse, json, math, os, select, ssl, sys, urllib.request, urllib.error
+import argparse, json, math, os, runpy, select, shutil, ssl, subprocess, sys, tempfile
+import urllib.request, urllib.error
+from pathlib import Path
 
 AUTH_JSON = os.path.expanduser("~/.local/share/opencode/auth.json")
 URL = "https://ollama.com/v1/chat/completions"
-DEFAULT_MODEL = "deepseek-v4-flash:0731"
-REASONING_MODEL = "glm-5.3"
-NORMAL_WORKER_MODELS = (
-    "deepseek-v4-flash:0731",
-    "glm-5.3",
-    "kimi-k3",
-    "kimi-k2.7-code",
-    "qwen3.5:397b",
-)
-# One topology-independent matrix for workspace-capable OpenCode sessions.
-# `oll` remains response-only; `o delegate --profile ...` consumes this policy
-# and supplies the tools, persistence, contract gate, and closeable lifecycle.
+DEFAULT_MODEL = "opencode-go/muse-ember-1.1"
+OLLAMA_DEFAULT_MODEL = "deepseek-v4.1-flash:1214"
+REASONING_MODEL = LONG_HORIZON_MODEL = OLLAMA_DEFAULT_MODEL
+NORMAL_WORKER_MODELS = (DEFAULT_MODEL, OLLAMA_DEFAULT_MODEL)
+OLLAMA_WORKER_MODELS = tuple(m for m in NORMAL_WORKER_MODELS if "/" not in m)
+
+# Keep profile names in receipts even when several profiles share a worker.
 STATEFUL_ROUTES = {
-    "volume": {"agent": "deepseekv4-coder", "model": "deepseek-v4-flash:0731"},
-    "reasoning": {"agent": "glm-coder", "model": "glm-5.3"},
-    "bounded-code": {"agent": "kimi-coder", "model": "kimi-k2.7-code"},
-    "long-horizon": {"agent": "kimi-k3-coder", "model": "kimi-k3"},
-    "general": {"agent": "qwen-coder", "model": "qwen3.5:397b"},
-    "long-context": {"agent": "minimax-coder", "model": "minimax-m3"},
-    "planning": {"agent": "kimiplan", "model": "kimi-k3"},
+    "volume": {"agent": "ember-coder", "model": DEFAULT_MODEL},
+    "general": {"agent": "ember-coder", "model": DEFAULT_MODEL},
+    "reasoning": {"agent": "deepseekv4-coder", "model": REASONING_MODEL},
+    "bounded-code": {"agent": "deepseekv4-coder", "model": OLLAMA_DEFAULT_MODEL},
+    "long-context": {"agent": "deepseekv4-coder", "model": OLLAMA_DEFAULT_MODEL},
+    "long-horizon": {"agent": "deepseekv4-coder", "model": LONG_HORIZON_MODEL},
 }
-STATEFUL_AGENT_ALIASES = {"oplanner": "kimiplan"}
+STATEFUL_AGENT_ALIASES = {
+    "kimi-k3-coder": "long-horizon",
+    "glm-coder": "reasoning", "kimi-coder": "bounded-code",
+    "qwen-coder": "general", "minimax-coder": "long-context",
+}
 
 # Usage-class ceiling per role — the mechanical form of a rule this harness had
 # only in prose, and lost. knowledge/opencode-first-class-2026-08-11.md recorded
 # that deepseek-v4-pro "is included but Extra-High usage -> reserved for
-# low-volume reasoning (the oplanner), never routine fanout". Eight days later
+# low-volume reasoning, never routine fanout". Eight days later
 # commit a7e7a7b9 made it the routine-fanout default, describing it as "medium
 # usage" — a wrong label that no check could contradict, so the pool billed at
 # the top tier for a week (lq-faefaa8c).
@@ -61,7 +55,6 @@ ROLE_USAGE_CEILING = {
     "reasoning":     "High Usage",        # explicit escalation only
     "long-context":  "High Usage",        # selected by context need
     "long-horizon":  "Extra High Usage",  # capability-selected, deliberately rare
-    "planning":      "Extra High Usage",  # one read-only call per plan
 }
 USAGE_ORDER = ("Low Usage", "Medium Usage", "High Usage", "Extra High Usage")
 
@@ -95,6 +88,10 @@ def usage_policy_violations(catalog, default_model=None):
         if (role, model) in seen:
             continue
         seen.add((role, model))
+        # Go has a separate quota and no Ollama usage classes. Only this
+        # exact Go pin is authorized for bulk work. Unknown pins still fail.
+        if model == DEFAULT_MODEL and model.startswith("opencode-go/") and role in ("volume", "general"):
+            continue
         ceiling = ROLE_USAGE_CEILING.get(role)
         if ceiling is None:
             continue
@@ -110,29 +107,105 @@ def usage_policy_violations(catalog, default_model=None):
     return sorted(out, key=lambda v: (-v.get("excess", 0), v["role"]))
 
 
+def pinned_models(default_model=None):
+    """Every model this file pins, mapped to the sorted roles that pin it."""
+    pins = {}
+    def pin(model, role):
+        pins.setdefault(model, set()).add(role)
+    pin(default_model or DEFAULT_MODEL, "default")
+    pin(REASONING_MODEL, "reasoning-default")
+    for model in NORMAL_WORKER_MODELS:
+        pin(model, "fanout-pool")
+    for role, row in STATEFUL_ROUTES.items():
+        pin(row["model"], role)
+    # model_policy_error tells the caller "use <replacement>" — advice is a pin
+    # too: a retired replacement turns every legacy-name correction into a 410.
+    for model in LEGACY_MODEL_REPLACEMENTS.values():
+        pin(model, "legacy-replacement")
+    return {m: sorted(r) for m, r in pins.items()}
+
+
+def retired_pinned_models(catalog, default_model=None):
+    """Ollama pins absent from the catalog's `live_ids`, as (model, roles).
+
+    Reads `live_ids`, never `models`: `models` keeps a retired id's published
+    facts, so a check against it stays green after the provider answers 410 —
+    which is how qwen3.5:397b and deepseek-v4-flash:0731 retired on 2026-09-25
+    with harness-verify green (lq-eac5ad89). None when `live_ids` is absent,
+    not a list, or empty: "could not tell" is neither "all retired" nor "fine".
+    """
+    live = (catalog or {}).get("live_ids")
+    if not isinstance(live, list) or not live:
+        return None
+    live = set(live)
+    return sorted((m, roles) for m, roles in pinned_models(default_model).items()
+                  if not m.startswith("opencode-go/") and m not in live)
+
+
 def load_model_catalog(path=None):
     """Read bin/model-catalog's cache; None when absent (callers must not guess)."""
-    path = path or os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "knowledge", "model-catalog.json")
+    source = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "knowledge", "model-catalog.json")
+    path = path or os.environ.get("OLL_MODEL_CATALOG") or (
+        source if os.path.isfile(source) else os.path.expanduser(
+            "~/.config/orchestratormaxxing/model-catalog.json"))
     try:
         return json.load(open(path))
     except Exception:
         return None
 
 
-LEGACY_MODEL_REPLACEMENTS = {
-    "glm-4.7": "glm-5.3",
-    "glm-5": "glm-5.3",
-    "glm-5.1": "glm-5.3",
-    "glm-5.2": "glm-5.3",
-    "kimi-k2.5": "kimi-k2.7-code",
-    "kimi-k2.6": "kimi-k2.7-code",
-    "kimi-k2-thinking": "kimi-k2.7-code",
-    "qwen3-coder-next": "qwen3.5:397b",
-    "qwen3-coder:480b": "qwen3.5:397b",
-    "qwen3-vl:235b": "qwen3.5:397b",
-}
+def go_dispatch_status(model):
+    """Use the same native catalog and binary as the actual Go worker."""
+    binary = (os.getenv("OPENCODE_BIN") or shutil.which("opencode")
+              or str(Path.home() / ".opencode/bin/opencode"))
+    try:
+        result = subprocess.run([binary, "models", "--standalone"], capture_output=True,
+                                stdin=subprocess.DEVNULL, text=True, timeout=15)
+        if result.returncode and "standalone" in result.stderr:
+            result = subprocess.run([binary, "models"], capture_output=True,
+                                    stdin=subprocess.DEVNULL, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return "catalog_unavailable"
+    ids = {line.strip() for line in result.stdout.splitlines() if line.startswith("opencode-go/")}
+    if result.returncode or not ids:
+        return "catalog_unavailable"
+    return "available" if model in ids else "unavailable"
+
+
+def model_dispatch_status(model, catalog=None):
+    """Provider-specific preflight. Route inspection remains pure configuration.
+
+    Old published facts are retained in `models`; only fresh `live_ids` prove
+    availability. Never convert absent/unreadable/stale evidence into retirement.
+    """
+    if model.startswith("opencode-go/"):
+        return go_dispatch_status(model)
+    catalog = load_model_catalog() if catalog is None else catalog
+    if not isinstance(catalog, dict):
+        return "catalog_unavailable"
+    try:
+        policy = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model-catalog"))
+        age = policy["cache_age_days"](catalog)
+        limit = policy["CATALOG_STALE_DAYS"]
+    except (OSError, KeyError, TypeError, ValueError):
+        return "catalog_unavailable"
+    if age is None:
+        return "catalog_unavailable"
+    if age > limit:
+        return "catalog_stale"
+    live = catalog.get("live_ids")
+    if not isinstance(live, list) or not live or not all(isinstance(x, str) for x in live):
+        return "catalog_unavailable"
+    return "available" if model.removeprefix("ollama-cloud/") in live else "unavailable"
+
+
+LEGACY_MODEL_REPLACEMENTS = dict.fromkeys((
+    "deepseek-v4-flash:0731", "qwen3.5:397b", "glm-4.7",
+    "glm-5", "glm-5.1", "glm-5.2",
+    "kimi-k2.5", "kimi-k2.6", "kimi-k2-thinking",
+    "qwen3-coder-next", "qwen3-coder:480b", "qwen3-vl:235b",
+), OLLAMA_DEFAULT_MODEL)
 
 
 # The provider's ACTUAL accepted set, quoted from its own 400:
@@ -249,10 +322,11 @@ def resolve_stateful_route(profile):
 
 def resolve_stateful_agent(agent):
     """Resolve a harness-owned agent to its canonical profile and model."""
-    canonical = STATEFUL_AGENT_ALIASES.get(agent, agent)
+    if agent in STATEFUL_AGENT_ALIASES:
+        return resolve_stateful_route(STATEFUL_AGENT_ALIASES[agent])
     for profile, row in STATEFUL_ROUTES.items():
-        if row["agent"] == canonical:
-            return {"profile": profile, "agent": canonical, "model": row["model"]}
+        if row["agent"] == agent:
+            return {"profile": profile, "agent": agent, "model": row["model"]}
     raise KeyError(agent)
 
 
@@ -342,20 +416,71 @@ def load_key():
     return key
 
 
+def scorecard_api():
+    return runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "delegate-ledger"))["scorecard_api"]()
+
+
+def go_answer(args, user):
+    """Run a single isolated, tool-less turn through the existing OpenCode transport."""
+    provider, model = args.model.split("/", 1)
+    agent = "volume-answer"
+    cfg = {
+        "agent": {agent: {"mode": "primary", "model": args.model,
+                          "description": "Response-only worker", "prompt": args.system,
+                          "temperature": args.temperature,
+                          "tools": {"*": False}, "permission": {"*": "deny"}}},
+        "provider": {provider: {"models": {model: {"limit": {"context": 1048576,
+                                                              "output": args.max_tokens}}}}},
+    }
+    tools = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "opencode.json"
+        config.write_text(json.dumps(cfg))
+        env = dict(os.environ, OPENCODE_CONFIG=str(config), OPENCODE_CONFIG_DIR=tmp,
+                   XDG_CONFIG_HOME=tmp, OPENCODE_DISABLE_PROJECT_CONFIG="1",
+                   OPENCODE_DISABLE_CLAUDE_CODE="1", DELEGATE_EXECUTION_MODEL=args.model,
+                   OLL_REPORT_USAGE="1",
+                   PATH=str(tools) + os.pathsep + os.environ.get("PATH", os.defpath))
+        env.pop("OPENCODE_CONFIG_CONTENT", None)
+        for key in ("DELEGATE_RUN_DIR", "DELEGATE_SCORECARD_POLICY"):
+            if env.get(key):
+                env[key] = os.path.abspath(env[key])
+        if os.sep in env.get("OPENCODE_BIN", ""):
+            env["OPENCODE_BIN"] = os.path.abspath(env["OPENCODE_BIN"])
+        # occ validates admission and opencode-compat binds the exact model
+        # and measures the turn. Do not charge a second Ollama attempt here.
+        # Keep user data off argv and preserve the same input limit as the
+        # Ollama route, even for multibyte text larger than one argv item.
+        result = subprocess.run([tools / "occ", "Answer the following request.",
+                                 "--agent", agent, "--final-output", "--timeout", "120",
+                                 "--retries", "0"], env=env, cwd=tmp, input=user.encode())
+        if result.returncode:
+            sys.stderr.write(f"ERROR: {args.model} failed (exit {result.returncode}). Check OpenCode Go login and quota.\n")
+        return result.returncode
+
+
 def main():
-    p = argparse.ArgumentParser(description="One-shot Ollama Cloud worker call")
+    p = argparse.ArgumentParser(description="One-shot OpenCode Go or Ollama Cloud worker call")
     p.add_argument("prompt", nargs="?", help="task prompt (omit to read all of stdin as the prompt)")
     route = p.add_mutually_exclusive_group()
-    route.add_argument("--model", help=f"ollama-cloud model id (default {DEFAULT_MODEL})")
+    route.add_argument("--model", help=f"Ollama id or {DEFAULT_MODEL} (default)")
     route.add_argument("--reasoning", action="store_true",
                        help=f"route explicitly to {REASONING_MODEL} for complex reasoning")
     inspect = p.add_mutually_exclusive_group()
+    inspect.add_argument("--ollama-default", action="store_true",
+                         help="print the native model for explicitly Ollama-only clients")
     inspect.add_argument("--route-profile", metavar="PROFILE",
                          help="print the canonical stateful OpenCode route; no auth/network")
     inspect.add_argument("--route-agent", metavar="AGENT",
                          help="print the canonical route for a harness-owned agent")
     inspect.add_argument("--check-model", metavar="MODEL",
                          help="check legacy-model policy without auth/network")
+    inspect.add_argument("--check-available-model", metavar="MODEL",
+                         help="check the provider catalog before dispatch without sending a prompt")
+    inspect.add_argument("--check-effort", metavar="LEVEL",
+                         help="print the canonical reasoning effort or exit 2; no "
+                              "auth/network. The one validator `o delegate --effort` "
+                              "shells to, so the closed set is never re-declared")
     p.add_argument("--json", action="store_true",
                    help="emit machine-readable JSON for route inspection")
     p.add_argument("--system", default="You are a focused worker. Do exactly the task and return only the result.",
@@ -394,9 +519,34 @@ def main():
     # Route inspection is argument-only and must be judged on what the USER
     # passed, so it runs before select_model() fills in a default model —
     # otherwise every inspection call looks like "a model was selected".
-    if args.route_profile or args.route_agent or args.check_model:
+    if args.ollama_default or args.route_profile or args.route_agent or args.check_model or args.check_effort or args.check_available_model:
         if args.prompt or args.model or args.reasoning:
             p.error("route inspection cannot be combined with a prompt or model selection")
+        if args.ollama_default:
+            print(json.dumps({"model": OLLAMA_DEFAULT_MODEL}) if args.json else OLLAMA_DEFAULT_MODEL)
+            return 0
+        if args.check_effort:
+            # Only the closed wire set: 'default' means "send nothing", which a
+            # caller expresses by omitting --effort, not by passing a token.
+            try:
+                result = {"effort": normalize_effort(args.check_effort, source="--check-effort")}
+            except ValueError as ex:
+                sys.stderr.write(f"ERROR: {ex}\n")
+                return 2
+            if result["effort"] is None:
+                sys.stderr.write("ERROR: empty --check-effort\n")
+                return 2
+            print(json.dumps(result, separators=(",", ":")) if args.json else result["effort"])
+            return 0
+        if args.check_available_model:
+            status = model_dispatch_status(args.check_available_model)
+            result = {"model": args.check_available_model, "status": status}
+            if args.json:
+                print(json.dumps(result, separators=(",", ":")))
+            elif status != "available":
+                command = "opencode models" if args.check_available_model.startswith("opencode-go/") else "model-catalog refresh"
+                sys.stderr.write(f"ERROR: {args.check_available_model}: {status}. Check with {command}.\n")
+            return 0 if status == "available" else 3
         if args.route_profile:
             try:
                 result = resolve_stateful_route(args.route_profile)
@@ -471,35 +621,59 @@ def main():
                 f"use --allow-oversize or OLL_ALLOW_OVERSIZE=1 to proceed\n")
             sys.exit(2)
 
+    if args.model.startswith("opencode-go/"):
+        if args.model != DEFAULT_MODEL:
+            p.error(f"unsupported Go worker {args.model!r}, expected {DEFAULT_MODEL}")
+        if effort is not None:
+            p.error("--effort is measured only for Ollama Cloud. Use --effort default for Go.")
+        status = model_dispatch_status(args.model)
+        if status != "available":
+            sys.stderr.write(f"ERROR: {args.model}: {status}. Check opencode models and Go login. No request sent.\n")
+            return 3
+        return go_answer(args, user)
+
+    if not args.allow_legacy_model:
+        status = model_dispatch_status(args.model)
+        if status != "available":
+            sys.stderr.write(f"ERROR: {args.model}: {status}; run model-catalog refresh, then choose an available route (no model call made)\n")
+            return 3
+
     payload = build_payload(
         model=args.model, system=args.system, user=user,
         max_tokens=args.max_tokens, temperature=args.temperature, effort=effort,
     )
-    req = urllib.request.Request(URL, data=json.dumps(payload).encode(),
-                                 headers={"Content-Type": "application/json",
-                                          "Authorization": f"Bearer {load_key()}"})
+    api = scorecard_api()
     try:
-        with urllib.request.urlopen(req, timeout=300, context=ssl_ctx()) as r:
-            data = json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        sys.exit(f"HTTP {e.code}: {e.read().decode()[:300]}")
-    except urllib.error.URLError as e:
-        sys.exit(f"Network error: {e.reason}")
+        with api.Attempt("oll", args.model) as attempt:
+            req = urllib.request.Request(URL, data=json.dumps(payload).encode(),
+                                         headers={"Content-Type": "application/json",
+                                                  "Authorization": f"Bearer {load_key()}"})
+            try:
+                with urllib.request.urlopen(req, timeout=attempt.timeout(300), context=ssl_ctx()) as r:
+                    data = json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                sys.exit(f"HTTP {e.code}: {e.read().decode()[:300]}")
+            except urllib.error.URLError as e:
+                sys.exit(f"Network error: {e.reason}")
 
-    msg = normalize_response_content(data["choices"][0]["message"]["content"])
-    usage = data.get("usage", {})
-    sys.stderr.write(f"[{args.model} | in {usage.get('prompt_tokens','?')} / out {usage.get('completion_tokens','?')} tok]\n")
-    _log_usage(args.model, usage)
-    if msg is None:
-        sys.stderr.write(
-            "ERROR: provider_empty — completion contained no assistant text. "
-            "On a thinking model this usually means the reasoning consumed the "
-            "whole budget: try --effort low (or none) first, which is far cheaper "
-            "than raising --max-tokens; then split the task.\n"
-        )
-        return 65
-    print(msg)
-    return 0
+            msg = normalize_response_content(data["choices"][0]["message"]["content"])
+            usage = data.get("usage", {})
+            sys.stderr.write(f"[{args.model} | in {usage.get('prompt_tokens','?')} / out {usage.get('completion_tokens','?')} tok]\n")
+            _log_usage(args.model, usage)
+            attempt.complete(usage, status="infra" if msg is None else "completed")
+            if msg is None:
+                sys.stderr.write(
+                    "ERROR: provider_empty — completion contained no assistant text. "
+                    "On a thinking model this usually means the reasoning consumed the "
+                    "whole budget: try --effort low (or none) first, which is far cheaper "
+                    "than raising --max-tokens; then split the task.\n"
+                )
+                return 65
+            print(msg)
+            return 0
+    except (api.Refused, OSError, ValueError) as ex:
+        sys.stderr.write(f"scorecard refused: {ex}\n")
+        return 3
 
 
 def _log_usage(model, usage):

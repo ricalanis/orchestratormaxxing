@@ -73,20 +73,20 @@
     <rect x="64" y="414" width="237" height="88" rx="10" fill="#18212f" stroke="#25313f"/><line x1="74" y1="415" x2="291" y2="415" stroke="#7fa8d8" stroke-width="2"/>
     <text class="m ink" x="78" y="437" font-size="14" font-weight="600">Claude Code</text>
     <text class="m c-host" x="287" y="435" font-size="9.5" text-anchor="end" letter-spacing="1">c</text>
-    <text class="dim" x="78" y="459" font-size="11.5">Opus 4.8 host.</text>
+    <text class="dim" x="78" y="459" font-size="11.5">Opus host.</text>
     <text class="dim" x="78" y="475" font-size="11.5">Plans w/ Fable, builds w/ Opus.</text>
 
     <rect x="317" y="414" width="237" height="88" rx="10" fill="#18212f" stroke="#25313f"/><line x1="327" y1="415" x2="544" y2="415" stroke="#7fa8d8" stroke-width="2"/>
     <text class="m ink" x="331" y="437" font-size="14" font-weight="600">Codex</text>
     <text class="m c-host" x="540" y="435" font-size="9.5" text-anchor="end" letter-spacing="1">g</text>
-    <text class="dim" x="331" y="459" font-size="11.5">GPT-5.6 host.</text>
+    <text class="dim" x="331" y="459" font-size="11.5">Astra Max plans, Sol builds.</text>
     <text class="dim" x="331" y="475" font-size="11.5">Same doctrine, opt-in autonomy.</text>
 
     <rect x="570" y="414" width="237" height="88" rx="10" fill="#18212f" stroke="#25313f"/><line x1="580" y1="415" x2="797" y2="415" stroke="#7fa8d8" stroke-width="2"/>
     <text class="m ink" x="584" y="437" font-size="14" font-weight="600">OpenCode</text>
     <text class="m c-host" x="793" y="435" font-size="9.5" text-anchor="end" letter-spacing="1">TUI</text>
-    <text class="dim" x="584" y="459" font-size="11.5">kimi-coder · glm-coder.</text>
-    <text class="dim" x="584" y="475" font-size="11.5">Heavy code on Ollama Cloud.</text>
+    <text class="dim" x="584" y="459" font-size="11.5">Muse Ember 1.1 · DeepSeek Flash 1214.</text>
+    <text class="dim" x="584" y="475" font-size="11.5">OpenCode Go and Ollama Cloud.</text>
 
     <rect x="823" y="414" width="237" height="88" rx="10" fill="#18212f" stroke="#25313f"/><line x1="833" y1="415" x2="1050" y2="415" stroke="#7fa8d8" stroke-width="2"/>
     <text class="m ink" x="837" y="437" font-size="14" font-weight="600">Warp</text>
@@ -105,22 +105,22 @@
   <rect x="40" y="578" width="3" height="172" rx="2" fill="#f0a24c"/>
   <text class="m c-orch" x="64" y="600" font-size="12" font-weight="600">B</text>
   <text class="m ink" x="84" y="600" font-size="16" font-weight="600">Frontier orchestrators — plan · route · verify · sign off</text>
-  <text class="dim" x="64" y="622" font-size="12.5">The scarce, expensive brains: they own contracts, cross-file architecture, and final merge. Planning is delegated to a <tspan class="ink" font-style="italic">different</tspan> model, then the root session builds it.</text>
+  <text class="dim" x="64" y="622" font-size="12.5">The primary session owns contracts, architecture and the final merge. A read-only planner proposes a plan for review.</text>
 
   <g>
     <rect x="64" y="638" width="490" height="112" rx="10" fill="#18212f" stroke="#25313f"/><line x1="74" y1="639" x2="544" y2="639" stroke="#f0a24c" stroke-width="2"/>
-    <text class="m ink" x="78" y="662" font-size="14" font-weight="600">Claude Opus 4.8</text>
+    <text class="m ink" x="78" y="662" font-size="14" font-weight="600">Claude Opus</text>
     <text class="m c-orch" x="540" y="660" font-size="9.5" text-anchor="end" letter-spacing="1">CONDUCTOR</text>
     <text class="dim" x="78" y="684" font-size="11.5">Orchestrates + verifies. Design step → a read-only</text>
     <text class="dim" x="78" y="700" font-size="11.5">fable-planner; Opus reviews the plan &amp; implements it.</text>
     <text class="m c-orch" x="78" y="732" font-size="10.5">/fableplan   /fanout   /ideas   /self-improve</text>
 
     <rect x="570" y="638" width="490" height="112" rx="10" fill="#18212f" stroke="#25313f"/><line x1="580" y1="639" x2="1050" y2="639" stroke="#f0a24c" stroke-width="2"/>
-    <text class="m ink" x="584" y="662" font-size="14" font-weight="600">Codex · GPT-5.6 Sol</text>
+    <text class="m ink" x="584" y="662" font-size="14" font-weight="600">Codex · GPT-6.3 Astra Max planner</text>
     <text class="m c-orch" x="1046" y="660" font-size="9.5" text-anchor="end" letter-spacing="1">CONDUCTOR</text>
     <text class="dim" x="584" y="684" font-size="11.5">Root Codex owns sign-off. Nontrivial work routes</text>
-    <text class="dim" x="584" y="700" font-size="11.5">through a Sol Ultra planner, then bounded delegation.</text>
-    <text class="m c-orch" x="584" y="732" font-size="10.5">solplan   fanout   ideas   memory</text>
+    <text class="dim" x="584" y="700" font-size="11.5">through a read-only Astra plan, then bounded delegation.</text>
+    <text class="m c-orch" x="584" y="732" font-size="10.5">astraplan   fanout   ideas   wrap-up</text>
   </g>
 
   <!-- flow B -> C -->
@@ -141,7 +141,7 @@
     <text class="m ink" x="78" y="911" font-size="14" font-weight="600">oll</text>
     <text class="m c-work" x="371" y="909" font-size="9.5" text-anchor="end" letter-spacing="1">PRIMITIVE</text>
     <text class="dim" x="78" y="933" font-size="11.5">One-shot call to a single</text>
-    <text class="dim" x="78" y="949" font-size="11.5">Ollama Cloud model — the worker atom.</text>
+    <text class="dim" x="78" y="949" font-size="11.5">One response without workspace tools.</text>
 
     <rect x="401" y="888" width="321" height="82" rx="10" fill="#18212f" stroke="#25313f"/><line x1="411" y1="889" x2="712" y2="889" stroke="#3fd0c5" stroke-width="2"/>
     <text class="m ink" x="415" y="911" font-size="14" font-weight="600">oll-council</text>
@@ -159,11 +159,11 @@
   <!-- wide (2) -->
   <g>
     <rect x="64" y="984" width="490" height="108" rx="10" fill="#18212f" stroke="#25313f"/><line x1="74" y1="985" x2="544" y2="985" stroke="#3fd0c5" stroke-width="2"/>
-    <text class="m ink" x="78" y="1007" font-size="14" font-weight="600">Ollama Cloud — heavy models</text>
+    <text class="m ink" x="78" y="1007" font-size="14" font-weight="600">OpenCode Go and Ollama Cloud</text>
     <text class="m c-work" x="540" y="1005" font-size="9.5" text-anchor="end" letter-spacing="1">WORKERS</text>
     <text class="dim" x="78" y="1028" font-size="11.5">The delegate pool the orchestrator fans out across.</text>
-    <text class="m c-work" x="78" y="1052" font-size="10.5">deepseek-v4-flash:0731  glm-5.3  kimi-k3</text>
-    <text class="m c-work" x="78" y="1070" font-size="10.5">kimi-k2.7-code  qwen3.5:397b  minimax-m3</text>
+    <text class="m c-work" x="78" y="1052" font-size="10.5">opencode-go/muse-ember-1.1  ·  volume and general</text>
+    <text class="m c-work" x="78" y="1070" font-size="10.5">deepseek-v4.1-flash:1214  ·  reasoning, code and long tasks</text>
 
     <rect x="570" y="984" width="490" height="108" rx="10" fill="#18212f" stroke="#25313f"/><line x1="580" y1="985" x2="1050" y2="985" stroke="#3fd0c5" stroke-width="2"/>
     <text class="m ink" x="584" y="1007" font-size="14" font-weight="600">/fanout  ·  Agent Teams</text>
@@ -195,12 +195,12 @@
     <text class="m c-gate" x="78" y="1344" font-size="10.5">mut · harness-verify · bounded repair ×2</text>
 
     <rect x="616" y="1230" width="444" height="132" rx="10" fill="#18212f" stroke="#25313f"/><line x1="626" y1="1231" x2="1050" y2="1231" stroke="#ab8ff0" stroke-width="2"/>
-    <text class="m ink" x="630" y="1253" font-size="14" font-weight="600">Shared memory</text>
-    <text class="m c-mem" x="1046" y="1251" font-size="9.5" text-anchor="end" letter-spacing="1">GOVERNED</text>
-    <text class="dim" x="630" y="1276" font-size="11.5">One governed fact per file under</text>
-    <text class="dim" x="630" y="1294" font-size="11.5">.agents/memory/ — shared by Claude &amp; Codex.</text>
-    <text class="dim" x="630" y="1312" font-size="11.5">Supersede, never append. Bitemporal + TTL decay.</text>
-    <text class="m c-mem" x="630" y="1344" font-size="10.5">memoryctl · mem-audit</text>
+    <text class="m ink" x="630" y="1253" font-size="14" font-weight="600">Code as memory</text>
+    <text class="m c-mem" x="1046" y="1251" font-size="9.5" text-anchor="end" letter-spacing="1">CONTEXT</text>
+    <text class="dim" x="630" y="1276" font-size="11.5">Read the code, tests, configuration and Git history.</text>
+    <text class="dim" x="630" y="1294" font-size="11.5">Record decisions in tests or focused documentation.</text>
+    <text class="dim" x="630" y="1312" font-size="11.5">Keep personal notes outside the repository.</text>
+    <text class="m c-mem" x="630" y="1344" font-size="10.5">git status · git diff · git log</text>
   </g>
 
   <!-- flow D -> E -->
@@ -303,7 +303,7 @@
     <rect x="200" y="2006" width="11" height="11" rx="3" fill="#f0a24c"/><text class="dim" x="217" y="2015">frontier orchestrator</text>
     <rect x="392" y="2006" width="11" height="11" rx="3" fill="#3fd0c5"/><text class="dim" x="409" y="2015">worker fabric</text>
     <rect x="540" y="2006" width="11" height="11" rx="3" fill="#8fce6b"/><text class="dim" x="557" y="2015">verification gate</text>
-    <rect x="704" y="2006" width="11" height="11" rx="3" fill="#ab8ff0"/><text class="dim" x="721" y="2015">memory + self-improve</text>
+    <rect x="704" y="2006" width="11" height="11" rx="3" fill="#ab8ff0"/><text class="dim" x="721" y="2015">context + self-improve</text>
     <rect x="912" y="2006" width="11" height="11" rx="3" fill="#f0749a"/><text class="dim" x="929" y="2015">hermes / business</text>
   </g>
   <text class="m faint" x="1060" y="2036" font-size="11" text-anchor="end">orchestratormaxxing · a lab for frontier coding-agent orchestration</text>

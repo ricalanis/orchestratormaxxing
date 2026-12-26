@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -73,14 +72,6 @@ def main() -> int:
     _run(["agent-tab-status", "attention"], timeout=4)
     _run(["warp-agent-event", "codex", "stop"], timeout=4)
 
-    messages: list[str] = []
-    memory = _run(["mem-audit"], capture=True)
-    if "⚠" in memory or "✗" in memory:
-        messages.append("Shared memory needs attention:\n" + memory[:3000])
-    session_log = _run(["session-log", "check"], capture=True)
-    if session_log:
-        messages.append(session_log[:3000])
-
     notifier = shutil.which("agent-done-notify")
     if notifier:
         _run_notifier(notifier, raw_payload)
@@ -89,10 +80,7 @@ def main() -> int:
         if notify:
             _run([notify, "codex", _session_name(), "Session completed"], timeout=12)
 
-    output: dict[str, str] = {}
-    if messages:
-        output["systemMessage"] = "\n\n".join(messages)[:6000]
-    print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
+    print("{}")
     return 0
 
 

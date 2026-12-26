@@ -1,0 +1,31 @@
+{
+ "argv": [
+  "--url",
+  "http://127.0.0.1:{PORT}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "codex-reply.txt": "{\"id\": {ID}, \"result\": {\"rateLimits\": {\"limitName\": \"Pe\\u00f1a\\u200b\\u200dNieto\\ufeff\", \"primary\": {\"usedPercent\": 5}}}}"
+ },
+ "id": "capacity-text-spanish-unicode-01",
+ "kinds": [
+  "spanish-unicode"
+ ],
+ "origin": "synthetic",
+ "serve": {
+  "/api/usage": "{\"claude\": {\"available\": false, \"error\": \"Pe\\u00f1a\\u200b\\u200dNieto\\ufeff\"}, \"ollama\": {\"available\": true, \"capacity\": {\"tier\": \"Pe\\u00f1a\\u200b\\u200dNieto\\ufeff\", \"weekly\": {\"pct\": 1}}}}"
+ },
+ "stdin": "",
+ "surface": "bin/capacity"
+}

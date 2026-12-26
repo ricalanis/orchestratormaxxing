@@ -527,6 +527,58 @@ def l5_est_basis_honest():
           f"bases={bases2}")
 
 
+def a8_window_and_per_tool_counts():
+    """`--days N` moves the window; `--by-tool` names what was called and nothing else.
+
+    The 30-day table the bloat audit reads comes from these two flags. The dangerous
+    directions: a window flag that is parsed and ignored (a 20-day-old call still reads
+    "not called"), and a per-tool view that carries an argument VALUE out of a transcript.
+    """
+    tmp = tempfile.mkdtemp(prefix="tl-a8-")
+    home = audit_home(tmp)
+    projects = os.path.join(home, ".claude", "projects", "-home-user")
+    os.remove(os.path.join(projects, "recent.jsonl"))
+    os.remove(os.path.join(projects, "old.jsonl"))
+    skill_use = json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": "Skill",
+         "input": {"skill": "wrap-up", "args": SECRET}},
+        {"type": "tool_use", "id": "t2", "name": "Agent",
+         "input": {"subagent_type": "Explore", "prompt": SECRET}}]}})
+    old = write(os.path.join(projects, "twenty.jsonl"), "\n".join([
+        transcript_line("mcp__beta__get_thing"), transcript_line("mcp__beta__get_thing"),
+        transcript_line("mcp__beta__list_things"), skill_use]) + "\n")
+    touch_days_ago(old, 20)
+    repo = audit_repo(tmp)
+
+    d14, _ = run_json("audit", home, repo, "--by-tool")
+    d30, r30 = run_json("audit", home, repo, "--days", "30", "--by-tool")
+    if d14 is None or d30 is None:
+        check("A8 audit --days/--by-tool parses", False, f"err={r30.stderr[:200]}")
+        return
+    b14, b30 = by_name(d14["mcp_servers"])["beta"], by_name(d30["mcp_servers"])["beta"]
+    check("A8 a 20-day-old call is outside the default window",
+          b14["called_in_window"] is False and b14["calls"] == 0 and b14["tool_calls"] == {},
+          f"beta={b14}")
+    check("A8 --days 30 brings the same call inside the window",
+          b30["called_in_window"] is True and b30["calls"] == 3
+          and d30["scan"]["window_days"] == 30, f"beta={b30} scan={d30['scan']}")
+    check("A8 --by-tool counts each tool by its own name",
+          b30["tool_calls"] == {"get_thing": 2, "list_things": 1}, f"tool_calls={b30['tool_calls']}")
+    check("A8 skills and subagent types are counted by name",
+          d30.get("skill_calls") == {"wrap-up": 1} and d30.get("agent_calls") == {"Explore": 1},
+          f"skills={d30.get('skill_calls')} agents={d30.get('agent_calls')}")
+    check("A8 the legacy key is only emitted at its own 14-day window",
+          "called_last_14d" in b14 and "called_last_14d" not in b30, f"b14={b14} b30={b30}")
+    check("A8 no argument value leaves a transcript",
+          SECRET not in json.dumps(d30) and SECRET not in r30.stderr)
+    plain, _ = run_json("audit", home, repo, "--days", "30")
+    check("A8 without --by-tool the per-name maps are absent",
+          plain is not None and "skill_calls" not in plain
+          and "tool_calls" not in by_name(plain["mcp_servers"])["beta"])
+    bad = run("audit", home, repo, "--days", "0")
+    check("A8 --days 0 is refused", bad.returncode == 2, f"rc={bad.returncode}")
+
+
 def z_exit_codes():
     tmp = tempfile.mkdtemp(prefix="tl-z-")
     home, repo = audit_home(tmp), audit_repo(tmp)
@@ -549,6 +601,7 @@ if __name__ == "__main__":
     a5_snapshots_immutable()
     a6_unreadable_is_unknown()
     a7_boundaries()
+    a8_window_and_per_tool_counts()
     print("token-ledger loops (chapter 18, exercise 3):")
     l1_l3_rows()
     l6_binary_execstart()

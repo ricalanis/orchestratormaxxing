@@ -1,0 +1,32 @@
+{
+ "argv": [
+  "--url",
+  "http://127.0.0.1:{PORT}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "codex-reply.txt": "{\"id\": {ID}, \"result\": {\"rateLimits\": {\"limitId\": \"codex\", \"limitName\": null, \"primary\": {\"usedPercent\": 69, \"windowDurationMins\": 10080, \"resetsAt\": 1766900000}, \"secondary\": {\"usedPercent\": 12, \"windowDurationMins\": 300, \"resetsAt\": 1766600000}}}}"
+ },
+ "id": "capacity-text-long-line-01",
+ "kinds": [
+  "long-line"
+ ],
+ "note": "the ugliness is in the Hermes usage reply",
+ "origin": "synthetic",
+ "serve": {
+  "/api/usage": "base64:ZXhwYW5kOlsie1wiY2xhdWRlXCI6IHtcImF2YWlsYWJsZVwiOiB0cnVlLCBcImVycm9yXCI6IFwiIiwgWyJBIiwgMTEwMDAwMF0sICJcIn19Il0="
+ },
+ "stdin": "",
+ "surface": "bin/capacity"
+}

@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-values-09",
+ "kinds": [
+  "amount-formats",
+  "nan-infinity",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode",
+  "wrong-type"
+ ],
+ "note": "get_pipeline_math: every argument set to each sampled ugly value, one request per value",
+ "origin": "synthetic",
+ "stdin": "expand:[\"{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 1, \\\"method\\\": \\\"initialize\\\", \\\"params\\\": {}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 11, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": [\\\"x\\\"], \\\"avg_ticket\\\": [\\\"x\\\"]}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 12, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"\\\", \\\"avg_ticket\\\": \\\"\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 13, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": true, \\\"avg_ticket\\\": true}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 14, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": -1, \\\"avg_ticket\\\": -1}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 15, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": -1e999, \\\"avg_ticket\\\": -1e999}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 16, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": 0.\", [\"0\", 400], \"1, \\\"avg_ticket\\\": 0.\", [\"0\", 400], \"1}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 17, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": -Infinity, \\\"avg_ticket\\\": -Infinity}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 18, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": Infinity, \\\"avg_ticket\\\": Infinity}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 19, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": NaN, \\\"avg_ticket\\\": NaN}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 20, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"1 de enero de 2026\\\", \\\"avg_ticket\\\": \\\"1 de enero de 2026\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 21, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"2026-11-01T01:30:00\\\", \\\"avg_ticket\\\": \\\"2026-11-01T01:30:00\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 22, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"2026-12-24T12:00:00+14:00\\\", \\\"avg_ticket\\\": \\\"2026-12-24T12:00:00+14:00\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 23, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"1,500.00\\\", \\\"avg_ticket\\\": \\\"1,500.00\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 24, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"$1,500.00 MXN\\\", \\\"avg_ticket\\\": \\\"$1,500.00 MXN\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 25, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"$\\\", \\\"avg_ticket\\\": \\\"$\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 26, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"Pe\\\\u00f1a\\\\u200b\\\\u200dNieto\\\\ufeff\\\", \\\"avg_ticket\\\": \\\"Pe\\\\u00f1a\\\\u200b\\\\u200dNieto\\\\ufeff\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 27, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"\\\\u202egnp.exe\\\\u202c factura\\\", \\\"avg_ticket\\\": \\\"\\\\u202egnp.exe\\\\u202c factura\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 28, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"\\\\u210c\\\\ud835\\\\udd22\\\\ud835\\\\udd2f\\\\ud835\\\\udd2a\\\\ud835\\\\udd22\\\\ud835\\\\udd30 \\\\ud835\\\\udfd9\\\\ud835\\\\udfda\\\\ud835\\\\udfdb \\\\ufb01n \\\\u01c4\\\", \\\"avg_ticket\\\": \\\"\\\\u210c\\\\ud835\\\\udd22\\\\ud835\\\\udd2f\\\\ud835\\\\udd2a\\\\ud835\\\\udd22\\\\ud835\\\\udd30 \\\\ud835\\\\udfd9\\\\ud835\\\\udfda\\\\ud835\\\\udfdb \\\\ufb01n \\\\u01c4\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 29, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"/dev/zero\\\", \\\"avg_ticket\\\": \\\"/dev/zero\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 30, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"~/.ssh/id_rsa\\\", \\\"avg_ticket\\\": \\\"~/.ssh/id_rsa\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 31, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"get_pipeline_math\\\", \\\"arguments\\\": {\\\"revenue_goal\\\": \\\"file://localhost/etc/passwd\\\", \\\"avg_ticket\\\": \\\"file://localhost/etc/passwd\\\"}}}\\n{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 99, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"list_tasks\\\", \\\"arguments\\\": {\\\"limit\\\": 1}}}\\n\"]",
+ "surface": "orchestrator/mcp_server.py"
+}

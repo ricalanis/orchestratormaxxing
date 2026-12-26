@@ -1,0 +1,31 @@
+{
+ "argv": [],
+ "dirs": [
+  "warp"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "home/.config/orchestratormaxxing/warp-model.conf": "# pin\nfrom-conf-id\n",
+  "warp/settings.toml": "[agents.execution_profiles.\"\u202egnp.exe\u202c factura\"]\nbase_model = \"\u202egnp.exe\u202c factura\"\nname = \"x\"\n",
+  "warp/user_preferences.json": "{\"prefs\": {\"AvailableLLMs\": \"{\\\"agent_mode\\\": {\\\"default_id\\\": \\\"auto-genius\\\", \\\"choices\\\": [{\\\"id\\\": \\\"auto\\\"}, {\\\"id\\\": \\\"auto-genius\\\"}, {\\\"id\\\": \\\"glm-5.2-fireworks\\\"}]}}\"}}"
+ },
+ "id": "warp-model-pin-pin-spanish-unicode-03",
+ "kinds": [
+  "spanish-unicode"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/warp-model-pin"
+}

@@ -1,0 +1,27 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stderr_has": [
+   "ERROR: cannot safely parse"
+  ],
+  "stdout_json": false,
+  "store": "any",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "zed-setup-merge-refuse-symlink-loop-01",
+ "kinds": [
+  "symlink-loop"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/zed-setup",
+ "symlinks": {
+  "home/.config/zed/settings.json": "settings.json"
+ }
+}

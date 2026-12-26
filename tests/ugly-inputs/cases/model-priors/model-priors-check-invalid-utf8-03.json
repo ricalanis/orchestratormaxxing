@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "check",
+  "--root",
+  "{SANDBOX}",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  ".claude/agents/a.md": "---\nmodel: glm-5.2\n---\nUses kimi-k2.6, gpt-5.5 and Opus 4.8 for review.\n",
+  "home/.codex/models_cache.json": "base64:eyJmZXRjaGVkX2F0IjogIjIwMjYtMTItMjNUMDA6MDA6MDBaIiwgIm1vZGVscyI6IFt7InNsdWciOiAiZ3B0LTYuMi1zb2wiLCAidmlzaWJpbGl0eSI6ICJsaXN0IiwgInByaW9yaXR5IjogMX0sIHsic2x1ZyI6ICL4iICAgGdwdC02LWx1bmEiLCAidmlzaWJpbGl0eSI6ICJsaXN0IiwgInByaW9yaXR5IjogM30sIHsic2x1ZyI6ICJoaWRkZW4iLCAidmlzaWJpbGl0eSI6ICJoaWRlIn1dfQ==",
+  "knowledge/model-catalog.json": "{\"fetched_at\": \"2026-12-23T00:00:00Z\", \"source\": \"synthetic\", \"live_ids\": [\"glm-5.4\", \"glm-5.3\", \"kimi-k3\", \"deepseek-v4.1-flash\"], \"models\": {\"glm-5.4\": {\"description\": \"razonamiento\", \"context\": 200000}}, \"unknown\": []}",
+  "knowledge/model-priors.json": "{\"anthropic\": {\"latest\": {\"opus\": \"5.6\", \"sonnet\": \"5.6\"}, \"verified_at\": \"2026-12-24\"}}"
+ },
+ "id": "model-priors-check-invalid-utf8-03",
+ "kinds": [
+  "invalid-utf8"
+ ],
+ "note": "the ugliness is in home/.codex/models_cache.json",
+ "origin": "synthetic",
+ "setup": [
+  "git-init"
+ ],
+ "stdin": "",
+ "surface": "bin/model-priors"
+}

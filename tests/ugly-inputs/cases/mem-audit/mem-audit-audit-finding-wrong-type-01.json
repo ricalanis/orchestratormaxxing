@@ -1,0 +1,39 @@
+{
+ "argv": [
+  "--dir",
+  "{SANDBOX}/memory",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   1
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_has": [
+   "\"severity\": \"error\",\n      \"file\": \"alpha-fact.md\",\n      \"message\": \"name is a list",
+   "\"severity\": \"error\",\n      \"file\": \"alpha-fact.md\",\n      \"message\": \"type is a list",
+   "\"severity\": \"error\",\n      \"file\": \"alpha-fact.md\",\n      \"message\": \"status is a list",
+   "\"severity\": \"error\",\n      \"file\": \"alpha-fact.md\",\n      \"message\": \"sensitivity is a list",
+   "\"severity\": \"error\",\n      \"file\": \"alpha-fact.md\",\n      \"message\": \"superseded_by is a list",
+   "PII-looking",
+   "\"active_count\": 2"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "memory/MEMORY.md": "# Shared project memory\n\nOne line per active fact. Read the linked file only when relevant.\n\n- [alpha-fact](alpha-fact.md) \u2014 Alpha description\n- [beta-fact](beta-fact.md) \u2014 Beta description\n",
+  "memory/alpha-fact.md": "---\nname: [1]\nmetadata:\n  type: [1]\n  status: [1]\n  sensitivity: [1]\n  superseded_by: [1]\n---\nana@example.com\n",
+  "memory/beta-fact.md": "---\nname: beta-fact\ndescription: \"Beta description\"\nmetadata:\n  node_type: memory\n  type: reference\n  origin: shared-memory\n  created: 2026-12-20\n  last_verified: 2026-12-20\n  valid_from: 2026-12-20\n  valid_to: \n  status: active\n  superseded_by: \n  resolution_rule:\n  sensitivity: normal\n  source: \"synthetic\"\n---\nBody of beta-fact.\n"
+ },
+ "id": "mem-audit-audit-finding-wrong-type-01",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "every field the audit reads as text holds a list",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/mem-audit"
+}

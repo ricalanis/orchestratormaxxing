@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "pre"
+ ],
+ "expect": {
+  "exit": [
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "agent-guard-pre-crlf-01",
+ "kinds": [
+  "crlf"
+ ],
+ "note": "pretty-printed with CRLF line endings",
+ "origin": "synthetic",
+ "stdin": "{\r\n  \"hook_event_name\": \"PreToolUse\",\r\n  \"tool_name\": \"Bash\",\r\n  \"session_id\": \"s-1\",\r\n  \"cwd\": \"/srv/proyecto\",\r\n  \"tool_input\": {\r\n    \"command\": \"git push --force origin main\"\r\n  }\r\n}",
+ "surface": "bin/agent-guard"
+}

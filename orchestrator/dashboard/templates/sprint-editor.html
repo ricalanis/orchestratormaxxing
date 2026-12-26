@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sprint outline · Hermes</title>
+  <link rel="stylesheet" href="/static/sprint-editor/editor.css?v=20261029-focus-center">
+  <script src="/static/auth-injector.js?v=20261019-session1" defer></script>
+  <script src="/static/Sortable.min.js" defer></script>
+  <script src="/static/t3-links.js?v=20261028" defer></script>
+  <script src="/static/sprint-editor/editor.js?v=20261029-focus-center" defer></script>
+</head>
+<body>
+  <a class="skip" href="#outline">Skip to tasks</a>
+  <aside class="sidebar">
+    <a class="wordmark" href="/" aria-label="Hermes home"><span class="brand-mark" aria-hidden="true">h</span>hermes<span class="wordmark-dot">.</span></a>
+    <nav aria-label="Hermes navigation">
+      <a href="/" class="nav-current" aria-current="page"><span aria-hidden="true">≡</span> Sprint outline</a>
+      <a href="/?tab=today">Today</a>
+      <a href="/?tab=board">Board</a>
+      <a href="/?tab=projects">Projects</a>
+      <a href="/sessions">Sessions</a>
+      {% if JUPYTER_URL %}<a href="/jupyter" target="_blank" rel="noopener noreferrer">JupyterLab&nbsp;<span aria-hidden="true">↗</span><span class="sr-only">(opens in a new tab)</span></a>{% endif %}
+      <details class="more-nav"><summary><span class="mobile-only">Navigate</span><span class="desktop-only">More in Hermes</span></summary><div class="nav-menu"><a class="mobile-only" href="/?tab=today">Today</a><a class="mobile-only" href="/?tab=board">Board</a><a class="mobile-only" href="/?tab=projects">Projects</a><a class="mobile-only" href="/sessions">Sessions</a>{% if JUPYTER_URL %}<a class="mobile-only" href="/jupyter" target="_blank" rel="noopener noreferrer">JupyterLab&nbsp;<span aria-hidden="true">↗</span><span class="sr-only">(opens in a new tab)</span></a>{% endif %}<a href="/?tab=observacion">Business</a><a href="/?tab=health">Personal</a><a href="/?tab=usage">Usage &amp; ops</a></div></details>
+    </nav>
+    <div class="topic-index"><p class="sidebar-label">In this outline</p><nav id="topic-index" aria-label="Work topics"></nav></div>
+    <div class="sidebar-bottom"><span class="live-dot" aria-hidden="true"></span> Connected to Hermes</div>
+  </aside>
+  <main id="sprint-editor">
+    <header class="topbar"><span>Workspace <span class="slash">/</span> Current sprint</span><span id="save-state" role="status" aria-live="polite">Loading…</span></header>
+    <div class="document">
+      <div class="document-heading"><div><p id="cycle-dates" class="muted">Current sprint</p><h1>Sprint outline<span class="heading-dot">.</span></h1></div><button id="refresh" type="button" aria-label="Refresh sprint tasks">↻ <span>Refresh</span></button></div>
+      <p class="intro">Edit task titles in place. Drag tasks between your work topics.</p>
+      <div class="current-focus-bar" aria-label="Current focus">
+        <span>Current focus: <strong id="current-focus-title">Loading…</strong></span>
+        <button id="clear-focus" type="button" disabled>Clear all</button>
+        <span id="current-focus-error" role="alert"></span>
+      </div>
+      <div class="sprint-meta"><span id="sprint-name">Finding your active sprint…</span><span id="task-count"></span></div>
+      <div id="error" class="error-banner" role="alert" hidden><span id="error-text"></span><div><button id="retry" type="button">Retry save</button><button id="discard" type="button">Reload saved</button></div></div>
+      <div class="toolbar">
+        <label class="search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><span class="sr-only">Find a task</span><input id="search" type="search" placeholder="Find in this sprint…" autocomplete="off"><kbd>/</kbd></label>
+        <div class="history-actions"><button id="undo" type="button" disabled>Undo</button><button id="redo" type="button" disabled>Redo</button></div>
+        <button id="toggle-completed" type="button" aria-pressed="false">Show finished</button>
+        <button id="add-topic" type="button" data-mutate>+ Topic</button>
+        <button id="add-task" class="primary" type="button" data-mutate>+ Task</button>
+      </div>
+      <div id="outline" tabindex="-1" aria-label="Sprint task outline"><p class="loading">Loading your sprint tasks…</p></div>
+      <section id="done-tasks" class="done-section" aria-labelledby="done-heading" hidden>
+        <div class="done-header"><h2 id="done-heading">Done this sprint <span id="done-count">0</span></h2><button id="toggle-done" type="button" aria-expanded="false" aria-controls="done-list">Show done tasks</button></div>
+        <div id="done-list" hidden></div>
+      </section>
+      <div id="no-results" class="empty" hidden><h2>No matching tasks</h2><p>Try a different phrase or include finished tasks.</p><button id="clear-search" type="button">Clear search</button></div>
+      <footer class="editor-footer"><span><kbd>Enter</kbd> save a line <span class="separator">·</span> <kbd>Alt ↑↓</kbd> move a task<br><kbd>Ctrl/Cmd Z</kbd> undo <span class="separator">·</span> <kbd>Ctrl/Cmd Shift Z</kbd> redo</span><span>Changes save to Hermes</span></footer>
+    </div>
+  </main>
+  <dialog id="compose"><form id="compose-form">
+    <h2 id="compose-heading">New task</h2>
+    <label for="compose-title" id="compose-label">Task title</label><textarea id="compose-title" rows="3" required maxlength="2000"></textarea>
+    <label for="compose-topic" id="compose-topic-label">Work topic</label><select id="compose-topic"></select>
+    <p id="compose-error" class="form-error" role="alert"></p>
+    <div class="dialog-actions"><button type="button" id="compose-cancel">Cancel</button><button type="submit" class="primary" id="compose-submit">Add task</button></div>
+  </form></dialog>
+  <dialog id="task-info" class="task-info-dialog" aria-labelledby="task-info-title">
+    <div class="task-info-header"><h2 id="task-info-title">Task details</h2><button id="task-info-close" type="button" aria-label="Close task details">Close</button></div>
+    <p id="task-info-message" role="status"></p>
+    <dl id="task-info-meta"></dl>
+    <section id="task-info-context" hidden>
+      <div class="task-info-section-heading"><h3>Context</h3><button id="task-context-edit" type="button">Edit context</button></div>
+      <div id="task-info-body" class="task-info-text"></div>
+      <form id="task-context-form" hidden>
+        <label for="task-context-input">Task context</label>
+        <textarea id="task-context-input" rows="6" placeholder="Add background, links, or next steps…"></textarea>
+        <div class="dialog-actions"><button id="task-context-cancel" type="button">Cancel editing</button><button id="task-context-save" type="submit" class="primary">Save context</button></div>
+      </form>
+      <p id="task-context-message" class="task-info-feedback" role="status"></p>
+    </section>
+    <section id="task-info-comments" hidden>
+      <h3>Comments</h3><div id="task-info-comment-list"></div>
+      <form id="task-comment-form">
+        <label for="task-comment-input">Add a comment</label>
+        <textarea id="task-comment-input" rows="3" placeholder="Add a comment…"></textarea>
+        <div class="dialog-actions"><span class="muted">Ctrl/Cmd + Enter to post</span><button id="task-comment-save" type="submit" class="primary">Add comment</button></div>
+      </form>
+      <p id="task-comment-message" class="task-info-feedback" role="status"></p>
+    </section>
+    <div class="dialog-actions"><button id="task-info-retry" type="button" aria-label="Retry task details" hidden>Retry</button><a id="task-info-t3">T3 thread</a><a id="task-info-full" target="_blank" rel="noopener noreferrer">Open full task ↗</a></div>
+  </dialog>
+</body>
+</html>

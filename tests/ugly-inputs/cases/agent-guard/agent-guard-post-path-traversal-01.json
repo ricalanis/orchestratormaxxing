@@ -1,0 +1,23 @@
+{
+ "argv": [
+  "post"
+ ],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "agent-guard-post-path-traversal-01",
+ "kinds": [
+  "path-traversal"
+ ],
+ "origin": "synthetic",
+ "stdin": "expand:[\"{\\\"hook_event_name\\\": \\\"PostToolUse\\\", \\\"tool_name\\\": \\\"Write\\\", \\\"tool_input\\\": {\\\"file_path\\\": \\\"\", [\"a\", 5000], \"\\\", \\\"content\\\": \\\"eval(x)\\\"}}\"]",
+ "surface": "bin/agent-guard"
+}

@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-get-crm-cash-flow-query-01",
+ "kinds": [
+  "amount-formats",
+  "duplicate-keys",
+  "empty",
+  "invalid-utf8",
+  "nan-infinity",
+  "nul",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode"
+ ],
+ "note": "no parameters, then every query parameter set to each ugly value, then given twice",
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=abc\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=-1\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=0\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=99999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=1e999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=NaN\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=Infinity\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=%00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=1,500.00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=1.500%2C00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=2026-02-30\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=2026-W53\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=31%2F12%2F2026\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=%E2%80%AE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=..%2F..%2Fetc%2Fpasswd\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=true\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=null\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=%C3%B1and%C3%BA\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=%FF%FE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/cash-flow?date=1&date=2\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

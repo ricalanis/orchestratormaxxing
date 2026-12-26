@@ -333,6 +333,7 @@ class CanvasPersonalProjectExclusion(_FreshCopy):
     def test_personal_tasks_are_excluded_from_today_and_candidates(self):
         today = _canvas._today()
         yesterday = (_dt.date.fromisoformat(today) - _dt.timedelta(days=1)).isoformat()
+        prior_week = (_dt.date.fromisoformat(today) - _dt.timedelta(days=7)).isoformat()
         product = self._product_project()
 
         fixtures = {
@@ -358,9 +359,9 @@ class CanvasPersonalProjectExclusion(_FreshCopy):
             ),
             "candidate": (
                 self._mk_task(
-                    project_id="proj_personal", planned_for=yesterday),
+                    project_id="proj_personal", planned_for=prior_week),
                 self._mk_task(
-                    project_id=product, planned_for=yesterday),
+                    project_id=product, planned_for=prior_week),
             ),
         }
 

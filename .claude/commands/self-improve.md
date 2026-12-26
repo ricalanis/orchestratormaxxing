@@ -1,6 +1,6 @@
 ---
 description: Run one governed self-improvement round on the harness — mine failures, propose a fix, verify deterministically, cross-model critic, Opus sign-off, commit + archive.
-argument-hint: [focus area, e.g. "verification" | "memory" | a failing task] (optional)
+argument-hint: "[focus area, e.g. \"verification\" | \"context\" | a failing task] (optional)"
 ---
 
 You are the **orchestrator** running one round of the harness self-improvement loop.
@@ -27,14 +27,13 @@ Gather failure signal cheaply; do **not** re-read the whole repo.
 **Queue first (the forward state file — read before re-mining).** Loop engineering's lesson is
 that a fresh-context iteration reads the *forward* queue first, not the *backward* audit. The
 continuous watcher (`loop-tick`, SessionStart hook) has already been capturing harness-verify
-reds / mem-audit drift / research leads into it:
+reds / research leads into it:
 - `bin/loop-queue list` → open flaws, already ETCLOVG-tagged and deduped. **Prefer the highest-leverage open item here** — it's pre-captured signal, no re-derivation needed. `⚠RECURRED` items (a resolved flaw that came back) jump the queue: a recurrence means a prior fix regressed or was too shallow.
 - `bin/loop-queue claim <id>` the item you pick (open → claimed) so a concurrent tick/round won't double-work it.
 - Only if the queue is **empty** do the two intakes below (then enqueue what you find, so the next iteration sees it).
 
 **Internal** (does the harness already detect this?):
 - `bin/harness-verify --json` → existing harness regressions/warnings.
-- `bin/mem-audit --json` → memory governance drift.
 - The user's focus arg, recent failed delegations this session, or `knowledge/` TODOs.
 
 **External** (what does fresh research say we're missing?):
@@ -59,8 +58,8 @@ If the change is tiny/high-stakes doctrine, skip workers and draft it in Opus.
 For each candidate:
 - Apply it to a scratch copy (a **git worktree** for isolation if it touches multiple files).
 - Run the contract: `bin/harness-verify` (must stay **green** — regression guard) **plus** any
-  flaw-specific check (a new `harness-verify` assertion, a `bin/mut` run on a changed tool, a
-  `bin/mem-audit` pass). Opus reads **only pass/fail + diffs**, never re-derives correctness.
+  flaw-specific check (a new `harness-verify` assertion, a `bin/mut` run on a changed tool, or
+  a focused regression test). Opus reads **only pass/fail + diffs**, never re-derives correctness.
 - **Discard any candidate that reds the verifier.** A fix that breaks the guard is not a fix.
 
 ### 4. SELECT — cross-model critic on survivors (never self-preference)
@@ -82,7 +81,7 @@ Critics corroborate; a split, an incomparable pair, or doubt → **escalate to O
 ### 5. SIGN-OFF + COMMIT — Opus owns the merge
 - Opus does the final read of the winning diff (this is the one place Opus re-reads — it's the
   high-stakes merge decision, per the delegate/keep table).
-- If the change touches doctrine (`CLAUDE.md`, memory protocol) or `install.sh`, **confirm with
+- If the change touches doctrine (`CLAUDE.md`, context policy) or `install.sh`, **confirm with
   the user before committing.**
 - **Commit directly on the current branch (`main`) — do NOT create a feature branch, and do NOT
   push.** Just commit. The loop-cron wrapper owns git sync: it pull-rebases before the round and
@@ -112,7 +111,7 @@ itself. Rejected variants stay logged so we don't re-propose dead ends.
 - The **log is backward** (what changed), the **queue is forward** (what's next) — keep them distinct.
 
 ## Guardrails (why this won't drift / reward-hack)
-- **Verifiable signal only.** Selection rides `harness-verify`/`mem-audit`/`mut` — deterministic,
+- **Verifiable signal only.** Selection rides `harness-verify`/`mut` — deterministic,
   ungameable — not an LLM judging itself. Can't cheaply specify "better"? Do it in Opus, don't loop.
 - **One flaw per round.** Small, reversible, attributable changes (HarnessFix-style targeted patch),
   never a broad rewrite.
@@ -144,7 +143,7 @@ flaws (the reward-hacking Amplitude's Ralph writeup warns about). When a round r
 - **Loop-until-dry, then back off.** Empty queue → `loop-tick` exits IDLE and no round runs. Two
   consecutive ticks finding nothing actionable = the harness is at a local optimum; let the
   scheduler widen cadence rather than forcing work.
-- **Unattended stops at SELECT for load-bearing changes.** Doctrine (`CLAUDE.md`, memory protocol)
+- **Unattended stops at SELECT for load-bearing changes.** Doctrine (`CLAUDE.md`, context policy)
   and `install.sh` still need the human gate. Running with no human present, a verifier-green +
   critic-approved diff that touches those is **queued as a proposal** (write it to
   `knowledge/self-improve-log.md` as a `PROPOSED` line + leave the queue item `claimed`), **never

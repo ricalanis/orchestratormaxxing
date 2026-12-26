@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 10,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "-32001",
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "received-d1-mcp-privileged-tool-default-scope-01",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "delete_deal asked for with no privileged scope: the answer is error -32001, the database is untouched and the next request is still answered",
+ "origin": "dataflow-sweep",
+ "received": {
+  "finding": "D1",
+  "fix": "53fb819 on t3/cleanup-3-6-dataflow-sweep-architecture",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/dataflow-sweep-to-ugly-inputs-1.md"
+ },
+ "stdin": "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"tools/call\", \"params\": {\"name\": \"delete_deal\", \"arguments\": {\"deal_id\": \"deal_fx\"}}}\n{\"jsonrpc\": \"2.0\", \"id\": 99, \"method\": \"tools/call\", \"params\": {\"name\": \"list_tasks\", \"arguments\": {\"limit\": 1}}}\n",
+ "surface": "orchestrator/mcp_server.py"
+}

@@ -81,7 +81,7 @@ sumf() { md5sum < "$1/.config/warp-terminal/settings.toml"; }
 run() { local h="$1"; shift; env HOME="$h" WARP_MODEL_PIN_FAKE_RUNNING=0 "$TOOL" "$@"; }
 
 # C1: pins base_model; every other byte of settings.toml survives
-H="$SCRATCH/c1"; make_home "$H" "$STALE" "auto-genius $UUID=deepseek-v4-flash:0731 auto"
+H="$SCRATCH/c1"; make_home "$H" "$STALE" "auto-genius $UUID=deepseek-v4.1-flash:1214 auto"
 run "$H" >/dev/null 2>&1 || fail "C1: pin failed"
 [ "$(base_model_of "$H")" = "$UUID" ] || fail "C1: base_model not pinned"
 grep -q "osc52_clipboard_access" "$H/.config/warp-terminal/settings.toml" || fail "C1: lost unrelated settings"
@@ -91,13 +91,13 @@ mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }   # GNU, then
 [ "$(mode_of "$H/.config/warp-terminal/settings.toml")" = "600" ] || fail "C1: mode not preserved"
 
 # C2: refuse while Warp runs (it rewrites settings from memory on exit)
-H="$SCRATCH/c2"; make_home "$H" "$STALE" "$UUID=deepseek-v4-flash:0731"; before="$(sumf "$H")"
+H="$SCRATCH/c2"; make_home "$H" "$STALE" "$UUID=deepseek-v4.1-flash:1214"; before="$(sumf "$H")"
 set +e; env HOME="$H" WARP_MODEL_PIN_FAKE_RUNNING=1 "$TOOL" >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" -eq 3 ] || fail "C2: expected exit 3 while Warp runs, got $rc"
 [ "$(sumf "$H")" = "$before" ] || fail "C2: wrote while Warp was running"
 
 # C3: no profile declares base_model -> refuse, never invent one
-H="$SCRATCH/c3"; make_home "$H" "$STALE" "$UUID=deepseek-v4-flash:0731"
+H="$SCRATCH/c3"; make_home "$H" "$STALE" "$UUID=deepseek-v4.1-flash:1214"
 grep -v '^base_model' "$H/.config/warp-terminal/settings.toml" > "$H/t"; mv "$H/t" "$H/.config/warp-terminal/settings.toml"
 before="$(sumf "$H")"
 set +e; run "$H" >/dev/null 2>&1; rc=$?; set -e
@@ -116,15 +116,15 @@ set +e; run "$H" >/dev/null 2>&1; rc=$?; set -e
 # C5: resolves the id BOUND TO THE POLICY DEFAULT — not merely the most recent.
 # Aligning Warp with Zed is the point; "last used" would silently keep whatever the
 # picker happened to be on.
-H="$SCRATCH/c5"; make_home "$H" "$STALE" "$UUID=deepseek-v4-flash:0731 later-id=glm-5.2 auto"
+H="$SCRATCH/c5"; make_home "$H" "$STALE" "$UUID=deepseek-v4.1-flash:1214 later-id=glm-5.2 auto"
 [ "$(run "$H" --resolve)" = "$UUID" ] || fail "C5: did not resolve the policy default's id"
 # a router conversation that merely mentions a harness model must not bind
-H="$SCRATCH/c5b"; make_home "$H" "$STALE" "auto-genius=deepseek-v4-flash:0731"
+H="$SCRATCH/c5b"; make_home "$H" "$STALE" "auto-genius=deepseek-v4.1-flash:1214"
 set +e; run "$H" --resolve >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" -eq 2 ] || fail "C5: bound a router id (auto-genius) as an endpoint model"
 
 # C6: --check reports drift without writing; clean once pinned
-H="$SCRATCH/c6"; make_home "$H" "$STALE" "$UUID=deepseek-v4-flash:0731"; before="$(sumf "$H")"
+H="$SCRATCH/c6"; make_home "$H" "$STALE" "$UUID=deepseek-v4.1-flash:1214"; before="$(sumf "$H")"
 set +e; run "$H" --check >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" -eq 1 ] || fail "C6: --check should exit 1 on drift, got $rc"
 [ "$(sumf "$H")" = "$before" ] || fail "C6: --check wrote"
@@ -133,17 +133,17 @@ set +e; run "$H" --check >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" -eq 0 ] || fail "C6: --check should exit 0 once pinned, got $rc"
 
 # C7: explicit config override outranks discovery
-H="$SCRATCH/c7"; make_home "$H" "$STALE" "$UUID=deepseek-v4-flash:0731"
+H="$SCRATCH/c7"; make_home "$H" "$STALE" "$UUID=deepseek-v4.1-flash:1214"
 printf '# pin\nfrom-conf-id\n' > "$H/.config/orchestratormaxxing/warp-model.conf"
 [ "$(run "$H" --resolve)" = "from-conf-id" ] || fail "C7: config override ignored"
 
 # C8: idempotent
-H="$SCRATCH/c8"; make_home "$H" "$STALE" "$UUID=deepseek-v4-flash:0731"
+H="$SCRATCH/c8"; make_home "$H" "$STALE" "$UUID=deepseek-v4.1-flash:1214"
 run "$H" >/dev/null 2>&1; a="$(sumf "$H")"; run "$H" >/dev/null 2>&1
 [ "$(sumf "$H")" = "$a" ] || fail "C8: second run rewrote the file"
 
 # C9: --launch always reaches the terminal, and still pins
-H="$SCRATCH/c9"; make_home "$H" "$STALE" "$UUID=deepseek-v4-flash:0731"
+H="$SCRATCH/c9"; make_home "$H" "$STALE" "$UUID=deepseek-v4.1-flash:1214"
 FAKEBIN="$SCRATCH/c9bin"; mkdir -p "$FAKEBIN"
 printf '#!/bin/sh\necho "launched:$*" > "$LAUNCH_PROOF"\n' > "$FAKEBIN/warp-terminal"; chmod +x "$FAKEBIN/warp-terminal"
 LP="$SCRATCH/c9.proof"; rm -f "$LP"
@@ -156,7 +156,7 @@ env HOME="$H" PATH="$FAKEBIN:$PATH" LAUNCH_PROOF="$LP" WARP_MODEL_PIN_FAKE_RUNNI
 grep -q -- "--url" "$LP" || fail "C9: --launch dropped passthrough args"
 for _ in 1 2 3 4 5 6 7 8; do [ "$(base_model_of "$H")" = "$UUID" ] && break; sleep 1; done
 [ "$(base_model_of "$H")" = "$UUID" ] || fail "C9: --launch did not pin after startup"
-H="$SCRATCH/c9b"; make_home "$H" "$STALE" "$UUID=deepseek-v4-flash:0731"
+H="$SCRATCH/c9b"; make_home "$H" "$STALE" "$UUID=deepseek-v4.1-flash:1214"
 printf 'this is [not valid toml' > "$H/.config/warp-terminal/settings.toml"
 LP="$SCRATCH/c9b.proof"; rm -f "$LP"
 env HOME="$H" PATH="$FAKEBIN:$PATH" LAUNCH_PROOF="$LP" WARP_MODEL_PIN_FAKE_RUNNING=1 \
@@ -180,7 +180,7 @@ TOMLCHK
 
 # C11: macOS layout — ~/.warp/settings.toml + the Group-Container warp.sqlite, no prefs file
 # (the catalog is then empty and discovery leans on the database join). Same pin outcome.
-H="$SCRATCH/c11"; make_home "$H" "$STALE" "auto-genius $UUID=deepseek-v4-flash:0731 auto"
+H="$SCRATCH/c11"; make_home "$H" "$STALE" "auto-genius $UUID=deepseek-v4.1-flash:1214 auto"
 GC="$H/Library/Group Containers/2BBY89MBSN.dev.warp/Library/Application Support/dev.warp.Warp-Stable"
 mkdir -p "$H/.warp" "$GC"
 mv "$H/.config/warp-terminal/settings.toml" "$H/.warp/settings.toml"

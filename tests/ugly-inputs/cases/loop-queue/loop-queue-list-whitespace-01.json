@@ -1,0 +1,30 @@
+{
+ "argv": [
+  "list",
+  "--status",
+  "all",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/loop-queue.jsonl": " "
+ },
+ "id": "loop-queue-list-whitespace-01",
+ "kinds": [
+  "whitespace"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/loop-queue"
+}

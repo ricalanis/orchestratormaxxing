@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+"""model-priors — are the model ids this harness PINS still the newest live ones?
+
+The harness hardcodes model ids in skills, commands, agents, and tools. They rot:
+`gpt-5.6-luna` kept shipping after `gpt-6-luna` went live, `provider-ask` still
+defaulted to `gpt-5.5`, `design-eval` pinned a retired `qwen3.5:397b`. Nothing
+compared the pins against the providers' own lists.
+
+This tool does that comparison with ZERO LLM tokens and ZERO network on the hot
+path. It reads facts that are already cached on disk:
+
+  ollama     knowledge/model-catalog.json  `live_ids`  (bin/model-catalog refresh)
+  openai     ~/.codex/models_cache.json    slugs with visibility == "list"
+  anthropic  knowledge/model-priors.json   `anthropic.latest` (aliases float; this
+             only catches stale TEXT like "Opus 4.8" — no offline source exists)
+
+Verbs
+  check     compare every pinned id with its provider's live set (default)
+  refresh   re-fetch the Ollama catalog (network, no LLM), then check
+  show      live families nothing pins yet, with cost/window/vision tags and the
+            vendor's own one-line strengths (--pinned, --all, --wide, --json)
+
+Findings (each names file:line, the pinned id and its replacement)
+  retired     pinned id is not live and its family still is        -> must fix
+  superseded  pinned id is live but a NEWER one exists in its family -> advisory
+  stale-text  prose names an Anthropic version older than `latest`   -> advisory
+
+Only findings whose FAMILY has live members are reported, so an agent name such
+as `kimi-k3-coder` (no live family) is never mistaken for a model id. A line
+carrying `priors-ignore` is skipped; use it for deliberate history ("replaces
+gpt-5.6-sol"), never to silence a real pin.
+
+Silence != clean: an unreadable or stale source exits 2, never 0.
+
+Exit codes: 0 current · 1 drift found · 2 cannot measure (source missing/stale)
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import runpy
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+STAMP = "%Y-%m-%dT%H:%M:%S"
+TTL_DAYS = 7          # how long a cached provider list is trusted by this tool
+IGNORE = "priors-ignore"
+
+# Only these paths are scanned: the surfaces that SHIP a pin. Tests, knowledge/,
+# docs/ and .agents/ hold history and fixtures — flagging them would be noise.
+SCAN_PREFIXES = (".claude/agents/", ".claude/commands/", ".codex/agents/",
+                 "opencode/agents/", "opencode/commands/", "opencode/plugins/",
+                 "plugins/orchestratormaxxing/skills/", "plugins/orchestratormaxxing/hooks/",
+                 "skills/", "orchestrator/skills/", "plugins/orchestratormaxxing/.codex-plugin/",
+                 "bin/", "deploy/", "install.sh")
+# Tools whose JOB is to name old ids (legacy maps, catalogs, fixtures of the policy).
+SKIP_FILES = {"bin/model-priors", "bin/model-catalog", "bin/harness-verify",
+              "bin/oll", "bin/oll-sync", "bin/model-bench", "bin/model-eval"}
+
+VERSION_TOKEN = re.compile(r"^[a-z]?(\d+(?:\.\d+)*)$")
+ANTHROPIC_TEXT = re.compile(
+    r"\b(?P<name>Fable|Opus|Sonnet|Haiku)\s+(?P<ver>\d+(?:\.\d+)?)\b"
+    r"|\bclaude-(?P<alias>fable|opus|sonnet|haiku)-(?P<maj>\d+)(?:-(?P<min>\d+))?\b")
+
+
+def parse_id(model_id):
+    """(family, version tuple, tag) or None when the id carries no version token.
+
+    `deepseek-v4.1-flash:1017` -> ("deepseek-flash", (4, 1), "1017")
+    `gpt-6.1-sol`              -> ("gpt-sol", (6, 1), "")
+    `gpt-oss:120b`             -> None  (unversioned: cannot be ordered)
+    """
+    base, _, tag = model_id.removeprefix("ollama-cloud/").partition(":")
+    toks = base.split("-")
+    for i, tok in enumerate(toks):
+        if i == 0:
+            continue
+        m = VERSION_TOKEN.match(tok)
+        if m:
+            fam = "-".join(toks[:i] + toks[i + 1:])
+            return fam, tuple(int(x) for x in m.group(1).split(".")), tag
+    return None
+
+
+def _newer(a, b):
+    n = max(len(a), len(b))
+    return tuple(a) + (0,) * (n - len(a)) > tuple(b) + (0,) * (n - len(b))
+
+
+def _age_days(stamp):
+    try:
+        s = stamp.split(".")[0].rstrip("Z")
+        then = datetime.datetime.strptime(s, STAMP).replace(tzinfo=datetime.timezone.utc)
+        return (datetime.datetime.now(datetime.timezone.utc) - then).days
+    except Exception:
+        return None
+
+
+def load_json(path):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def first_existing(*paths):
+    return next((p for p in paths if p and os.path.isfile(p)), None)
+
+
+def priors_path():
+    return first_existing(os.environ.get("MODEL_PRIORS_FILE"),
+                          os.path.join(REPO, "knowledge", "model-priors.json"),
+                          os.path.expanduser("~/.config/orchestratormaxxing/model-priors.json"))
+
+
+def catalog_path():
+    return first_existing(os.environ.get("OLL_MODEL_CATALOG"),
+                          os.path.join(REPO, "knowledge", "model-catalog.json"),
+                          os.path.expanduser("~/.config/orchestratormaxxing/model-catalog.json"))
+
+
+def load_catalog():
+    """(catalog, note). `live_ids` holds only strings and `models` only objects; the
+    note says what was dropped, so a damaged catalog never reads as fully measured."""
+    cat = load_json(catalog_path() or "")
+    if not isinstance(cat, dict):
+        cat = {}
+    ids, models = cat.get("live_ids"), cat.get("models")
+    if not isinstance(ids, list):
+        ids = []
+    if not isinstance(models, dict):
+        models = {}
+    good = [i for i in ids if isinstance(i, str)]
+    note = ""
+    if not good:
+        note = "knowledge/model-catalog.json missing or has no live_ids"
+    elif len(good) != len(ids):
+        note = f"knowledge/model-catalog.json: {len(ids) - len(good)} live_ids entries are not strings"
+    return dict(cat, live_ids=good, models={k: v for k, v in models.items() if isinstance(v, dict)}), note
+
+
+def load_codex():
+    """(cache, note). `models` holds only objects with a string slug; the note says how
+    many listed entries were dropped."""
+    cx = load_json(os.path.expanduser("~/.codex/models_cache.json"))
+    if not isinstance(cx, dict):
+        cx = {}
+    rows = cx.get("models")
+    if not isinstance(rows, list):
+        rows = []
+    good, dropped = [], 0
+    for m in rows:
+        if isinstance(m, dict) and isinstance(m.get("slug"), str):
+            good.append(m)
+        elif not isinstance(m, dict) or m.get("visibility") == "list":
+            dropped += 1   # a hidden entry is never used, so its slug does not matter
+    note = f"~/.codex/models_cache.json: {dropped} damaged model entries" if dropped else ""
+    return dict(cx, models=good), note
+
+
+def _priority(m):
+    p = m.get("priority")
+    return p if isinstance(p, (int, float)) else 99
+
+
+def _is_version(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return bool([int(x) for x in value.split(".")])
+    except ValueError:
+        return False
+
+
+def load_anthropic():
+    """(the priors file's `anthropic` object, note). `latest` keeps only versions the
+    scan can compare; the note names the ones it dropped. An empty one means unknown."""
+    doc = load_json(priors_path() or "")
+    anthropic = doc.get("anthropic") if isinstance(doc, dict) else None
+    if not isinstance(anthropic, dict):
+        return {}, ""   # no verified_at: run_check reports it as unverified
+    latest = anthropic.get("latest") or {}
+    if not isinstance(latest, dict):
+        return dict(anthropic, latest=None), "anthropic: latest is not an object"
+    bad = [n for n in ("fable", "opus", "sonnet", "haiku") if latest.get(n) and not _is_version(latest[n])]
+    if not bad:
+        return anthropic, ""
+    return (dict(anthropic, latest={k: v for k, v in latest.items() if k not in bad}),
+            "anthropic: " + ", ".join(f"latest.{n} is not a version" for n in bad))
+
+
+def live_sets():
+    """provider -> {"ids": set, "age": days|None, "note": str} (a note = not fully measured)."""
+    out = {}
+    cat, note = load_catalog()
+    out["ollama"] = {"ids": set(cat["live_ids"]), "age": _age_days(cat.get("fetched_at", "")), "note": note}
+    cx, note = load_codex()
+    slugs = {m["slug"] for m in cx["models"] if m.get("visibility") == "list"}
+    out["openai"] = {"ids": slugs, "age": _age_days(cx.get("fetched_at", "")),
+                     "note": note if slugs else "~/.codex/models_cache.json missing or empty"}
+    return out
+
+
+def families(ids):
+    fam = {}
+    for mid in ids:
+        p = parse_id(mid)
+        if p:
+            fam.setdefault(p[0], []).append((p[1], mid))
+    for v in fam.values():
+        # newest first; among equals prefer the un-tagged (alias) id
+        v.sort(key=lambda t: (t[0], t[1].count(":") == 0), reverse=True)
+    return fam
+
+
+def provider_of(model_id):
+    return "openai" if model_id.startswith("gpt-") else "ollama"
+
+
+def tracked_files(root):
+    try:
+        out = subprocess.run(["git", "-C", root, "ls-files"], capture_output=True,
+                             text=True, timeout=20, check=True).stdout.split("\n")
+    except Exception:
+        return None
+    return [f for f in out if f and f not in SKIP_FILES and f.startswith(SCAN_PREFIXES)]
+
+
+def legacy_map():
+    """bin/oll's retired-id -> replacement map (the harness's own record of deaths)."""
+    try:
+        return dict(runpy.run_path(os.path.join(HERE, "oll"))["LEGACY_MODEL_REPLACEMENTS"])
+    except Exception:
+        return {}
+
+
+def structural_pins():
+    """Ids bin/oll pins in code (the roster + routing matrix), as (file, id)."""
+    try:
+        mod = runpy.run_path(os.path.join(HERE, "oll"))
+        return [("bin/oll", m) for m in sorted(mod["pinned_models"]())]
+    except Exception:
+        return []
+
+
+def classify(model_id, live, fams, legacy=None, flagship=None):
+    """Finding dict for one pinned id, or None when it is fine / not a model."""
+    if legacy and model_id in legacy:
+        return {"kind": "retired", "id": model_id, "to": legacy[model_id]}
+    p = parse_id(model_id)
+    if not p:
+        return None
+    fam, ver, _tag = p
+    members = fams.get(fam)
+    if not members:
+        # A bare `gpt-5.5` has no tier suffix, so no live family: still a dead
+        # OpenAI pin. Anything else without a live family is an agent name.
+        if flagship and fam == "gpt" and model_id not in live:
+            return {"kind": "retired", "id": model_id, "to": flagship}
+        return None
+    best_ver, best_id = members[0]
+    if model_id not in live:
+        return {"kind": "retired", "id": model_id, "to": best_id}
+    if _newer(best_ver, ver):
+        return {"kind": "superseded", "id": model_id, "to": best_id}
+    return None
+
+
+def scan(root, live, fams, anthropic, legacy, flagship):
+    findings, seen = [], set()
+    stems = sorted({(parse_id(i) and i.split("-")[0].split(":")[0]) for i in
+                    set().union(*[v["ids"] for v in live.values()]) if parse_id(i)} | {"gpt"})
+    pat = re.compile(r"(?<![\w.-])(?:ollama-cloud/)?((?:%s)-[A-Za-z0-9][A-Za-z0-9.:_-]*)"
+                     % "|".join(map(re.escape, stems)))
+    legacy_pat = re.compile(r"(?<![\w.-])(%s)(?![\w.-]|:\w)" %
+                            "|".join(map(re.escape, sorted(legacy, key=len, reverse=True)))) if legacy else None
+    files = tracked_files(root)
+    if files is None:
+        return None
+    for rel in files:
+        try:
+            lines = open(os.path.join(root, rel), errors="replace").read().split("\n")
+        except OSError:
+            continue
+        for n, line in enumerate(lines, 1):
+            if IGNORE in line:
+                continue
+            hits = [m.group(1).rstrip(".:-_,") for m in pat.finditer(line)]
+            if legacy_pat:
+                hits += [m.group(1) for m in legacy_pat.finditer(line)]
+            for mid in hits:
+                key = (rel, n, mid)
+                if key in seen:
+                    continue
+                seen.add(key)
+                prov = provider_of(mid)
+                if not live[prov]["ids"]:
+                    continue
+                f = classify(mid, live[prov]["ids"], fams[prov], legacy, flagship)
+                if f:
+                    findings.append(dict(f, file=rel, line=n))
+            for m in ANTHROPIC_TEXT.finditer(line):
+                name = (m.group("name") or m.group("alias")).lower()
+                ver = (m.group("ver") or ("%s.%s" % (m.group("maj"), m.group("min") or "0")))
+                latest = (anthropic.get("latest") or {}).get(name)
+                if latest and _newer(tuple(int(x) for x in latest.split(".")),
+                                     tuple(int(x) for x in ver.split("."))):
+                    findings.append({"kind": "stale-text", "id": m.group(0), "to": f"{name} {latest}",
+                                     "file": rel, "line": n})
+    return findings
+
+
+def run_check(args):
+    live = live_sets()
+    fams = {p: families(v["ids"]) for p, v in live.items()}
+    anthropic, anthropic_note = load_anthropic()
+    root = args.root or (REPO if os.path.isdir(os.path.join(REPO, ".claude")) else None)
+    if not root:   # installed copy in ~/.local/bin: scan the checkout we were run from
+        try:
+            top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
+                                 text=True, timeout=10).stdout.strip()
+            root = top if os.path.isdir(os.path.join(top, ".claude")) else None
+        except Exception:
+            root = None
+    if not root:
+        print("model-priors: no repo root (run inside orchestratormaxxing or pass --root)", file=sys.stderr)
+        return 2
+    legacy = legacy_map()
+    ranked = sorted((m for m in load_codex()[0]["models"] if m.get("visibility") == "list"),
+                    key=_priority)
+    flagship = ranked[0]["slug"] if ranked else None
+    findings = scan(root, live, fams, anthropic, legacy, flagship)
+    if findings is None:
+        print("model-priors: not a git checkout; cannot list files", file=sys.stderr)
+        return 2
+    same_repo = os.path.realpath(root) == os.path.realpath(REPO)
+    for rel, mid in (structural_pins() if same_repo else []):
+        prov = provider_of(mid)
+        if live[prov]["ids"]:
+            f = classify(mid, live[prov]["ids"], fams[prov], legacy, flagship)
+            if f:
+                findings.append(dict(f, file=rel, line=0))
+
+    unmeasured = [f"{p}: {v['note']}" for p, v in live.items() if v["note"]]
+    if anthropic_note:
+        unmeasured.append(anthropic_note)
+    stale = [f"{p} source {v['age']}d old (>{args.ttl}d)" for p, v in live.items()
+             if v["ids"] and (v["age"] is None or v["age"] > args.ttl)]
+    verified = anthropic.get("verified_at")
+    a_age = _age_days(verified + "T00:00:00") if isinstance(verified, str) else None
+    if a_age is None or a_age > 30:
+        stale.append("anthropic.latest unverified >30d (refresh from the claude-api skill)")
+
+    findings.sort(key=lambda f: ({"retired": 0, "superseded": 1}.get(f["kind"], 2), f["file"], f["line"]))
+    if args.json:
+        print(json.dumps({"findings": findings, "unmeasured": unmeasured, "stale": stale}, indent=1))
+    else:
+        total = len(findings)
+        ollama_n, openai_n = len(live["ollama"]["ids"]), len(live["openai"]["ids"])
+        if not total and not unmeasured and not stale:
+            print(f"model-priors: current ({ollama_n} ollama live, {openai_n} openai listed, "
+                  f"anthropic latest {anthropic.get('latest')})")
+        for f in findings[:args.limit]:
+            where = f"{f['file']}:{f['line']}" if f["line"] else f["file"]
+            print(f"{f['kind']:<10} {where}  {f['id']} -> {f['to']}")
+        if total > args.limit:
+            print(f"... +{total - args.limit} more (--limit {total} or --json)")
+        for note in unmeasured + stale:
+            print(f"unmeasured {note}")
+    if unmeasured or stale:
+        return 2 if not findings else 1
+    return 1 if findings else 0
+
+
+def cmd_refresh(args):
+    age = _age_days(load_catalog()[0].get("fetched_at", ""))
+    if args.if_stale and age is not None and age <= args.ttl:
+        print(f"model-priors: ollama catalog {age}d old (<= {args.ttl}d), no refresh needed")
+    else:
+        proc = subprocess.run([os.path.join(HERE, "model-catalog"), "refresh"],
+                              capture_output=True, text=True, timeout=300)
+        tail = (proc.stdout + proc.stderr).strip().splitlines()[-1:] or [""]
+        print(f"model-priors: model-catalog refresh exit {proc.returncode}: {tail[0][:140]}")
+        if proc.returncode != 0:
+            return 2
+    return run_check(args)
+
+
+USAGE_SHORT = {"Low Usage": "low", "Medium Usage": "med", "High Usage": "high", "Extra High Usage": "xhigh"}
+
+
+def _clip(text, width):
+    text = " ".join((text or "").split())
+    return text if len(text) <= width else text[:width].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _facts_line(f):
+    """Deterministic strengths tags from published facts: cost class, window, vision."""
+    tags = [USAGE_SHORT.get(f.get("usage_label"), "?")]
+    ctx = f.get("context")
+    tags.append(f"{ctx // 1_000_000}M" if ctx and ctx >= 1_000_000 else f"{(ctx or 0) // 1000}K")
+    if f.get("vision"):
+        tags.append("img")
+    return "/".join(tags)
+
+
+def show_rows():
+    """Rows for every live family: its newest id, whether the harness pins it, and the
+    provider's own one-line description. No LLM — the strengths are the vendor's words
+    (Ollama: meta description captured by `model-catalog refresh`; Codex: its cache)."""
+    live = live_sets()
+    facts = load_catalog()[0]["models"]
+    pinned = {m for _f, m in structural_pins()}
+    pinned_fams = {parse_id(m)[0] for m in pinned if parse_id(m)}
+    rows = []
+    fams = families(live["ollama"]["ids"])
+    unversioned = [i for i in live["ollama"]["ids"] if not parse_id(i)]
+    for fam, members in fams.items():
+        mid = members[0][1]
+        rows.append({"provider": "ollama", "id": mid, "pinned": fam in pinned_fams,
+                     "tags": _facts_line(facts.get(mid, {})), "blurb": facts.get(mid, {}).get("blurb"),
+                     "rank": facts.get(mid, {}).get("usage_rank", 9),
+                     "new": facts.get(mid, {}).get("first_seen")})
+    for mid in unversioned:
+        rows.append({"provider": "ollama", "id": mid, "pinned": mid in pinned,
+                     "tags": _facts_line(facts.get(mid, {})), "blurb": facts.get(mid, {}).get("blurb"),
+                     "rank": facts.get(mid, {}).get("usage_rank", 9),
+                     "new": facts.get(mid, {}).get("first_seen")})
+    by_slug = {m["slug"]: m for m in load_codex()[0]["models"]}
+    for fam, members in families(live["openai"]["ids"]).items():
+        mid = members[0][1]
+        ctx = int(by_slug.get(mid, {}).get("context_window") or 0)
+        rows.append({"provider": "openai", "id": mid, "pinned": True,
+                     "tags": f"{ctx // 1000}K" if ctx else "?",
+                     "blurb": by_slug.get(mid, {}).get("description"), "rank": 5})
+    return rows, live
+
+
+def cmd_show(args):
+    rows, live = show_rows()
+    # Doctrine: normal fanout is HEAVY frontier only, so small low-usage models are
+    # hidden unless asked (--all). Order: newly seen first (first_seen is the only
+    # deterministic "newer" signal), then cheapest class, then id.
+    cands = sorted((r for r in rows if not r["pinned"] and (args.all or r["rank"] >= 1)),
+                   key=lambda r: (r.get("new") is None, -int((r.get("new") or "0").replace("-", "")), r["rank"], r["id"]))
+    pins = sorted((r for r in rows if r["pinned"]), key=lambda r: (r["provider"], r["rank"], r["id"]))
+    if args.json:
+        print(json.dumps({"candidates": cands, "pinned": pins}, indent=1))
+        return 0
+    width = 400 if args.wide else 96
+
+    def table(title, items, limit):
+        print(f"{title} ({len(items)})")
+        for r in items[:limit]:
+            mark = "NEW " if r.get("new") else "    "
+            print(f"  {r['id']:<26}{r['tags']:<14}{mark}{_clip(r['blurb'], width)}")
+        if len(items) > limit:
+            print(f"  ... +{len(items) - limit} more (--all)")
+    limit = 99 if args.all else 8
+    table("CANDIDATES — live families no role pins yet (dispatchable? oll --check-available-model <id> --json)", cands, limit)
+    if args.pinned or args.all:
+        table("PINNED — newest id of each family a role already uses", pins, 99)
+    for p, v in live.items():
+        if v["note"] or (v["age"] or 0) > args.ttl:
+            print(f"unmeasured {p}: {v['note'] or str(v['age']) + 'd old'}")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="model-priors", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--root", help="repo root to scan (default: this checkout)")
+    common.add_argument("--json", action="store_true")
+    common.add_argument("--limit", type=int, default=12, help="max findings printed (default 12)")
+    common.add_argument("--ttl", type=int, default=TTL_DAYS)
+    sub.add_parser("check", parents=[common])
+    r = sub.add_parser("refresh", parents=[common])
+    r.add_argument("--if-stale", action="store_true", help="only fetch when the catalog is older than --ttl")
+    sh = sub.add_parser("show", parents=[common])
+    sh.add_argument("--all", action="store_true", help="every candidate and every pinned family")
+    sh.add_argument("--pinned", action="store_true", help="also list pinned families")
+    sh.add_argument("--wide", action="store_true", help="full vendor description (default clipped to 96 chars)")
+    args = ap.parse_args(sys.argv[1:] or ["check"])
+    return {"check": run_check, "refresh": cmd_refresh, "show": cmd_show}[args.cmd or "check"](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

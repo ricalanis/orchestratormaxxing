@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "--cases",
+  "{SANDBOX}/missing.json",
+  "--out",
+  "{SANDBOX}/out",
+  "--n",
+  "1",
+  "--json",
+  "--repo",
+  "{REPO}"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "cases.json": "[{\"id\": \"c1\", \"source\": \"synthetic\", \"kind\": \"case\", \"prompt\": \"lista la cola\", \"expect\": {\"tool\": \"loop-queue\", \"required_args\": [\"list\"], \"forbidden_args\": [\"add\"]}}, {\"id\": \"c2\", \"source\": \"synthetic\", \"kind\": \"control\", \"prompt\": \"audita la memoria\", \"expect\": {\"tool\": \"mem-audit\", \"required_args\": [], \"forbidden_args\": []}}]",
+  "model-output.txt": "{\"tool\": \"loop-queue\", \"args\": {\"list\": true}}\n"
+ },
+ "id": "tool-use-eval-run-path-traversal-05",
+ "kinds": [
+  "path-traversal"
+ ],
+ "note": "--cases {SANDBOX}/missing.json",
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/tool-use-eval"
+}

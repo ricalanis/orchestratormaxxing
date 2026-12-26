@@ -1,0 +1,28 @@
+{
+ "argv": [
+  "dismiss",
+  "\u00f1and\u00fa \ud83c\udf89\ud83d\udc69\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66 \ud83c\uddf2\ud83c\uddfd \u00bfs\u00ed? \u2014 \u00abg\u00fcero\u00bb"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/intent-queue.jsonl": "{\"id\": \"iq-73d9c74b\", \"ts\": \"2026-12-24T12:00:00Z\", \"kind\": \"unscored-leads\", \"source\": \"hermes-watch\", \"load_bearing\": false, \"urgency\": 2, \"intent\": \"score the 3 unscored leads\", \"status\": \"open\", \"round\": null}\n{\"id\": \"iq-11223344\", \"ts\": \"2026-12-24T12:00:00Z\", \"kind\": \"stale-deal\", \"source\": \"hermes-watch\", \"load_bearing\": true, \"urgency\": 3, \"intent\": \"follow up on the stale deal\", \"status\": \"claimed\", \"round\": null}\n{\"id\": \"iq-55667788\", \"ts\": \"2026-11-01T09:00:00Z\", \"kind\": \"manual\", \"source\": \"manual\", \"load_bearing\": false, \"urgency\": 0, \"intent\": \"tidy the funnel snapshot\", \"status\": \"dismissed\", \"round\": \"2026-11-02\"}\n"
+ },
+ "id": "intent-queue-dismiss-spanish-unicode-01",
+ "kinds": [
+  "spanish-unicode"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/intent-queue"
+}

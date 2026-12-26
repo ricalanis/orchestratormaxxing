@@ -40,7 +40,7 @@ elif scenario == "position_bias":
 elif scenario == "split":
     # one judge family favors G both orders, the other favors R — a 2-2 split
     other = {"1": "2", "2": "1"}.get(g_num)
-    verdict = g_num if "qwen" in model else other
+    verdict = g_num if "mistral" in model else other
 elif scenario in ("g_better", "load_bearing_loss") and g_num:
     verdict = g_num
     loser = {"1": "2", "2": "1"}[g_num]

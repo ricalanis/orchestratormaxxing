@@ -1,0 +1,31 @@
+{
+ "argv": [
+  "match",
+  "--class",
+  "first-pass-code",
+  "--json"
+ ],
+ "expect": {
+  "exit": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/orchestration-wins.jsonl": "{\"id\": \"win-f38d2947\", \"ts\": \"2026-12-24T12:00:00Z\", \"task_class\": \"first-pass-code\", \"shape\": \"fanout-2\", \"workers\": [\"glm-5.4\", \"kimi-k3\"], \"survivors\": 0, \"delivered\": true, \"cost_usd\": \"1.5e3\", \"contract\": \"parser handles empty input\", \"status\": \"active\", \"assumptions\": [], \"exceptions\": [], \"supported_cases\": [], \"specificity_complete\": false}\n{\"id\": \"win-00c0ffee\", \"ts\": \"2026-11-15T07:30:00Z\", \"task_class\": \"first-pass-code\", \"shape\": \"single\", \"workers\": [\"deepseek-v4.1-flash\"], \"survivors\": 0, \"delivered\": true, \"cost_usd\": null, \"contract\": \"sorts a list\", \"status\": \"demoted\", \"assumptions\": [\"ascii\"], \"exceptions\": [\"empty\"], \"supported_cases\": [\"sorted\", \"reversed\"], \"specificity_complete\": true, \"note\": \"regressed\"}\n{\"id\": \"win-12345678\", \"ts\": \"2026-12-24T12:00:00Z\", \"task_class\": \"review\", \"shape\": \"single\", \"workers\": [\"kimi-k3\"], \"survivors\": 0, \"delivered\": true, \"cost_usd\": 0.0, \"contract\": \"flags the off-by-one\", \"status\": \"active\", \"assumptions\": [], \"exceptions\": [], \"supported_cases\": [], \"specificity_complete\": false}\n"
+ },
+ "id": "win-log-match-amount-formats-02",
+ "kinds": [
+  "amount-formats"
+ ],
+ "origin": "synthetic",
+ "stdin": "",
+ "surface": "bin/win-log"
+}

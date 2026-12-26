@@ -1,0 +1,37 @@
+{
+ "argv": [
+  "add",
+  "active cycle Cycle FX-1 delivery-rate 52% (<60%) \u2014 re-scope the cycle with the operator",
+  "--kind",
+  "velocity-gap",
+  "--source",
+  "hermes-watch",
+  "--load-bearing",
+  "--urgency",
+  "2"
+ ],
+ "expect": {
+  "adds_records": 1,
+  "exit": [
+   0
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/intent-queue.jsonl": "{\"id\": \"iq-fixture1\", \"ts\": \"2026-12-24T00:00:00Z\", \"kind\": \"velocity-gap\", \"source\": \"hermes-watch\", \"load_bearing\": true, \"urgency\": 2, \"intent\": \"active cycle Cycle FX-1 delivery-rate 55% (<60%) \\u2014 re-scope the cycle with the operator\", \"status\": \"open\", \"round\": null}\n"
+ },
+ "id": "received-d8-intent-queue-add-changed-reading-01",
+ "note": "a direct add with a changed reading still appends a second row: intent-queue dedupes on text by design, and the fix keeps hermes-watch from calling add",
+ "origin": "dataflow-sweep",
+ "received": {
+  "finding": "D8",
+  "fix": "none needed: behaviour kept as it is",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/dataflow-sweep-to-ugly-inputs-9.md"
+ },
+ "stdin": "",
+ "surface": "bin/intent-queue"
+}

@@ -29,15 +29,14 @@ Run any time. This is what proves the harness is *wired* correctly.
 - No forbidden flags outside prose: `--strict-config`, `--full-auto`, `--yolo`,
   `--ask-for-approval`, `--include-plan-tool` (none exist in codex-cli 0.144.6 /
   `--strict-config` aborts on this user's config).
-- `ultra` appears only in the sentence forbidding it (it's an orchestration mode, not
-  a reasoning effort — `max` is the deepest single agent).
+- The read-only critique uses `high`. Verify effort support against the selected model.
 - Every `codex exec` block carries: an explicit `-s`, `--ephemeral`,
   `--skip-git-repo-check`, `--ignore-user-config`, and a **pinned**
   `-c model_reasoning_effort=<effort>` (ignoring config silently drops effort to `none`).
   The planning-side blocks — Sol's critique and the planner's consult — pin `high` and take
-  the surviving `gpt-5.6-sol` default with no `-m`. The step-5 execution-chunk block is the
+  an explicit `-m gpt-6.2-sol`. The step-5 execution-chunk block is the
   escalation rung above lane 2, so it pins `-m` **and** the tier's matching effort together
-  (`gpt-5.6-luna`/`low` → `gpt-5.6-terra`/`medium` → `gpt-5.6-sol`/`high`); one without the
+  (`gpt-6-luna`/`low` → `gpt-6.1-terra`/`medium` → `gpt-6.2-sol`/`high`); one without the
   other is the bug the lint exists to catch.
 - Structural bits present: `EXECUTION SHAPE` in the planner; the "paste verbatim" rule
   and the "Sol's review is not user consent" line in the skill; artifact-dir references.
@@ -50,10 +49,10 @@ Run any time. This is what proves the harness is *wired* correctly.
 ART=~/.claude/fableplan-artifacts; mkdir -p "$ART"
 BASE="$ART/VALIDATION-smoke-$(date +%Y%m%d-%H%M%S)-$$"
 printf 'Reply with exactly: HARNESS-OK\n' > "$BASE.prompt.txt"
-codex exec -s read-only -C "$PWD" --skip-git-repo-check --ephemeral \
+codex exec -s read-only -m gpt-6.2-sol -C "$PWD" --skip-git-repo-check --ephemeral \
   --ignore-user-config -c model_reasoning_effort=high \
   -o "$BASE.md" - < "$BASE.prompt.txt" 2>&1 | grep -iE 'model:|reasoning effort:'
-# expect: model gpt-5.6-sol, reasoning effort high, exit 0, "HARNESS-OK" in $BASE.md,
+# expect: model gpt-6.2-sol, reasoning effort high, exit 0, "HARNESS-OK" in $BASE.md,
 # and the prompt+output pair on disk. Delete the two smoke files after (keep the
 # audit trail clean).
 rm -f "$BASE.prompt.txt" "$BASE.md"

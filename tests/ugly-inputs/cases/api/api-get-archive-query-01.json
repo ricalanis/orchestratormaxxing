@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-get-archive-query-01",
+ "kinds": [
+  "amount-formats",
+  "duplicate-keys",
+  "empty",
+  "invalid-utf8",
+  "nan-infinity",
+  "nul",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode"
+ ],
+ "note": "no parameters, then every query parameter set to each ugly value, then given twice",
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=abc\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=-1\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=0\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=99999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=1e999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=NaN\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=Infinity\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=%00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=1,500.00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=1.500%2C00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=2026-02-30\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=2026-W53\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=31%2F12%2F2026\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=%E2%80%AE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=..%2F..%2Fetc%2Fpasswd\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=true\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=null\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=%C3%B1and%C3%BA\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=%FF%FE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/archive?group=1&group=2\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

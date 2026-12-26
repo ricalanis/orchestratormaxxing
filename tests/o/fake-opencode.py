@@ -13,6 +13,15 @@ import os
 import subprocess
 import sys
 
+if sys.argv[1:2] == ["models"]:
+    print("opencode-go/other" if os.environ.get("FAKE_GO_UNAVAILABLE") else "opencode-go/muse-ember-1.1")
+    raise SystemExit(0)
+
+if sys.argv[1:] == ["--version"]:
+    print("1.18.35")
+    raise SystemExit(0)
+
+
 
 def payload_for(line: str, turn: int) -> dict[str, str]:
     pane = os.environ.get("TMUX_PANE", "%0").lstrip("%") or "0"
@@ -32,9 +41,6 @@ def payload_for(line: str, turn: int) -> dict[str, str]:
         base["finish"] = "error"
         base["text"] = ""
         base["error_code"] = "429"
-    elif "TRUNCATED_PARTIAL" in line:
-        base["finish"] = "length"
-        base["text"] = "PARTIAL-WORK"
     elif "OVERSIZE_FINAL" in line:
         base["text"] = "X" * 70000
     return base
@@ -74,17 +80,18 @@ def run_mode(argv: list[str]) -> int:
         fh.write(str(turn))
     if "NO_EVENT" in line:
         import time
-        time.sleep(600)          # the runner's timeout is the only way out
+        # Report the actual provider PID only once it has reached the blocked
+        # turn. The owner is the test shell, independent of the tmux pane.
+        owner = int(os.environ["O_FIXTURE_OWNER_PID"])
+        with open(os.environ["OPENCODE_ARGS_LOG"] + ".blocked", "w") as fh:
+            print(os.getpid(), file=fh)
+        while True:
+            try:
+                os.kill(owner, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.2)
         return 0
-    if "ERROR_MULTI_PARTIAL" in line:
-        base_mid = f"msg_fake{os.getpid()}_{turn}"
-        for suffix, text in (("old", "STALE-PARTIAL"), ("latest", "LATEST-PARTIAL")):
-            other_mid = f"{base_mid}_{suffix}"
-            print(json.dumps({"type": "text", "sessionID": sid,
-                              "part": {"type": "text", "sessionID": sid,
-                                       "messageID": other_mid, "text": text}},
-                             separators=(",", ":")), flush=True)
-        return 1                 # error after two message ids, no terminal event
     pay = payload_for(line, turn)
     pay["session_id"] = sid
     mid = pay["message_id"]
@@ -92,6 +99,13 @@ def run_mode(argv: list[str]) -> int:
         part = dict(part); part["sessionID"] = sid; part["messageID"] = mid
         print(json.dumps({"type": kind, "sessionID": sid, "part": part}, separators=(",", ":")), flush=True)
     ev("step_start", {"type": "step-start"})
+    if "PROGRESS_THREE_TOOLS" in line or os.environ.get("OPENCODE_FAKE_PROGRESS") == "1":
+        import time
+        for tool in ("read", "edit", "bash"):
+            ev("tool_use", {"type": "tool", "tool": tool,
+                            "state": {"status": "completed", "input": {"secret": "PRIVATE_TOOL_SENTINEL"},
+                                      "output": "PRIVATE_TOOL_SENTINEL"}})
+        time.sleep(7)
     if "PROVIDER_ERROR" in line:
         print(json.dumps({"type": "error", "sessionID": sid,
                           "error": {"name": "ProviderRateLimit"},
@@ -114,12 +128,12 @@ def main() -> int:
     if sys.argv[1:2] == ["run"]:
         return run_mode(sys.argv[2:])
     delegated = os.environ.get("ORCHESTRATORMAXXING_O_DELEGATED") == "1"
-    if "--auto" in sys.argv[1:] and not delegated:
+    # Since 2026-09-13 every `o`-launched session runs with --auto (the OpenCode
+    # equivalent of `c`'s --dangerously-skip-permissions); the delegated marker
+    # is now orthogonal to auto mode. Only the marker itself is asserted.
+    if delegated and os.environ.get("ORCHESTRATORMAXXING_HARNESS_CHILD") != "1":
         print("UNMARKED_DELEGATED_WORKER", file=sys.stderr)
         return 93
-    if "--auto" not in sys.argv[1:] and delegated:
-        print("INTERACTIVE_WORKER_WAS_MARKED_DELEGATED", file=sys.stderr)
-        return 94
     if "--startup-probe" in sys.argv[1:]:
         attached = subprocess.run(
             ["tmux", "display-message", "-p", "#{session_attached}"],

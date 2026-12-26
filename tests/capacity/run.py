@@ -3,15 +3,20 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -97,7 +102,7 @@ def run(tool: Path, base_url: str, fake_bin: Path, extra: list[str] | None = Non
     env.update({
         "PATH": f"{fake_bin}:{env.get('PATH', '')}",
         "CAPACITY_HERMES_URL": base_url,
-        "CAPACITY_TIMEOUT": "2",
+        "CAPACITY_TIMEOUT": "2", "COLUMNS": "140",
     })
     if env_extra:
         env.update(env_extra)
@@ -107,8 +112,28 @@ def run(tool: Path, base_url: str, fake_bin: Path, extra: list[str] | None = Non
     )
 
 
+def check_rpc_wait() -> None:
+    # Reproduce Darwin's select(2) limit without waiting for the long deadline.
+    read = runpy.run_path(str(TOOL))["_read_rpc"]
+    process = SimpleNamespace(stdout=io.StringIO('{"id": 2}\n'))
+    deadline = 9_223_372_036
+    times = iter([0, deadline - 0.25])
+    waits = []
+
+    def select_once(readers, writers, errors, timeout):
+        check(0 < timeout <= 100_000_000, f"C10 invalid Darwin select timeout {timeout}")
+        waits.append(timeout)
+        return (readers if len(waits) == 2 else [], [], [])
+
+    with patch.dict(read.__globals__, select=SimpleNamespace(select=select_once),
+                    time=SimpleNamespace(monotonic=lambda: next(times))):
+        check(read(process, 2, deadline) == {"id": 2}, "C10 lost the reply after a partial wait")
+    check(waits[-1] == 0.25, f"C10 failed to honor the original deadline: {waits}")
+
+
 def main() -> int:
     check(TOOL.is_file(), f"C0 RED: missing executable {TOOL}")
+    check_rpc_wait()
     with tempfile.TemporaryDirectory(prefix="capacity-contract-") as temp:
         scratch = Path(temp)
         fake_bin = scratch / "bin"
@@ -118,10 +143,12 @@ def main() -> int:
         fake_codex.chmod(0o755)
         codex_log = scratch / "codex.jsonl"
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        # This loopback fixture must start without resolving the runner's hostname.
+        server = ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        base = f"http://127.0.0.1:{server.server_port}"
+        base = f"http://127.0.0.1:{server.server_address[1]}"
         try:
             # C1: help and invalid usage are typed.
             result = run(TOOL, base, fake_bin, ["--help"])
@@ -166,10 +193,12 @@ def main() -> int:
             check("███████░░░" in result.stdout, "C3 expected a ten-cell 69.9% bar")
             check("90% Fable" in result.stdout and "2500 credits" in result.stdout
                   and "2 resets" in result.stdout, "C3 compact fields missing")
-            check("Claude Aug 14 22:00" in result.stdout,
-                  f"C3 Claude reset not converted to Monterrey time: {result.stdout}")
-            check("Ollama 4 days" in result.stdout and "Codex Aug 17" in result.stdout,
-                  "C3 reset summary missing")
+            rows = [line for line in result.stdout.splitlines() if "█" in line]
+            check(len(rows) == 3 and len({line.index("█") for line in rows}) == 1,
+                  f"C3 misaligned bars: {result.stdout}")
+            for line, name, reset in zip(rows, ["Claude", "Codex", "Ollama"],
+                                         ["Aug 14 22:00", "Aug 17", "4 days"]):
+                check(name in line and reset in line, f"C3 missing {name} reset: {line}")
             check(len([line for line in result.stdout.splitlines() if line.strip()]) <= 6,
                   "C3 default output exceeded six non-empty lines")
 
@@ -191,6 +220,18 @@ def main() -> int:
             check(last_good["available"] and last_good["status"] == "warning"
                   and last_good["refresh_error"] == "page still loading",
                   "C4 last-good reading or its refresh warning was hidden")
+
+            # C4b: T3's omaxx probe argv (--json --no-refresh --timeout 5) is accepted,
+            # emits the providers JSON, and performs no refresh POST.
+            State.mode = "ok"
+            State.requests.clear()
+            result = run(TOOL, base, fake_bin, ["--json", "--no-refresh", "--timeout", "5"])
+            check(result.returncode == 0, f"C4b T3 probe argv rejected: rc={result.returncode} err={result.stderr}")
+            probe = json.loads(result.stdout)
+            check(isinstance(probe.get("providers"), dict) and "claude" in probe["providers"],
+                  "C4b T3 probe JSON lacks providers.claude")
+            check(not any(method == "POST" for method, _ in State.requests),
+                  f"C4b --no-refresh issued a refresh: {State.requests}")
 
             # C5: one provider can fail; all-provider failure is exit 1.
             State.mode = "claude_down"
@@ -294,7 +335,7 @@ def main() -> int:
             server.server_close()
             thread.join(timeout=2)
 
-    print("capacity contract: 9/9 PASS")
+    print("capacity contract: 10/10 PASS")
     return 0
 
 

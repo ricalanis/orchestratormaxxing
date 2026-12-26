@@ -1,0 +1,33 @@
+{
+ "argv": [
+  "resolve",
+  "lq-fixture1",
+  "--if-status",
+  "open",
+  "--note",
+  "auto"
+ ],
+ "expect": {
+  "exit": [
+   1
+  ],
+  "max_seconds": 5,
+  "no_traceback": true,
+  "stdout_json": false,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {
+  "knowledge/loop-queue.jsonl": "{\"id\": \"lq-fixture1\", \"ts\": \"2026-12-24T00:00:00Z\", \"layer\": \"V\", \"source\": \"harness-verify\", \"flaw\": \"harness-verify red @ bin/fixture-tool: behavioral contract missing\", \"status\": \"claimed\", \"claimed_by\": \"round-fx\", \"claimed_at\": \"2026-12-24T00:05:00Z\", \"host\": \"host-fx\"}\n"
+ },
+ "id": "received-d7-loop-queue-resolve-if-status-01",
+ "note": "resolve --if-status open against an item a round has claimed: refused with exit 1 and the item stays claimed",
+ "origin": "dataflow-sweep",
+ "received": {
+  "finding": "D7",
+  "fix": "7f69e4a on t3/cleanup-3-6-dataflow-sweep-architecture",
+  "handoff": "knowledge/cleanup-2026-12/handoffs/dataflow-sweep-to-ugly-inputs-8.md"
+ },
+ "stdin": "",
+ "surface": "bin/loop-queue"
+}

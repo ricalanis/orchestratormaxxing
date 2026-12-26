@@ -280,27 +280,6 @@ def update_initiative(initiative_id: str, fields: dict) -> dict:
     return {"status": "updated", "initiative": get_initiative(initiative_id)}
 
 
-def drop_stored_progress(initiative_id: str) -> bool:
-    """An initiative that gains its first epic becomes DERIVED — the stored
-    number is dropped so it can't masquerade (the Phase-2 ratchet, DB form)."""
-    conn = db.get_conn()
-    try:
-        cur = conn.execute(
-            "UPDATE initiatives SET progress = NULL, updated_at = ? "
-            "WHERE id = ? AND progress IS NOT NULL", (_now(), initiative_id))
-        if cur.rowcount:
-            _log(conn, initiative_id, "initiative_updated",
-                 {"changed": {"progress": {"to": None}},
-                  "via": "epic-created-progress-now-derived"})
-        conn.commit()
-        dropped = bool(cur.rowcount)
-    finally:
-        conn.close()
-    if dropped:
-        export_roadmap()
-    return dropped
-
-
 # ---------------------------------------------------------------- export
 
 def export_roadmap() -> None:

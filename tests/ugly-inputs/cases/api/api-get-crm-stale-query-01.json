@@ -1,0 +1,32 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-get-crm-stale-query-01",
+ "kinds": [
+  "amount-formats",
+  "duplicate-keys",
+  "empty",
+  "invalid-utf8",
+  "nan-infinity",
+  "nul",
+  "numbers",
+  "odd-dates",
+  "path-traversal",
+  "spanish-unicode"
+ ],
+ "note": "no parameters, then every query parameter set to each ugly value, then given twice",
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=abc&include_stalled=abc\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=-1&include_stalled=-1\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=0&include_stalled=0\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=99999999999999999999&include_stalled=99999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=1e999&include_stalled=1e999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=NaN&include_stalled=NaN\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=Infinity&include_stalled=Infinity\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=&include_stalled=\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=%00&include_stalled=%00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=1,500.00&include_stalled=1,500.00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=1.500%2C00&include_stalled=1.500%2C00\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=2026-02-30&include_stalled=2026-02-30\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=2026-W53&include_stalled=2026-W53\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=31%2F12%2F2026&include_stalled=31%2F12%2F2026\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=%E2%80%AE&include_stalled=%E2%80%AE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=..%2F..%2Fetc%2Fpasswd&include_stalled=..%2F..%2Fetc%2Fpasswd\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999&include_stalled=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=true&include_stalled=true\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=null&include_stalled=null\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=%C3%B1and%C3%BA&include_stalled=%C3%B1and%C3%BA\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=%FF%FE&include_stalled=%FF%FE\"}\n{\"body\": \"\", \"headers\": {}, \"method\": \"GET\", \"path\": \"/api/crm/stale?days=1&days=2&include_stalled=1&include_stalled=2\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

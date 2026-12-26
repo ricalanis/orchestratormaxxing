@@ -1,0 +1,23 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 20,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_json": true,
+  "store": "atomic",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "api-post-session-events-wrong-type-01",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "the wrong, a missing and a lying content type",
+ "origin": "synthetic",
+ "stdin": "{\"body\": \"{\\\"kind\\\": \\\"stop\\\", \\\"session_id\\\": \\\"s\\\", \\\"session_key\\\": \\\"k\\\", \\\"host\\\": \\\"h\\\", \\\"payload\\\": {\\\"a\\\": 1}}\", \"headers\": {\"Content-Type\": \"text/plain\"}, \"method\": \"POST\", \"path\": \"/api/session-events\"}\n{\"body\": \"{\\\"kind\\\": \\\"stop\\\", \\\"session_id\\\": \\\"s\\\", \\\"session_key\\\": \\\"k\\\", \\\"host\\\": \\\"h\\\", \\\"payload\\\": {\\\"a\\\": 1}}\", \"headers\": {}, \"method\": \"POST\", \"path\": \"/api/session-events\"}\n{\"body\": \"{\\\"kind\\\": \\\"stop\\\", \\\"session_id\\\": \\\"s\\\", \\\"session_key\\\": \\\"k\\\", \\\"host\\\": \\\"h\\\", \\\"payload\\\": {\\\"a\\\": 1}}\", \"headers\": {\"Content-Type\": \"application/json; charset=latin-1\"}, \"method\": \"POST\", \"path\": \"/api/session-events\"}\n{\"body\": \"{\\\"kind\\\": \\\"stop\\\", \\\"session_id\\\": \\\"s\\\", \\\"session_key\\\": \\\"k\\\", \\\"host\\\": \\\"h\\\", \\\"payload\\\": {\\\"a\\\": 1}}\", \"headers\": {\"Content-Type\": \"multipart/form-data; boundary=x\"}, \"method\": \"POST\", \"path\": \"/api/session-events\"}\n{\"body\": \"{\\\"kind\\\": \\\"stop\\\", \\\"session_id\\\": \\\"s\\\", \\\"session_key\\\": \\\"k\\\", \\\"host\\\": \\\"h\\\", \\\"payload\\\": {\\\"a\\\": 1}}\", \"headers\": {\"Content-Encoding\": \"gzip\", \"Content-Type\": \"application/json\"}, \"method\": \"POST\", \"path\": \"/api/session-events\"}\n",
+ "surface": "orchestrator/dashboard/api.py"
+}

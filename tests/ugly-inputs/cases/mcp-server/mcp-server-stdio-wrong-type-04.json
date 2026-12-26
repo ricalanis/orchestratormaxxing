@@ -1,0 +1,27 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 10,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "\"code\": -32600",
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-wrong-type-04",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "a request line that is valid JSON but not a request object: \"tools/list\"",
+ "origin": "synthetic",
+ "stdin": "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {}}\n\"tools/list\"\n{\"jsonrpc\": \"2.0\", \"id\": 99, \"method\": \"tools/call\", \"params\": {\"name\": \"list_tasks\", \"arguments\": {\"limit\": 1}}}\n",
+ "surface": "orchestrator/mcp_server.py"
+}

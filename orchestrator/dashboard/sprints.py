@@ -476,88 +476,137 @@ def set_task_status(task_id: str, status: str) -> dict:
         return {"status": "error", "error": f"unknown board status '{status}'"}
     conn = get_conn()
     try:
-        prior = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        if prior is None:
+        conn.execute("BEGIN IMMEDIATE")
+        effects = {}
+        from_status = write_task_status(conn, task_id, status, _effects=effects)
+        if from_status is None:
             return {"status": "error", "error": "task not found"}
-        from_status = prior["status"]
-        now = int(time.time())
-        if status == "in_progress":
-            conn.execute(
-                "UPDATE tasks SET status = ?, started_at = COALESCE(started_at, ?), completed_at = NULL WHERE id = ?",
-                (status, now, task_id),
-            )
-        elif status == "done":
-            # A dashboard →done is operator-initiated, so it counts as reviewed
-            # (the human is the one moving it). Agent completions arrive via the
-            # hermes CLI, NOT this path, so they land with reviewed_at NULL and
-            # surface in the operator's Inbox for acceptance.
-            conn.execute(
-                "UPDATE tasks SET status = ?, completed_at = COALESCE(completed_at, ?), "
-                "reviewed_at = COALESCE(reviewed_at, ?) WHERE id = ?",
-                (status, now, now, task_id),
-            )
-        elif status == "review":
-            # Finished, awaiting the operator's accept: completed_at stamps (the
-            # work IS finished) but reviewed_at stays NULL until accept_task.
-            conn.execute(
-                "UPDATE tasks SET status = ?, completed_at = COALESCE(completed_at, ?), "
-                "reviewed_at = NULL WHERE id = ?",
-                (status, now, task_id),
-            )
-        elif status == "backlog":
-            # rejected → backlog is the sanctioned RESURRECT path (Phase 3
-            # decision: rejected is resurrectable, not terminal). Clear the
-            # rejection reason so the revived card starts clean.
-            conn.execute(
-                "UPDATE tasks SET status = ?, started_at = NULL, completed_at = NULL, "
-                "rejection_reason = NULL WHERE id = ?",
-                (status, task_id),
-            )
-        else:  # ready, blocked, rejected, cancelled
-            # rejected/cancelled clear completed_at on purpose: the work did not
-            # complete, and leaving the stamp would count it as delivery.
-            # rejection_reason is reject_task's to write — this path only names
-            # where the card is.
-            conn.execute(
-                "UPDATE tasks SET status = ?, completed_at = NULL WHERE id = ?",
-                (status, task_id),
-            )
-        # --- the cadence loop closure (journey fase 1, step 5) ---------------
-        # A commercial card moving to `done` means the touch HAPPENED, and until
-        # now that fact died on the board: the nurture step stayed `pending`
-        # forever, `sent_at` was never written (so compliance could not be
-        # nonzero), touch_count never moved and next_touch_date kept whatever
-        # flat +7d had been stamped on it.
-        #
-        # SAME TRANSACTION as the status write, by ruling 8's shape — the helper
-        # receives this connection and never opens one. A commit that landed the
-        # `done` but rolled back the step would leave a card the operator
-        # finished and a cadence that still believes it is pending, i.e. the
-        # card gets minted again tomorrow.
-        #
-        # Best-effort by design: a task move must never fail because the
-        # commercial side-effect could not be written. A missed closure is
-        # repaired by the next `reconcile` (the card is settled, so its slot is
-        # free and the step's precondition check closes it).
-        cadence_closed = None
-        if status == "done":
-            try:
-                from . import cadence
-                cadence_closed = cadence.complete_step_for_task(conn, task_id)
-            except Exception:
-                cadence_closed = None
-        if from_status == "rejected" and status == "backlog":
-            _log_event(conn, task_id, "resurrected", {"via": "dashboard"})
-        if from_status != status:
-            _log_event(conn, task_id, "status_changed",
-                       {"from": from_status, "to": status, "via": "dashboard"})
         conn.commit()
-        agent_task = None
-        if status == "done":
-            row2 = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()
-            agent_task = row2 and row2["assignee"] and row2["assignee"] not in ("ricardo", "user")
     finally:
         conn.close()
+    result = after_task_status(task_id, status, from_status)
+    result.update(effects)
+    return result
+
+
+def write_task_status(conn, task_id: str, status: str, *, _effects: Optional[dict] = None) -> Optional[str]:
+    """The in-transaction half of set_task_status: the caller owns the open
+    transaction and commits. Returns the prior status, or None if no such task.
+    The caller must run after_task_status once the transaction commits."""
+    if status not in _BOARD_STATUSES:
+        raise ValueError(f"unknown board status '{status}'")
+    prior = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if prior is None:
+        return None
+    from_status = prior["status"]
+    now = int(time.time())
+    if status == "in_progress":
+        conn.execute(
+            "UPDATE tasks SET status = ?, started_at = COALESCE(started_at, ?), completed_at = NULL WHERE id = ?",
+            (status, now, task_id),
+        )
+    elif status == "done":
+        # A dashboard →done is operator-initiated, so it counts as reviewed
+        # (the human is the one moving it). Agent completions arrive via the
+        # hermes CLI, NOT this path, so they land with reviewed_at NULL and
+        # surface in the operator's Inbox for acceptance.
+        conn.execute(
+            "UPDATE tasks SET status = ?, completed_at = COALESCE(completed_at, ?), "
+            "reviewed_at = COALESCE(reviewed_at, ?) WHERE id = ?",
+            (status, now, now, task_id),
+        )
+    elif status == "review":
+        # Finished, awaiting the operator's accept: completed_at stamps (the
+        # work IS finished) but reviewed_at stays NULL until accept_task.
+        conn.execute(
+            "UPDATE tasks SET status = ?, completed_at = COALESCE(completed_at, ?), "
+            "reviewed_at = NULL WHERE id = ?",
+            (status, now, task_id),
+        )
+    elif status == "backlog":
+        # rejected → backlog is the sanctioned RESURRECT path (Phase 3
+        # decision: rejected is resurrectable, not terminal). Clear the
+        # rejection reason so the revived card starts clean.
+        conn.execute(
+            "UPDATE tasks SET status = ?, started_at = NULL, completed_at = NULL, "
+            "rejection_reason = NULL WHERE id = ?",
+            (status, task_id),
+        )
+    else:  # ready, blocked, rejected, cancelled
+        # rejected/cancelled clear completed_at on purpose: the work did not
+        # complete, and leaving the stamp would count it as delivery.
+        # rejection_reason is reject_task's to write — this path only names
+        # where the card is.
+        conn.execute(
+            "UPDATE tasks SET status = ?, completed_at = NULL WHERE id = ?",
+            (status, task_id),
+        )
+    # --- the cadence loop closure (journey fase 1, step 5) ---------------
+    # A commercial card moving to `done` means the touch HAPPENED, and until
+    # now that fact died on the board: the nurture step stayed `pending`
+    # forever, `sent_at` was never written (so compliance could not be
+    # nonzero), touch_count never moved and next_touch_date kept whatever
+    # flat +7d had been stamped on it.
+    #
+    # SAME TRANSACTION as the status write, by ruling 8's shape — the helper
+    # receives this connection and never opens one. A commit that landed the
+    # `done` but rolled back the step would leave a card the operator
+    # finished and a cadence that still believes it is pending, i.e. the
+    # card gets minted again tomorrow.
+    #
+    # Best-effort by design: a task move must never fail because the
+    # commercial side-effect could not be written. A missed closure is
+    # repaired by the next `reconcile` (the card is settled, so its slot is
+    # free and the step's precondition check closes it).
+    cadence_closed = None
+    if status == "done":
+        try:
+            from . import cadence
+            cadence_closed = cadence.complete_step_for_task(conn, task_id)
+        except Exception:
+            cadence_closed = None
+    if _effects is not None and cadence_closed:
+        _effects["cadence"] = cadence_closed
+    if from_status == "rejected" and status == "backlog":
+        _log_event(conn, task_id, "resurrected", {"via": "dashboard"})
+    if from_status != status:
+        _log_event(conn, task_id, "status_changed",
+                   {"from": from_status, "to": status, "via": "dashboard"})
+    # Native Hermes readiness treats only blocked/unblocked events as an
+    # explicit hold. These markers are state: an insert failure must roll
+    # back the status update, so do not use best-effort _log_event here.
+    marker = None
+    payload = {"from": from_status, "to": status, "via": "dashboard"}
+    if status == "blocked":
+        latest = conn.execute(
+            "SELECT kind FROM task_events WHERE task_id=? "
+            "AND kind IN ('blocked','unblocked') ORDER BY id DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        if from_status != "blocked" or latest is None or latest["kind"] != "blocked":
+            marker = "blocked"
+            payload["source_status"] = from_status
+    elif from_status == "blocked":
+        marker = "unblocked"
+        payload["resume_status"] = status
+    if marker:
+        conn.execute(
+            "INSERT INTO task_events (task_id,kind,payload,created_at) VALUES (?,?,?,?)",
+            (task_id, marker, json.dumps(payload), now),
+        )
+    return from_status
+
+
+def after_task_status(task_id: str, status: str, from_status: str) -> dict:
+    """Post-commit effects of a status write, each on its own connection."""
+    agent_task = None
+    if status == "done":
+        conn = get_conn()
+        try:
+            row2 = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        finally:
+            conn.close()
+        agent_task = row2 and row2["assignee"] and row2["assignee"] not in ("ricardo", "user")
     # Phase-4 coherence: an operator →done on an AGENT task is a manual accept,
     # so it records the human gate as the verification row exactly like
     # accept_task — otherwise this path leaves 'done' unverified and the
@@ -583,8 +632,6 @@ def set_task_status(task_id: str, status: str) -> dict:
     out = {"task_id": task_id, "status": status, "result": "updated", "from": from_status}
     if committed:
         out["auto_committed_cycle"] = committed
-    if cadence_closed:
-        out["cadence"] = cadence_closed
     return out
 
 
@@ -813,48 +860,74 @@ def reconcile_sprint_ledger() -> dict:
 
 def update_task_fields(task_id: str, title: str = None, body: str = None,
                        priority: int = None, due_date: str = None,
-                       project_id: str = None) -> dict:
+                       project_id: str = None, via: str = "update_task",
+                      starred: bool = None) -> dict:
     """Verb-audit gap: the card itself was uneditable — status could move but
     title/body/priority/due_date were frozen at create. Sidecar write with a
     task_updated event carrying exactly what changed (scope changes mid-task
     become auditable instead of buried in comments). `project_id` closes the
     triage gap — re-homing a task no longer needs raw SQL (FK-validated)."""
+    conn = get_conn()
+    try:
+        res = write_task_fields(conn, task_id, title=title, body=body, priority=priority,
+                                due_date=due_date, project_id=project_id, via=via, starred=starred)
+        if res.get("status") == "updated":
+            conn.commit()
+        return res
+    finally:
+        conn.close()
+
+
+def write_task_fields(conn, task_id: str, title: str = None, body: str = None,
+                      priority: int = None, due_date: str = None,
+                      project_id: str = None, via: str = "update_task",
+                      starred: bool = None) -> dict:
+    """The in-transaction half of update_task_fields; the caller commits."""
+    if starred is not None and type(starred) is not bool:
+        return {"status": "error", "error": "starred must be a boolean"}
     due_supplied = due_date is not None
     normalized_due, due_error = normalize_due_date(due_date)
     if due_error:
         return {"status": "error", "error": due_error}
-    conn = get_conn()
-    try:
-        prior = conn.execute(
-            "SELECT title, body, priority, due_date, project_id FROM tasks WHERE id = ?",
-            (task_id,)).fetchone()
-        if prior is None:
-            return {"status": "error", "error": "task not found"}
-        if project_id is not None and project_id != prior["project_id"]:
-            if not conn.execute("SELECT 1 FROM projects WHERE id = ?",
-                                (project_id,)).fetchone():
-                return {"status": "error", "error": f"project '{project_id}' not found"}
-        sets, params, changed = [], [], {}
-        for col, val in (("title", title), ("body", body),
-                         ("priority", priority),
-                         ("project_id", project_id)):
-            if val is not None and val != prior[col]:
-                sets.append(f"{col} = ?")
-                params.append(val)
-                changed[col] = {"from": prior[col] if col != "body" else f"{len(prior[col] or '')}ch",
-                                "to": val if col != "body" else f"{len(val)}ch"}
-        if due_supplied and normalized_due != prior["due_date"]:
-            sets.append("due_date = ?")
-            params.append(normalized_due)
-            changed["due_date"] = {"from": prior["due_date"], "to": normalized_due}
-        if not sets:
-            return {"status": "unchanged", "task_id": task_id}
+    prior = conn.execute(
+        "SELECT title, body, priority, due_date, project_id FROM tasks WHERE id = ?",
+        (task_id,)).fetchone()
+    if prior is None:
+        return {"status": "error", "error": "task not found"}
+    if project_id is not None and project_id != prior["project_id"]:
+        if not conn.execute("SELECT 1 FROM projects WHERE id = ?",
+                            (project_id,)).fetchone():
+            return {"status": "error", "error": f"project '{project_id}' not found"}
+    sets, params, changed = [], [], {}
+    for col, val in (("title", title), ("body", body),
+                     ("priority", priority),
+                     ("project_id", project_id)):
+        if val is not None and val != prior[col]:
+            sets.append(f"{col} = ?")
+            params.append(val)
+            changed[col] = {"from": prior[col] if col != "body" else f"{len(prior[col] or '')}ch",
+                            "to": val if col != "body" else f"{len(val)}ch"}
+    if due_supplied and normalized_due != prior["due_date"]:
+        sets.append("due_date = ?")
+        params.append(normalized_due)
+        changed["due_date"] = {"from": prior["due_date"], "to": normalized_due}
+    if starred is not None:
+        meta = conn.execute('SELECT starred FROM dashboard_task_meta WHERE task_id=?',
+                            (task_id,)).fetchone()
+        previous = bool(meta['starred']) if meta else False
+        if previous != starred:
+            conn.execute(
+                'INSERT INTO dashboard_task_meta (task_id,starred,revision,updated_at) VALUES (?,?,1,?) '
+                'ON CONFLICT(task_id) DO UPDATE SET starred=excluded.starred,'
+                'revision=revision+1,updated_at=excluded.updated_at',
+                (task_id, int(starred), int(time.time())))
+            changed['starred'] = {'from': previous, 'to': starred}
+    if not changed:
+        return {"status": "unchanged", "task_id": task_id}
+    if sets:
         conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", (*params, task_id))
-        _log_event(conn, task_id, "task_updated", {"changed": changed, "via": "update_task"})
-        conn.commit()
-        return {"task_id": task_id, "status": "updated", "changed": list(changed)}
-    finally:
-        conn.close()
+    _log_event(conn, task_id, "task_updated", {"changed": changed, "via": via})
+    return {"task_id": task_id, "status": "updated", "changed": list(changed)}
 
 
 def bulk_accept(task_ids: list) -> dict:
@@ -1125,10 +1198,12 @@ def create_cycle(name: Optional[str] = None, goal: str = "",
     return out
 
 
-def get_active_cycle() -> Optional[dict]:
-    """Return the active cross-project weekly cycle, never a client sprint."""
+def get_active_cycle(conn=None) -> Optional[dict]:
+    """Return the active cross-project weekly cycle, never a client sprint.
+    Pass `conn` to read inside the caller's transaction."""
     now = int(time.time())
-    conn = get_conn()
+    own = conn is None
+    conn = get_conn() if own else conn
     try:
         row = conn.execute(
             "SELECT * FROM sprints WHERE project_id IS NULL AND status = 'active' "
@@ -1140,7 +1215,8 @@ def get_active_cycle() -> Optional[dict]:
                 "ORDER BY start_date DESC LIMIT 1").fetchone()
         return dict(row) if row else None
     finally:
-        conn.close()
+        if own:
+            conn.close()
 
 
 def resolve_following_cycle_slots(anchor: dict, ensure: bool = False) -> dict:

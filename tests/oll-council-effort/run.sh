@@ -106,7 +106,7 @@ def fake_urlopen(req, *a, **k):
 g["load_key"] = lambda: "fixture-key"
 g["urllib"].request.urlopen = fake_urlopen
 
-MODELS = "glm-5.3,kimi-k3,qwen3.5:397b"
+MODELS = "glm-5.3,kimi-k3,minimax-m3"
 
 diag = {}
 
@@ -218,7 +218,7 @@ assert "effort=low" in diag["stderr"], \
 run(BASE)
 assert "effort=model-policy" in diag["stderr"], \
     f"C8 FAIL: a policy-bounded run is reported as unbounded: {diag['stderr']!r}"
-run(["oll-council", "hello", "--models", "kimi-k3,qwen3.5:397b", "--max-tokens", "100"])
+run(["oll-council", "hello", "--models", "kimi-k3,minimax-m3", "--max-tokens", "100"])
 assert "effort=" not in diag["stderr"], \
     f"C8 FAIL: an unbounded run is reported as if a budget were applied: {diag['stderr']!r}"
 run(BASE + ["--effort", "default"])

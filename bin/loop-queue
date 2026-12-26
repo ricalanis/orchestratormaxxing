@@ -31,8 +31,19 @@ Each item:
 Commands:
   loop-queue add --layer V --source harness-verify "flaw text" [--diag "rc=1 stderr_tail=<…>"]
   loop-queue list [--status open|claimed|resolved|all] [--json]
-  loop-queue status [--json] [--gate]   # --gate: exit 0 if actionable (open>0), 1 if idle
-  loop-queue claim <id>
+                                        # --json adds a per-item `derived` object carrying
+                                        # the read-time flags the badges show (dormant,
+                                        # idle_days, stale_claim, claim_held_days + knobs);
+                                        # stored fields are passed through unchanged
+  loop-queue status [--json] [--gate]   # --gate: exit 0 if actionable, 1 if idle. Actionable
+                                        # excludes research leads and DORMANT items (open and
+                                        # untouched for LOOP_QUEUE_DORMANT_DAYS, default 30;
+                                        # 0 disables) — both stay listed and counted. A CLAIM
+                                        # held for LOOP_QUEUE_STALE_CLAIM_DAYS (default 14;
+                                        # 0 disables) is reported as stale_claimed — reporting
+                                        # only, it never moves the gate.
+  loop-queue claim <id> [--resume]     # stamps claimed_at + claimed_by ($LOOP_QUEUE_CLAIMANT,
+                                        # else user@host); a stale-claim badge names the holder
   loop-queue resolve <id> [--round <ref>] [--note <text>]
   loop-queue reopen <id>                # a resolved flaw recurred / its fix regressed
   loop-queue expire [--source research] [--days 30] [--dry-run] [--json]   # TTL sweep
@@ -52,7 +63,7 @@ from datetime import datetime, timezone
 # a bounded sidecar flock (the same fcntl pattern as bin/memoryctl), and `claim` is a
 # compare-and-swap. The wait is BOUNDED (never an indefinite block): loop-tick kills its
 # subprocesses at 30s, so an unbounded lock wait would convert contention into a watcher error.
-MUTATING_CMDS = {"add", "claim", "resolve", "reopen", "expire"}
+MUTATING_CMDS = {"add", "claim", "resolve", "reopen", "expire", "bind"}
 
 
 def acquire_lock(path):
@@ -89,6 +100,276 @@ EXPIRABLE_SOURCES = {"research"}
 # rather than a new invented constant.
 DEFAULT_TTL_DAYS = 30
 
+# --- dormancy: an UNDRAINED flaw stops firing rounds, it never stops being visible ----------
+# `expire` bounds how long a speculative research lead may RESIDE in the queue; nothing bounded
+# how long a real flaw may PIN THE GATE. Measured 2026-09-21: 21 of 25 actionable items were
+# 30-55 days old, so `status --gate` had answered ACT on every tick for two months and the
+# loop's own documented stop condition — "loop-until-dry, then back off" — was unreachable by
+# construction. That is the same defect tests/loop-queue-release fixed for machine-enqueued
+# reds, on the half a watcher may never touch: a human-sourced flaw is resolved by judgement,
+# so it can never be auto-released, and an un-releasable item that counts forever is a gate
+# pinned forever. A loop that fires every day against a two-month-old backlog is not
+# event-driven; it is a clock wearing a queue's clothes, and a round forced to justify itself
+# is where marginal-flaw manufacture starts (loop-engineering doctrine).
+#
+# So an item the loop has not drained in DORMANT_DAYS stops being a reason to FIRE a round —
+# and nothing else changes. It is never resolved, never expired, never deleted, never hidden:
+# `list` annotates it with its age, `status` reports it in its own field (human and JSON), and
+# loop-tick's tick line names the count. The loop stops pretending a 55-day-old backlog is
+# today's signal and says so out loud instead.
+#
+# Every unmeasurable edge fails toward ACTION, never toward silence: an absent or unparseable
+# stamp is never dormant, `claimed` is never dormant (a round holds it), `research` is already
+# excluded from the gate upstream, and LOOP_QUEUE_DORMANT_DAYS=0 disables the notion entirely.
+# A `reopen` restarts the clock — a recurrence is fresh signal, not old signal.
+#
+# Declared narrowing (both cross-family critics found the same residual, 2026-09-21): "touched"
+# means a queue EVENT — `reopen`, or `claim` (a claimed item is held by a round and is never
+# dormant). A flaw a human is investigating by hand without claiming it still goes dormant at
+# the threshold; `claim` is how you hold one hot. There is deliberately no `touch` verb: a verb
+# whose only effect is to reset a staleness clock is a verb for defeating the staleness clock.
+# --- one reader for both thresholds, so the two knobs cannot diverge ------------------------
+# `max(0, int(...))` silently COERCED a misconfiguration into the off-switch: DAYS=-1 read
+# exactly like an explicit DAYS=0 and turned the report off, while `banana` correctly fell back
+# to the default. That is backwards — the two unusable-value paths disagreed, and the one that
+# disagreed chose silence. Off must be ASKED FOR: `0` is the only value that disables, and every
+# other unusable value (negative, fractional, garbage, empty) falls back to the default, so a
+# typo fails toward the loop noticing. Both knobs read through here for one reason: a one-sided
+# patch is how the two clocks drift apart again.
+_THRESHOLD_WARNED = set()
+
+
+def _threshold_days(env_var, default):
+    """Non-negative day threshold from `env_var`; anything else falls back to `default`.
+
+    The fallback SAYS SO (both cross-family critics landed on this independently of their
+    other claims, 2026-09-21). Quietly substituting the default still leaves the operator
+    believing the value they typed is in force — a different silence, not no silence. It
+    warns rather than REFUSING because this is read on `status --gate`, which loop-tick
+    reads every session start: exiting non-zero on a typo would take the whole watcher down,
+    which is the failure direction this round exists to remove. So the tool keeps working,
+    on a defensible value, and says out loud that it ignored one.
+
+    stderr only, never stdout — `status --json` must stay machine-parseable — and once per
+    knob per process, because these readers are called several times per invocation.
+    """
+    raw = os.environ.get(env_var)
+    if raw is None:
+        return default
+    try:
+        days = int(raw)
+    except ValueError:
+        days = None
+    if days is None or days < 0:
+        if env_var not in _THRESHOLD_WARNED:
+            _THRESHOLD_WARNED.add(env_var)
+            print("loop-queue: %s=%r is not a non-negative number of days — ignoring it and "
+                  "using the default %dd (set it to 0 to disable deliberately)"
+                  % (env_var, raw, default), file=sys.stderr)
+        return default
+    return days
+
+
+DEFAULT_DORMANT_DAYS = 30
+
+
+def dormant_days():
+    """Dormancy threshold in days; 0 disables dormancy (every open item stays actionable)."""
+    return _threshold_days("LOOP_QUEUE_DORMANT_DAYS", DEFAULT_DORMANT_DAYS)
+
+
+# --- stale claims: a HELD flaw stops firing rounds too, and must not go quiet either --------
+# Dormancy above bounded how long an OPEN item may PIN the gate. Nothing bounded the mirror
+# case. A `claimed` item is excluded from `actionable` AND exempt from dormancy ("a round
+# holds it"), so it is invisible to the gate with no floor under it — and doctrine sends work
+# there on purpose: an unattended round that stops at SELECT is told to "leave the queue item
+# claimed". Measured 2026-09-21 on this repo's own queue: 3 claims, the oldest untouched since
+# 2026-07-15 (68d) and one (lq-5cf45065) tracking a harness-verify RED. `status` printed
+# `claimed=3` with no age, `list` drew no badge, and loop-tick's tick line never named them.
+# A round that parks a flaw and dies is indistinguishable from a round still working.
+#
+# The fix is REPORTING ONLY, and that boundary is the whole safety argument. A stale claim is
+# NOT made actionable: re-counting human-gated proposals toward the gate would re-pin it with
+# work no unattended round may ever do — precisely the flaw dormancy just removed. So the gate
+# arithmetic is untouched (tests/loop-queue-stale-claim C3/C4 pin that) and what changes is
+# that the operator can SEE the hold: `list` badges it, `status` counts it in its own field,
+# loop-tick carries it on every tick line and says it in words on an IDLE tick.
+#
+# 14d, not 30d: dormancy's 30d is the memory protocol's `reference` decay for an external
+# pointer nobody promised to act on, while a claim is an explicit promise by a round to come
+# back. It reuses the `project` TTL (14d) instead — the harness's existing clock for a fact
+# somebody OWNS. `claim --resume` re-stamps, so a round genuinely still working stays fresh.
+#
+# The unmeasurable edge fails LOUD here, and that is the opposite of dormancy's default for a
+# deliberate reason: dormancy's dangerous direction is silencing a real flaw, so an unreadable
+# stamp stays actionable; a stale claim's dangerous direction is a hold nobody sees, so an
+# unreadable stamp is reported stale. Both rules fail toward the loop noticing.
+DEFAULT_STALE_CLAIM_DAYS = 14
+
+
+def stale_claim_days():
+    """Stale-claim threshold in days; 0 disables the notion (no claim is ever stale)."""
+    return _threshold_days("LOOP_QUEUE_STALE_CLAIM_DAYS", DEFAULT_STALE_CLAIM_DAYS)
+
+
+def _claim_age_days(it, now):
+    """Days the claim has been held, or None when that cannot be measured.
+
+    `claimed_at` is the ONLY stamp read here, and deliberately so. `ts` is when the FLAW was
+    last written — a different clock with a different meaning — so falling back to it would
+    report the ENQUEUE age wearing the hold's name. That fallback was in the first draft and a
+    cross-family critic killed it (2026-09-21): a legacy item whose `ts` had since been bumped
+    would read as a fresh, plausible, MEASURED hold and go silently un-stale — arriving at
+    exactly the "a hold nobody sees" failure this whole change exists to prevent, through the
+    back door. An item with no `claimed_at` is a hold we cannot time, and it is reported as
+    such (loud, ageless) rather than given a number we did not measure.
+    """
+    t = _parse_ts(it.get("claimed_at"))
+    if t is None or now is None:
+        return None
+    return (now - t).total_seconds() / 86400.0
+
+
+def stale_claims(items, now=None, limit=None):
+    """[ages in days] of claims held past the threshold. None age = unmeasurable = stale."""
+    limit = stale_claim_days() if limit is None else limit
+    if not limit:
+        return []
+    now = _parse_ts(now_iso()) if now is None else now
+    ages = []
+    for it in items:
+        stale, age = claim_verdict(it, now, limit)
+        if stale:
+            ages.append(age)
+    return ages
+
+
+def claim_verdict(it, now, limit):
+    """(stale, held_days) for one item — THE stale-claim evaluator; every surface calls it.
+
+    held_days is None when unmeasurable or the item is not claimed. An untimeable hold is
+    stale (a hold nobody can see is the hazard); limit 0 disables the notion.
+    """
+    if it.get("status") != "claimed":
+        return False, None
+    held = _claim_age_days(it, now)
+    return bool(limit and (held is None or held >= limit)), held
+
+
+def _gate_candidate(it):
+    """Items that COULD hold the gate open: open, real-signal (research never fires a round)."""
+    return it.get("status") == "open" and it.get("source") != "research"
+
+
+def _idle_age_days(it, now):
+    """Days since the item was last TOUCHED, or None when that cannot be measured.
+
+    `reopened_at` outranks `ts`: a reopen is the queue's way of saying the flaw came back, so
+    a recurrence must start a fresh dormancy window rather than inherit its ancestor's age.
+    """
+    t = _parse_ts(it.get("reopened_at") or it.get("ts"))
+    if t is None or now is None:
+        return None
+    return (now - t).total_seconds() / 86400.0
+
+
+def _host_key(h):
+    """Comparable machine name: lowercased, domain dropped ('Mac.local' == 'mac')."""
+    return str(h or "").strip().lower().split(".")[0]
+
+
+def foreign_bound(it, here=None):
+    """True iff the item is BOUND to a machine other than this one (lq-a71a9fbb).
+
+    `host` is provenance (who saw it); `bound_host` is a routing claim someone made on
+    purpose with `bind`: only that machine can reproduce or drain the flaw (a macOS-only
+    signal-timing red, a hang that exists only under BSD userland). An Ubuntu round can do
+    nothing with it, so letting it hold THIS machine's gate open fires dry rounds — the
+    reward-hack-prone kind the event-driven loop exists to prevent (2026-09-25 #7 and #8
+    were both dry on exactly two such items). On the bound machine it is ordinary work.
+    Unbound (the default) is never foreign: provenance alone never routes.
+    """
+    bound = _host_key(it.get("bound_host"))
+    return bool(bound) and bound != _host_key(host_name() if here is None else here)
+
+
+def gate_split(items, now=None, limit=None):
+    """(actionable_count, [dormant ages in days]) over already-canonicalized items.
+
+    An item bound to another machine is neither: it is not this host's work and not old
+    evidence either — cmd_status counts it on its own line so it is never hidden.
+    """
+    limit = dormant_days() if limit is None else limit
+    now = _parse_ts(now_iso()) if now is None else now
+    actionable, dormant = 0, []
+    for it in items:
+        if not _gate_candidate(it) or foreign_bound(it):
+            continue
+        is_dormant, age = dormancy_verdict(it, now, limit)
+        if is_dormant:
+            dormant.append(age)
+        else:
+            actionable += 1
+    return actionable, dormant
+
+
+def dormancy_verdict(it, now, limit):
+    """(dormant, idle_days) for one item — THE dormancy evaluator; every surface calls it.
+
+    idle_days is None when unmeasurable or the item is not a gate candidate. An unreadable
+    stamp is never dormant (unmeasured != old); limit 0 disables the notion.
+    """
+    if not _gate_candidate(it):
+        return False, None
+    age = _idle_age_days(it, now)
+    return bool(limit and age is not None and age >= limit), age
+
+
+# --- read-time state: ONE computation, both surfaces ----------------------------------------
+# Dormancy and stale-claim are DERIVED at read time and never written to the queue file, so a
+# stored row cannot carry them. That is fine for a human reading `list` — the badges are drawn
+# from the same helpers the gate uses — but `list --json` printed the raw rows, so a MACHINE
+# consumer saw a `claimed` row with no way to tell a 68d abandoned hold from a fresh one, and a
+# 55d dormant flaw indistinguishable from today's (lq-9ee17cc3, found during the
+# stale-claim review by GLM 5.3). `status --json` was already complete, so the machine surfaces disagreed
+# with each other about state the tool itself computes — silence on the one a consumer iterates.
+#
+# The fix is a projection, not a second implementation: this is the only place either notion is
+# evaluated for a LISTING, and cmd_list's human badges now read it too. It deliberately stops
+# there — the GATE's own arithmetic stays in gate_split/stale_claims, because routing `status`
+# through a display helper would put the fire/no-fire decision downstream of a reporting change.
+# The per-item verdicts therefore live on the GATE side (dormancy_verdict / claim_verdict) and
+# this projection calls them, never the reverse: one evaluator per notion, owned by the gate
+# (lq-97dd0869 closed the two-evaluator residual that GLM 5.3 named on 2026-09-21). C7 (badge vs
+# JSON) and C8 (`list --json` aggregated back into `status --json`) stay as the red-proof.
+#
+# Under `derived`, never as top-level keys: these values are read-time, the stored schema is
+# not, and a consumer must be able to tell which is which (a flat `dormant` key would also be
+# one careless round-trip away from being written back into the queue as data).
+def derived_state(it, now, limit, claim_limit):
+    """Read-time state for one item: {dormant, idle_days, stale_claim, claim_held_days, +knobs}.
+
+    Ages are truncated ints so the JSON and the human badge report the same number. `None`
+    means NOT MEASURABLE, never 0 — an item with an unreadable stamp is never dormant
+    (unmeasured != old) while an untimeable HOLD is stale (a hold nobody can see is the
+    hazard); both asymmetries are the ones the gate already applies, restated here unchanged.
+    """
+    # Both thresholds are REQUIRED arguments, deliberately: a default that resolved them here
+    # was dead code (every caller reads the knobs once per process and passes them in), so
+    # `bin/mut` was right to survive its deletion — an untested branch, not a convenience.
+    # Ages are computed whether or not the knob is on: with the notion disabled the flag must
+    # read False, but the AGE is still a fact worth reporting (and `0 disables` must not look
+    # like "nothing is held").
+    dormant, age = dormancy_verdict(it, now, limit)
+    stale, held = claim_verdict(it, now, claim_limit)
+    return {"dormant": dormant,
+            "foreign_bound": foreign_bound(it),
+            "idle_days": None if age is None else int(age),
+            "dormant_days": limit,
+            "stale_claim": stale,
+            "claim_held_days": None if held is None else int(held),
+            "stale_claim_days": claim_limit}
+
 
 def repo_root():
     import subprocess
@@ -119,16 +400,45 @@ def item_id(layer, flaw):
 def load(path):
     items = []
     if os.path.isfile(path):
-        with open(path) as fh:
+        # errors="replace": bytes that are not text decode to U+FFFD instead of
+        # raising, so one damaged field cannot take every verb down.
+        with open(path, errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    items.append(json.loads(line))
+                    row = json.loads(line)
+                except RecursionError:
+                    # A valid record beyond this interpreter's limit must survive a rewrite.
+                    raise SystemExit(f"loop-queue: JSON nesting too deep in {path}") from None
                 except ValueError:
-                    pass  # tolerate a corrupt line rather than lose the queue
+                    continue  # tolerate a corrupt line rather than lose the queue
+                if not isinstance(row, dict):
+                    continue  # valid JSON that is not a record: same policy
+                items.append(row)
     return items
+
+
+def reopen_count(it):
+    """A row's reopen counter. A row edited by hand or produced by a merge can hold
+    anything in that field; a value int() cannot take counts as 0."""
+    try:
+        return int(it.get("reopen_count") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def encode_row(it):
+    """One store line. A lone surrogate is legal in JSON as a \\udXXX escape but
+    cannot be written as UTF-8, so it goes back to that escape. Everything else
+    stays literal, so a row is byte-identical across rewrites."""
+    line = json.dumps(it, ensure_ascii=False)
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        line = "".join("\\u%04x" % ord(ch) if "\ud800" <= ch <= "\udfff" else ch for ch in line)
+    return line
 
 
 def save(path, items):
@@ -137,7 +447,7 @@ def save(path, items):
     try:
         with os.fdopen(fd, "w") as fh:
             for it in items:
-                fh.write(json.dumps(it, ensure_ascii=False) + "\n")
+                fh.write(encode_row(it) + "\n")
         os.replace(tmp, path)  # atomic
     finally:
         if os.path.exists(tmp):
@@ -225,11 +535,12 @@ def cmd_add(args, path, items):
 # recurrence can share its predecessor's timestamp — keying on (id, ts) ate the harness's own
 # recurrence contract the first time this was written.
 #
-# So identity is EVERY field the tool never rewrites. Only these six are rewritten in place, by
-# claim/resolve/reopen/expire; anything else — present or added later — participates in identity,
+# So identity is EVERY field the tool never rewrites. Only these nine are rewritten in place, by
+# claim/resolve/reopen/expire/bind; anything else — present or added later — participates in identity,
 # which fails SAFE: an unrecognized field can only split a group (never collapse one), so a new
 # field can never cause silent data loss.
-MUTABLE_FIELDS = frozenset({"status", "round", "note", "reopened_at", "reopen_count", "expired"})
+MUTABLE_FIELDS = frozenset({"status", "round", "note", "reopened_at", "reopen_count", "expired",
+                            "claimed_at", "claimed_by", "bound_host"})
 STATUS_RANK = {"open": 0, "claimed": 1, "resolved": 2}
 
 
@@ -252,9 +563,12 @@ def _rewrite_rank(it):
       2. status ladder — with reopen accounted for, open → claimed → resolved is the only
          direction the remaining verbs move a row (`expire` acts on open rows and sets resolved),
          so a higher rung is always the later write.
+      3. claimed_at — two claimed twins that each `claim --resume`d differ only in this stamp;
+         ISO-8601 UTC sorts lexically, so the newer stamp is the later write.
     Ties keep the first row in file order (max() is stable), so the collapse is deterministic.
     """
-    return (int(it.get("reopen_count") or 0), STATUS_RANK.get(it.get("status"), 0))
+    return (int(it.get("reopen_count") or 0), STATUS_RANK.get(it.get("status"), 0),
+            str(it.get("claimed_at") or ""))
 
 
 def poisoned_incarnations(items):
@@ -298,22 +612,66 @@ def _warn_poison(items):
     return dupes
 
 
+def encoding_audit(path):
+    """(non-canonical, unparseable) line counts against save()'s exact bytes.
+
+    The queue is committed and synced across machines, so the ENCODING is part of the state: a
+    row re-serialized in another style (compact ',' vs save()'s ', ', escaped vs literal UTF-8)
+    is a whole-line diff with no semantic change. Measured 2026-09-13/14 (lq-18262cfe): an
+    ad-hoc merge committed the file compact, the next watcher save() rewrote all 218 rows, and
+    every row became a cross-machine conflict candidate. Key order is preserved by the
+    round-trip, so only the encoding is judged — including the line terminator (CRLF, a missing
+    final newline) and blank lines, which save() never writes. Unparseable lines are counted
+    separately and reported, because any rewrite (this --fix or any mutating verb) drops them.
+    """
+    noncanon = unparseable = 0
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", newline="") as fh:
+            for raw in fh:
+                if not raw.strip():
+                    noncanon += 1
+                    continue
+                try:
+                    obj = json.loads(raw)
+                except ValueError:
+                    unparseable += 1
+                    continue
+                if raw != encode_row(obj) + "\n":
+                    noncanon += 1
+    return noncanon, unparseable
+
+
 def cmd_fsck(args, path, items):
-    """Audit (and with --fix, repair) merge-duplicated incarnations. Never touches recurrence."""
+    """Audit (and with --fix, repair) merge-duplicated incarnations and non-canonical encoding.
+    Never touches recurrence."""
     dupes = poisoned_incarnations(items)
     ids = sorted({v[0].get("id") for v in dupes.values()})
+    noncanon, unparseable = encoding_audit(path)
     fixed = False
-    if dupes and args.fix:
+    if (dupes or noncanon) and args.fix:
         keep = canonical(items)
         save(path, keep)
         fixed = True
+    if unparseable:
+        # Loud, never refused: every save() already drops these (a conflict marker is the common
+        # case and dropping it is the repair), so refusing here would only block the poison fix.
+        print(f"fsck: {unparseable} unparseable line(s)"
+              f"{' DROPPED by the rewrite' if fixed else ' — the next save() drops them'}",
+              file=sys.stderr)
     if args.json:
         print(json.dumps({"rows": len(items), "poisoned_incarnations": len(dupes),
-                          "ids": ids, "fixed": fixed,
+                          "ids": ids, "noncanonical_rows": noncanon,
+                          "unparseable_rows": unparseable, "fixed": fixed,
                           "rows_after": len(items) - sum(len(v) - 1 for v in dupes.values())
                           if fixed else len(items)}))
     elif not dupes:
-        print(f"fsck: clean ({len(items)} rows, no duplicated incarnations)")
+        if noncanon:
+            print(f"{'✓ re-encoded' if fixed else '⚠ non-canonical encoding:'} {noncanon} row(s)")
+            if not fixed:
+                print("fsck: rows not in save()'s encoding — repair with `fsck --fix`",
+                      file=sys.stderr)
+        else:
+            print(f"fsck: clean ({len(items)} rows, no duplicated incarnations)")
     else:
         for rows in dupes.values():
             iid, ts = rows[0].get("id"), rows[0].get("ts")
@@ -323,8 +681,8 @@ def cmd_fsck(args, path, items):
         if not fixed:
             print(f"fsck: {len(dupes)} duplicated incarnation(s) — repair with `fsck --fix`",
                   file=sys.stderr)
-    # 0 = clean, or repaired. 1 = poison present and left in place (audit mode).
-    return 0 if (not dupes or fixed) else 1
+    # 0 = clean, or repaired. 1 = poison or non-canonical rows left in place (audit mode).
+    return 0 if (not (dupes or noncanon) or fixed) else 1
 
 
 def _find(items, iid):
@@ -336,6 +694,22 @@ def _find(items, iid):
     return matches[-1] if matches else None
 
 
+def claimant():
+    """Who holds a claim: $LOOP_QUEUE_CLAIMANT when a launcher names its round, else user@host.
+
+    lq-ed9be620: a claim carried `claimed_at` and nothing else, so a hold that outlived its
+    round could not be told from one a human is deliberately sitting on — the stale-claim badge
+    could say HOW LONG, never WHO. harness-agent-run exports a round identity before starting
+    the agent (environment inherits down to this call); anything else — an interactive session,
+    a human at a shell — is stamped with the only facts this process actually knows, never a
+    guessed round. Reporting only: nothing reads this to decide anything.
+    """
+    named = " ".join((os.environ.get("LOOP_QUEUE_CLAIMANT") or "").split())[:120]
+    if named:
+        return named
+    return f"{os.environ.get('USER') or '?'}@{socket.gethostname() or '?'}"
+
+
 def cmd_claim(args, path, items):
     it = _find(items, args.id)
     if not it:
@@ -345,13 +719,22 @@ def cmd_claim(args, path, items):
     # load→check→save is atomic, so concurrent claimers get exactly one winner —
     # a nonzero exit here means "another round holds it; pick a different item",
     # not a tool failure.
-    if it.get("status") != "open":
-        print(f"claim: {it['id']} is {it.get('status')} — not claimable "
-              f"(another round may hold it)", file=sys.stderr)
+    #
+    # --resume is the same swap on the other rung: only an ALREADY-claimed item, for a round
+    # that picks up work a previous round left mid-flight. The claim set does not change, so
+    # the re-stamped claimed_at is what lets harness-agent-run attribute that re-work to this
+    # round (lq-fd687a41). Without it, a resume is indistinguishable from not touching the item.
+    want = "claimed" if args.resume else "open"
+    if it.get("status") != want:
+        hint = ("resume takes only a claimed item; claim an open one without --resume"
+                if args.resume else "another round may hold it; to resume it, add --resume")
+        print(f"claim: {it['id']} is {it.get('status')} — not claimable ({hint})", file=sys.stderr)
         return 1
     it["status"] = "claimed"
+    it["claimed_at"] = now_iso()
+    it["claimed_by"] = claimant()
     save(path, items)
-    print(f"→ {it['id']} claimed")
+    print(f"→ {it['id']} {'resumed' if args.resume else 'claimed'}")
     return 0
 
 
@@ -359,6 +742,16 @@ def cmd_resolve(args, path, items):
     it = _find(items, args.id)
     if not it:
         print(f"resolve: no item {args.id}", file=sys.stderr)
+        return 1
+    # --if-status is the compare-and-swap form, for a caller that decided to resolve from a
+    # snapshot it took earlier (the watcher's auto-release measures for minutes in between).
+    # The comparison happens here, inside the main() lock, so "still open" and "resolved" are
+    # one step: an item a round claimed in the meantime is left exactly as that round has it.
+    # Without the flag resolve stays unconditional — a round resolves the item it claimed.
+    want = getattr(args, "if_status", None)
+    if want and it.get("status") != want:
+        print(f"resolve: {it['id']} is {it.get('status')}, not {want} — left unchanged",
+              file=sys.stderr)
         return 1
     it["status"] = "resolved"
     it["round"] = args.round or now_iso()[:10]
@@ -383,6 +776,36 @@ def cmd_reopen(args, path, items):
     it["reopen_count"] = int(it.get("reopen_count") or 0) + 1
     save(path, items)
     print(f"↺ {it['id']} reopened (reopen #{it['reopen_count']})")
+    return 0
+
+
+def cmd_bind(args, path, items):
+    it = _find(items, args.id)
+    if not it:
+        print(f"bind: no item {args.id}", file=sys.stderr)
+        return 1
+    if args.clear:
+        it.pop("bound_host", None)
+        save(path, items)
+        print(f"⌂ {it['id']} unbound (any machine's gate)")
+        return 0
+    host = (args.host or "").strip()
+    if not _host_key(host):
+        print("bind: --host needs a machine name (or --clear)", file=sys.stderr)
+        return 2
+    # A binding to a machine nobody runs parks the item on EVERY gate (a typo, or a Mac that
+    # renamed itself Mac-2.local). The queue's own provenance stamps are the only registry of
+    # machines that really run it, so an unseen name is warned about — never refused, because
+    # a brand-new machine is legitimately unseen once. The badge and `bound_elsewhere` keep a
+    # stranded item visible either way.
+    seen = {_host_key(x.get("host")) for x in items} - {""}
+    if _host_key(host) not in seen:
+        print(f"bind: WARNING — no item in this queue was ever stamped by '{host}' "
+              f"(known: {', '.join(sorted(seen)) or 'none'}); a wrong name parks the item on "
+              f"every machine's gate. Undo with `bind {it['id']} --clear`.", file=sys.stderr)
+    it["bound_host"] = host
+    save(path, items)
+    print(f"⌂ {it['id']} bound to {host} (only that machine's gate counts it)")
     return 0
 
 
@@ -436,21 +859,128 @@ def cmd_expire(args, path, items):
     return 0
 
 
+BRIEF_MAX_BYTES = 3000      # whole `list --brief` output, footer included
+BRIEF_FLAW_CHARS = 240      # one row's flaw text; the full text is one `list` away
+
+
+def render_brief(sel, now, limit, claim_limit, max_bytes):
+    """Bounded listing for a session-start hook: what holds the gate, then counts.
+
+    The host shows only the first 2,000 characters of a hook that prints more than 10,000
+    (measured 2026-12-24: a 19.9 KB listing reached the model as five rows, all dormant,
+    while the first actionable row was the 24th). So the rows that hold the gate come first,
+    newest first, and everything else becomes a count with a pointer to the full `list`.
+    Nothing is hidden without being counted, and plain `list` still prints every row.
+
+    The rows shown are exactly the gate's actionable set (same predicate as gate_split), so
+    shown + "more" always equals `status --json`.actionable.
+    """
+    live, dormant_ages, research, elsewhere, other = [], [], 0, 0, 0
+    for it in sel:
+        if not _gate_candidate(it):
+            if it.get("status") == "open":
+                research += 1
+            else:
+                other += 1
+        elif foreign_bound(it):
+            elsewhere += 1
+        else:
+            d = derived_state(it, now, limit, claim_limit)
+            if d["dormant"]:
+                dormant_ages.append(d["idle_days"])
+            else:
+                live.append((d["idle_days"], it))
+    # Newest first; an unmeasurable stamp sorts as fresh (unmeasured != old).
+    live.sort(key=lambda pair: -1 if pair[0] is None else pair[0])
+    hidden = []
+    if dormant_ages:
+        hidden.append(f"{len(dormant_ages)} dormant (oldest {max(dormant_ages)}d, "
+                      f"threshold {limit}d)")
+    if research:
+        hidden.append(f"{research} research lead(s)")
+    if elsewhere:
+        hidden.append(f"{elsewhere} bound to another host")
+    if other:
+        hidden.append(f"{other} not open")
+    footer = ("not shown: " + ", ".join(hidden) + " — `loop-queue list` prints every row"
+              if hidden else "")
+    rows = []
+    for _age, it in live:
+        flaw = " ".join((it.get("flaw") or "").split())
+        if len(flaw) > BRIEF_FLAW_CHARS:
+            flaw = flaw[:BRIEF_FLAW_CHARS].rstrip() + "…"
+        flag = " ⚠RECURRED" if it.get("recurred") else ""
+        rows.append(f"{it['id']}  [{it.get('layer', '?')}] {it.get('source', '?')}{flag}  {flaw}")
+
+    def size(lines):
+        return len(("\n".join(lines) + "\n").encode("utf-8")) if lines else 0
+
+    def tail(dropped):
+        more = [f"+{dropped} more actionable, over the {max_bytes}-byte cap — "
+                "`loop-queue list` prints every row"] if dropped else []
+        return more + ([footer] if footer else [])
+
+    shown = list(rows)
+    while shown and size(shown + tail(len(rows) - len(shown))) > max_bytes:
+        shown.pop()
+    if not rows:
+        shown = ["(no actionable items)"]
+    return shown + tail(len(rows) - len(shown) if rows else 0)
+
+
 def cmd_list(args, path, items):
     want = args.status
     _warn_poison(items)
     sel = [it for it in canonical(items) if want == "all" or it.get("status") == want]
+    if args.brief:
+        if args.json:
+            print("loop-queue: --brief is a text view; --json already carries every row",
+                  file=sys.stderr)
+            return 2
+        for line in render_brief(sel, _parse_ts(now_iso()), dormant_days(),
+                                 stale_claim_days(), args.max_bytes):
+            print(line)
+        return 0
+    # A dormant item is annotated, never omitted: the whole safety of not counting it toward
+    # the gate rests on the operator still seeing it (same rule as _warn_poison being loud).
+    limit, now = dormant_days(), _parse_ts(now_iso())
+    claim_limit = stale_claim_days()
     if args.json:
-        print(json.dumps(sel, indent=2))
+        # Same state the badges below draw, under `derived` so stored and read-time fields stay
+        # distinguishable. The stored row is passed through byte-for-byte (lq-9ee17cc3).
+        #
+        # The computed value is spread LAST on purpose: if a row ever arrives carrying a stored
+        # `derived` key — a hand edit, or a consumer that round-tripped this output back into the
+        # file — it is SHADOWED, never trusted. That is the enforceable half of the nesting
+        # argument (a critic correctly noted the naming alone guarantees nothing), and C10c is
+        # red against the opposite spread order.
+        print(json.dumps([{**it, "derived": derived_state(it, now, limit, claim_limit)}
+                          for it in sel], indent=2))
         return 0
     if not sel:
         print(f"(no {want} items)")
         return 0
     for it in sel:
         flag = " ⚠RECURRED" if it.get("recurred") and it.get("status") != "resolved" else ""
+        d = derived_state(it, now, limit, claim_limit)
+        dorm = f" ⏳DORMANT({d['idle_days']}d)" if d["dormant"] else ""
+        # A stale claim is annotated for the same reason a dormant item is: it is excluded
+        # from the gate, so the listing is the only place it can still be seen. An
+        # unmeasurable hold prints (?d) rather than vanishing — it is reported, not guessed.
+        stale = ""
+        if d["stale_claim"]:
+            held = d["claim_held_days"]
+            stale = " ⚠STALE-CLAIM(?d)" if held is None else f" ⚠STALE-CLAIM({held}d)"
+            # WHO holds it (lq-ed9be620). A pre-stamp claim prints `by ?`: unrecorded, not
+            # guessed — the same rule as the (?d) age beside it.
+            stale += f" by {it.get('claimed_by') or '?'}"
+        # A bound item prints where it lives, so an Ubuntu operator reading why the gate
+        # skipped it sees the machine that owns it rather than a silently idle queue.
+        if it.get("bound_host"):
+            stale += f" ⌂{it['bound_host']}" + ("" if not d["foreign_bound"] else "(elsewhere)")
         rnd = f" → {it['round']}" if it.get("round") else ""
         print(f"{it['id']}  [{it.get('layer','?')}] {it.get('status','?'):8} "
-              f"{it.get('source','?'):14}{flag}{rnd}  {it.get('flaw','')}")
+              f"{it.get('source','?'):14}{flag}{dorm}{stale}{rnd}  {it.get('flaw','')}")
         if it.get("repro"):
             print(f"      repro: {it['repro']}")
         if it.get("diag"):
@@ -473,17 +1003,44 @@ def cmd_status(args, path, items):
     # triaged opportunistically when a real round fires — they must NOT fire a round on
     # their own, else a sparse real-flaw signal gets drowned by research noise and the
     # loop manufactures dry, reward-hack-prone rounds (loop-engineering doctrine).
-    actionable = sum(1 for it in items
-                     if it.get("status") == "open" and it.get("source") != "research")
-    reopen_events = sum(int(it.get("reopen_count") or 0) for it in items)
+    # …and a flaw the loop has not drained in LOOP_QUEUE_DORMANT_DAYS stops firing rounds for
+    # the same reason (see DEFAULT_DORMANT_DAYS): it is still real, still listed, still counted
+    # here — it is just no longer evidence that TODAY has work. Reported, never hidden.
+    actionable, dormant_ages = gate_split(items)
+    # …and a claim held past LOOP_QUEUE_STALE_CLAIM_DAYS is reported here for the mirror
+    # reason (see DEFAULT_STALE_CLAIM_DAYS): it was ALREADY invisible to the gate, so the
+    # only thing this adds is the operator being able to see the hold. It deliberately does
+    # not enter the `actionable` arithmetic below — a stale claim is a nag, never a trigger.
+    claim_ages = stale_claims(items)
+    # An untimeable hold is counted but has no age, so `stale_claim_oldest_days` alone would
+    # read "1 held, oldest 0d" — which a human or a monitor triaging by `oldest` would take to
+    # mean nothing is held (the same critic finding as the `ts` fallback). The count of holds
+    # we could not time is therefore its own field, so a 0 oldest is always explainable.
+    measured_claim_ages = [a for a in claim_ages if a is not None]
+    unmeasurable_claims = len(claim_ages) - len(measured_claim_ages)
+    # Open work bound to another machine: excluded from `actionable` above, reported here so
+    # "this host is idle" is always distinguishable from "the queue is empty".
+    bound_elsewhere = sum(1 for it in items if _gate_candidate(it) and foreign_bound(it))
+    reopen_events = sum(reopen_count(it) for it in items)
     reopened_items = sum(1 for it in items if it.get("reopen_count"))
     if args.json:
         print(json.dumps({**counts, "total": len(items), "actionable": actionable,
+                          "dormant": len(dormant_ages),
+                          "dormant_oldest_days": int(max(dormant_ages)) if dormant_ages else 0,
+                          "dormant_days": dormant_days(),
+                          "stale_claimed": len(claim_ages),
+                          "stale_claim_oldest_days":
+                              int(max(measured_claim_ages)) if measured_claim_ages else 0,
+                          "stale_claim_unmeasurable": unmeasurable_claims,
+                          "stale_claim_days": stale_claim_days(),
+                          "bound_elsewhere": bound_elsewhere,
                           "reopened_items": reopened_items, "reopen_events": reopen_events,
                           "poisoned_incarnations": len(dupes)}))
     elif not args.gate:
         print(f"open={counts['open']} claimed={counts['claimed']} "
               f"resolved={counts['resolved']} total={len(items)} actionable={actionable} "
+              f"dormant={len(dormant_ages)} stale_claimed={len(claim_ages)} "
+              f"bound_elsewhere={bound_elsewhere} "
               f"reopened={reopened_items}({reopen_events}x)")
     if args.gate:
         return 0 if actionable > 0 else 1
@@ -508,6 +1065,11 @@ def main():
     l = sub.add_parser("list")
     l.add_argument("--status", choices=["open", "claimed", "resolved", "all"], default="open")
     l.add_argument("--json", action="store_true")
+    l.add_argument("--brief", action="store_true",
+                   help="bounded text view for a session-start hook: actionable rows, "
+                        "newest first, and a count of the rest")
+    l.add_argument("--max-bytes", type=int, default=BRIEF_MAX_BYTES,
+                   help=f"--brief only: cap on the whole output (default {BRIEF_MAX_BYTES})")
     l.set_defaults(fn=cmd_list)
 
     x = sub.add_parser("expire")
@@ -528,12 +1090,25 @@ def main():
     s.add_argument("--gate", action="store_true")
     s.set_defaults(fn=cmd_status)
 
+    b = sub.add_parser("bind", help="route an item to the one machine that can drain it")
+    b.add_argument("id")
+    g = b.add_mutually_exclusive_group(required=True)
+    g.add_argument("--host", help="machine name (domain ignored; compared case-insensitively)")
+    g.add_argument("--clear", action="store_true", help="drop the binding")
+    b.set_defaults(fn=cmd_bind)
+
     for name, fn in (("claim", cmd_claim), ("resolve", cmd_resolve), ("reopen", cmd_reopen)):
         p = sub.add_parser(name)
         p.add_argument("id")
+        if name == "claim":
+            p.add_argument("--resume", action="store_true",
+                           help="re-stamp an item that is already claimed (resuming a round)")
         if name == "resolve":
             p.add_argument("--round")
             p.add_argument("--note")
+            p.add_argument("--if-status", choices=("open", "claimed"),
+                           help="resolve only if the item still has this status (exit 1, "
+                                "item unchanged, otherwise)")
         p.set_defaults(fn=fn)
 
     args = ap.parse_args()

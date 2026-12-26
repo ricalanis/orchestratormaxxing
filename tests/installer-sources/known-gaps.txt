@@ -1,0 +1,4 @@
+# Installer sources that are missing from the tree the installer ships in, and
+# are waiting for their owner. One per line: <installer>:<path> <reason>.
+# Delete a line in the commit that closes the gap; a line that no longer matches
+# a gap fails the check.

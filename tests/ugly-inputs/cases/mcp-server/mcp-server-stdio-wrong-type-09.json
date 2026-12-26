@@ -1,0 +1,26 @@
+{
+ "argv": [],
+ "expect": {
+  "exit": [
+   0
+  ],
+  "max_seconds": 10,
+  "no_traceback": true,
+  "stdout_format": "jsonl",
+  "stdout_has": [
+   "\"id\": 99"
+  ],
+  "stdout_json": true,
+  "store": "unchanged",
+  "store_unchanged_or_atomic": true
+ },
+ "files": {},
+ "id": "mcp-server-stdio-wrong-type-09",
+ "kinds": [
+  "wrong-type"
+ ],
+ "note": "id and method set to each wrong type in turn, one request per line",
+ "origin": "synthetic",
+ "stdin": "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": null, \"method\": null, \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": [], \"method\": [], \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": {}, \"method\": {}, \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": 0, \"method\": 0, \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": true, \"method\": true, \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": 3.5, \"method\": 3.5, \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": \"\", \"method\": \"\", \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": [\"x\"], \"method\": [\"x\"], \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": {\"x\": 1}, \"method\": {\"x\": 1}, \"params\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": 99, \"method\": \"tools/call\", \"params\": {\"name\": \"list_tasks\", \"arguments\": {\"limit\": 1}}}\n",
+ "surface": "orchestrator/mcp_server.py"
+}

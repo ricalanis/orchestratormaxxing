@@ -8,16 +8,19 @@
 #   o [name] --detach               create it and print its name without attaching
 #   o [name] --headless --prompt P  detached one-shot via occ, output in /tmp
 #   o --prompt P                    one-shot via occ (hardened `opencode run`), no tmux
-#   o [name] --agent NAME           select the OpenCode agent (kimi-coder, glm-coder, …)
+#   o [name] --agent NAME           select the OpenCode agent (ember-coder, deepseekv4-coder, …)
 #   o ls [--json] [number|name]     list or attach to opencode-* sessions
-#   o delegate NAME --profile P|--agent A --run-dir DIR [--json]  execute one bounded turn-1 task
+#   o delegate NAME --profile P|--agent A --run-dir DIR [--effort L] [--json]  execute one bounded turn-1 task
 #   o send SESSION --prompt P [--json]                 continue that worker
-#   o handoff SESSION [--timeout N] [--json]           durable terminal result
+#   o handoff SESSION [--no-wait|--timeout N] [--json] durable terminal result
 #   o output SESSION [--lines N] [--json]              bounded observation
 #   o close SESSION [--json]                           end that worker (tree kill)
 #   o reap [--idle-minutes N] [--dry-run] [--json]     close abandoned workers
 #
-# Unknown flags are forwarded to OpenCode. One-shots go through `occ`, never bare
+# Unknown flags are forwarded to OpenCode. Every `o`-launched session runs with
+# `--auto` (auto-approve anything not explicitly denied — the equivalent of
+# `c`'s --dangerously-skip-permissions); a session wanting normal permission
+# mode runs `opencode` directly. One-shots go through `occ`, never bare
 # `opencode run` — opencode 1.17.x intermittently hangs at startup (lq-6e4c38c5)
 # and occ bounds/retries/reaps that. No `os` alias (too generic a name); use `o ls`.
 
@@ -31,6 +34,36 @@ _o_slug() {
   local slug
   slug="$(printf '%s' "$1" | tr -cs '[:alnum:]_-' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//')"
   printf '%s\n' "${slug:-session}"
+}
+
+_o_opencode_bin() {
+  # PATH first, then OpenCode's own installer target. A worker pane inherits its
+  # CALLER's PATH, and a non-interactive caller (Claude's Bash tool, systemd,
+  # cron) never sourced the rc line that adds ~/.opencode/bin — measured
+  # 2026-09-17: every o delegate from such a caller died 127 one second after
+  # launch (lq-d6806487). Deliberately NOT OPENCODE_BIN (occ's override): a host
+  # exporting it would bypass the fake binaries o's contracts put on PATH, the
+  # exact decoy class of lq-d135ee0e.
+  local oc
+  oc="$(command -v opencode 2>/dev/null)" || oc="$HOME/.opencode/bin/opencode"
+  [[ -x "$oc" ]] || return 127
+  printf '%s\n' "$oc"
+}
+
+_o_compat_bin() {
+  # bin/opencode-compat is the V1/V2 CLI completion adapter. A delegated turn
+  # needs it on V2 (a bare `--agent NAME` uses the saved default model instead
+  # of NAME's, so its argv/model pinning is load-bearing — tests/o-delegate-effort,
+  # tests/opencode-v2); on V1 it is a transparent pass-through. Resolved from
+  # PATH, then the install.sh deploy target (~/.local/bin) for a non-interactive
+  # caller. `type -P` (not `command -v`) keeps tests/o-opencode-resolve C5's
+  # "exactly one PATH lookup for the model binary" invariant intact — that rule
+  # is about resolving `opencode`, not the harness adapter. Absent → the caller
+  # runs the resolved binary directly, which is correct on V1.
+  local c
+  c="$(type -P opencode-compat 2>/dev/null)" || c="$HOME/.local/bin/opencode-compat"
+  [[ -x "$c" ]] || return 127
+  printf '%s\n' "$c"
 }
 
 _o_has_session() {
@@ -230,6 +263,14 @@ _o_json_status() {
     "$st" "$sess" "$detail"
 }
 
+# Never let a retired planner fall through to the custom-agent or default worker.
+_o_retired_planner() {
+  case "$1" in
+    kimiplan|oplanner|plan|oplan|planning) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 _o_route_fields() {
   # stdout: profile<TAB>agent<TAB>model. The installed `oll` bridge is the
   # single executable authority; o/o-ubuntu therefore cannot drift apart.
@@ -280,6 +321,10 @@ try:
     text = open(path, encoding="utf-8").read()
 except (OSError, UnicodeError):
     print("brief.md must be readable UTF-8")
+    raise SystemExit(1)
+
+if '<!-- delegation-acceptance: root-judgment -->' in text:
+    print('brief.md requires Root judgment; keep this task in Root and delegate only a deterministic component')
     raise SystemExit(1)
 
 begins = [match.start() for match in re.finditer(re.escape(begin), text)]
@@ -335,6 +380,16 @@ _o_worker_option() {
 _o_set_worker_option() {
   local sess="$1" key="$2" value="$3"
   tmux set-option -t "$(_o_tmux_target "$sess"):" "$key" "$value" >/dev/null 2>&1
+}
+
+# Prints "<exit status>" and succeeds only when tmux positively reports the
+# worker pane dead (remain-on-exit keeps it addressable). An unreadable pane is
+# NOT dead: "I couldn't measure it" must never read as "it exited".
+_o_pane_dead_status() {
+  local st
+  st="$(tmux display-message -p -t "$(_o_tmux_target "$1"):" '#{pane_dead}:#{pane_dead_status}' 2>/dev/null)" || return 1
+  [[ "$st" == 1:* ]] || return 1
+  printf '%s\n' "${st#1:}"
 }
 
 _o_owned_worker_session() {
@@ -397,10 +452,17 @@ _o_wait_ready() {
 # run dir (audit trail), then respawn the pane onto a fresh bounded run-turn.
 _o_submit_run_turn() {
   local sess="$1" agent="$2" oc_session="$3" prompt_text="$4"
-  local run_abs turn pane pf
+  local run_abs turn pane pf effort model sc_attempt sc_executing=0
   run_abs="$(_o_worker_option "$sess" @orchestratormaxxing_run_dir)"
   turn="$(_o_worker_option "$sess" @orchestratormaxxing_turn)"
   [[ -d "$run_abs" && "$turn" =~ ^[0-9]+$ ]] || return 1
+  # Read from the worker binding, not a parameter: turn 1 and every `o send`
+  # repair turn run on the budget the delegation was born with. o delegate binds
+  # a level or the literal "unset", so an EMPTY read is a failed or missing
+  # binding — refuse the turn rather than run it unbounded (a run-transport worker
+  # born before this binding existed refuses too: fail closed, re-delegate).
+  effort="$(_o_worker_option "$sess" @orchestratormaxxing_effort)"
+  [[ -n "$effort" ]] || { echo "o: $sess has no effort binding (born before o delegate --effort existed?); re-delegate it" >&2; return 1; }
   pf="$run_abs/turn-$turn.prompt"
   printf '%s' "$prompt_text" > "$pf" || return 1
   chmod 600 "$pf" 2>/dev/null || true
@@ -408,11 +470,33 @@ _o_submit_run_turn() {
   local cmd
   cmd="o run-turn --agent $(printf '%q' "$agent") --prompt-file $(printf '%q' "$pf")"
   [[ -n "$oc_session" ]] && cmd+=" --session $(printf '%q' "$oc_session")"
+  [[ "$effort" != unset ]] && cmd+=" --effort $(printf '%q' "$effort")"
+  model="$(_o_worker_option "$sess" @orchestratormaxxing_model)"
+  sc_attempt="$(_o_worker_option "$sess" @orchestratormaxxing_scorecard_attempt)"
+  [[ "$sc_attempt" != none ]] || sc_attempt=""
+  [[ -z "$sc_attempt" ]] || sc_executing=1
+  if [[ -n "$model" && "$model" != caller-configured ]]; then
+    [[ "$model" == */* ]] || model="ollama-cloud/$model"
+    cmd+=" --model $(printf '%q' "$model")"
+  fi
   tmux respawn-pane -k -t "$pane" \
-    "ORCHESTRATORMAXXING_HARNESS_CHILD=1 ORCHESTRATORMAXXING_O_DELEGATED=1 ORCHESTRATORMAXXING_O_SHELL=$(printf '%q' "${ORCHESTRATORMAXXING_O_SHELL:-$HOME/.config/orchestratormaxxing/opencode-o.sh}") O_TURN_TIMEOUT_SECONDS=$(printf '%q' "${O_TURN_TIMEOUT_SECONDS:-600}") $cmd" 2>/dev/null
+    "DELEGATE_RUN_DIR=$(printf '%q' "$run_abs") DELEGATE_SCORECARD_POLICY=$(printf '%q' "${DELEGATE_SCORECARD_POLICY:-$HOME/.config/orchestratormaxxing/active-delegation-cohort.json}") DELEGATE_SCORECARD_ATTEMPT=$(printf '%q' "$sc_attempt") DELEGATE_SCORECARD_EXECUTING=$sc_executing DELEGATE_EXECUTION_MODEL=$(printf '%q' "$model") ORCHESTRATORMAXXING_HARNESS_CHILD=1 ORCHESTRATORMAXXING_O_DELEGATED=1 ORCHESTRATORMAXXING_O_SHELL=$(printf '%q' "${ORCHESTRATORMAXXING_O_SHELL:-$HOME/.config/orchestratormaxxing/opencode-o.sh}") O_TURN_TIMEOUT_SECONDS=$(printf '%q' "${O_TURN_TIMEOUT_SECONDS:-600}") $cmd" 2>/dev/null
 }
 
-_o_send_worker() {
+_o_clear_output() {
+  # Invalidate a previous turn's output.md before a new dispatch or on an owned
+  # stale/pending/malformed handoff, so it can never certify a new turn's pass
+  # receipt. Removes the link itself (never follows it) and fails closed if the
+  # artifact cannot be removed — a caller must not proceed on a stale artifact.
+  local run_abs="$1"
+  [[ -n "$run_abs" && -d "$run_abs" ]] || return 1
+  if [[ -e "$run_abs/output.md" || -L "$run_abs/output.md" ]]; then
+    rm -f -- "$run_abs/output.md" || return 1
+  fi
+  return 0
+}
+
+_o_send_worker() (
   local sess="${1:-}" prompt_text="" as_json=0
   [[ -n "$sess" ]] || { echo 'o send: SESSION is required' >&2; return 2; }
   shift
@@ -433,6 +517,33 @@ _o_send_worker() {
     return "$rc"
   }
   _o_wait_ready "$sess" || { [[ "$as_json" == 1 ]] && _o_json_status not_ready "$sess" 'worker is busy or unreadable'; return 4; }
+  # A new turn invalidates the previous turn's output.md before dispatch, so a
+  # stale artifact can never certify the new turn's pass receipt. Fail closed:
+  # if the artifact cannot be cleared, do not dispatch on top of it.
+  local send_run_abs
+  send_run_abs="$(_o_worker_option "$sess" @orchestratormaxxing_run_dir)"
+  [[ -n "$send_run_abs" && -d "$send_run_abs" ]] || return 4
+  local output_lock="$send_run_abs/.output-operation"
+  if ! (umask 077; mkdir -- "$output_lock") 2>/dev/null; then
+    [[ "$as_json" == 1 ]] && _o_json_status lock_unavailable "$sess" 'another output operation is active or its lock remains; retry after it finishes or use a fresh run-dir'
+    return 4
+  fi
+  trap 'rmdir -- "$output_lock" 2>/dev/null || true' EXIT
+  # Recheck after acquiring the lock: another sender may have advanced the turn.
+  _o_wait_ready "$sess" || { [[ "$as_json" == 1 ]] && _o_json_status not_ready "$sess" 'worker is busy or unreadable'; return 4; }
+  local sc_info sc_attempt sc_sent=0 sc_model
+  sc_model="$(_o_worker_option "$sess" @orchestratormaxxing_model)"
+  sc_info="$(command delegate-ledger scorecard start --run-dir "$send_run_abs" --lane o --model "$sc_model")" || {
+    [[ "$as_json" != 1 ]] || _o_json_status scorecard_refused "$sess" 'scorecard missing, changed or budget exhausted'
+    return 3
+  }
+  sc_attempt="$(printf '%s' "$sc_info" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("attempt") or "none")')"
+  _o_set_worker_option "$sess" @orchestratormaxxing_scorecard_attempt "$sc_attempt" || return 4
+  trap 'rmdir -- "$output_lock" 2>/dev/null || true; if [[ "$sc_sent" != 1 && "$sc_attempt" != none ]]; then command delegate-ledger scorecard end --attempt "$sc_attempt" --status infra >/dev/null 2>&1 || true; fi' EXIT
+  if ! _o_clear_output "$send_run_abs"; then
+    [[ "$as_json" == 1 ]] && _o_json_status invalidate_failed "$sess" 'could not clear previous output.md before dispatch'
+    return 4
+  fi
   old_turn="$(_o_worker_option "$sess" @orchestratormaxxing_turn)"
   [[ "$old_turn" =~ ^[0-9]+$ ]] || old_turn=0
   new_turn=$((old_turn + 1))
@@ -453,12 +564,13 @@ _o_send_worker() {
     [[ "$as_json" == 1 ]] && _o_json_status unconfirmed "$sess" 'submission not confirmed'
     return 1
   fi
+  sc_sent=1
   if [[ "$as_json" == 1 ]]; then
     _o_json_status sent "$sess" 'submission confirmed'
   else
     printf '%s\n' "$sess"
   fi
-}
+)
 
 # Machine-only turn runner for delegated workers (runs INSIDE the worker pane).
 # The OpenTUI cannot be born reliably in a clientless pane (measured 2026-09-01:
@@ -468,42 +580,95 @@ _o_send_worker() {
 # same durable `o bind-event` path the TUI plugin used. occ-style hardening:
 # process-group kill on timeout so MCP children never orphan.
 _o_run_turn() {
-  local agent="" session="" prompt_file="" timeout="${O_TURN_TIMEOUT_SECONDS:-600}"
+  local agent="" session="" prompt_file="" effort="" model="" timeout="${O_TURN_TIMEOUT_SECONDS:-600}"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --agent) agent="$2"; shift 2 ;;
       --session) session="$2"; shift 2 ;;
       --prompt-file) prompt_file="$2"; shift 2 ;;
+      --effort) effort="$2"; shift 2 ;;
+      --model) model="$2"; shift 2 ;;
       --timeout) timeout="$2"; shift 2 ;;
       *) echo "o run-turn: unknown argument '$1'" >&2; return 2 ;;
     esac
   done
+  if _o_retired_planner "$agent"; then
+    echo 'o run-turn: plan with Codex or Claude' >&2
+    return 2
+  fi
   [[ -n "$agent" && -n "$prompt_file" && -r "$prompt_file" ]] || { echo 'o run-turn: --agent and a readable --prompt-file are required' >&2; return 2; }
   [[ "$timeout" =~ ^[0-9]+$ ]] && [[ "$timeout" -ge 1 ]] || timeout=600
-  local oc; oc="$(command -v opencode 2>/dev/null)" || { echo 'o run-turn: opencode not on PATH' >&2; return 127; }
-  local stream final_stream="" retain_stream=0 rc waited=0
-  # A failed turn is the one whose raw event record matters most. Keep that
-  # record beside its prompt. Create exclusively under a random name first so
-  # an existing symlink or hardlink at the stable name is never opened.
-  if [[ "$prompt_file" == *.prompt ]]; then
-    final_stream="${prompt_file%.prompt}.transport.log"
-    if stream="$(mktemp "${final_stream}.tmp.XXXXXX" 2>/dev/null)"; then
-      retain_stream=1
-    fi
+  # Validate at the injection point too, not only in o delegate: a provider that
+  # ignores an unknown value would run this turn unbounded while its log line
+  # claims a budget. Same single closed set (oll), before any process starts.
+  # `oll` resolves here because `o` itself did: install.sh deploys both bridges
+  # into the same bin dir, and o delegate already needs oll for route resolution.
+  if [[ -n "$effort" ]] && ! effort="$(command oll --check-effort "$effort" </dev/null 2>/dev/null)"; then
+    echo "o run-turn: invalid --effort; see oll --help" >&2
+    return 2
   fi
-  # Older machine callers could pass any readable file, including one on a
-  # read-only mount. Preserve that flow without weakening retention for the
-  # runtime-owned turn-N.prompt files used by delegation.
-  if [[ "$retain_stream" != 1 ]]; then
-    stream="$(mktemp "${TMPDIR:-/tmp}/o-run-turn.XXXXXX")" || return 1
+  local oc; oc="$(_o_opencode_bin)" || { echo 'o run-turn: no executable opencode on PATH or at ~/.opencode/bin' >&2; return 127; }
+  # Reasoning budget (lq-aad4ca5a). OpenCode folds unknown agent keys into the
+  # agent's model options and @ai-sdk/openai-compatible maps `reasoningEffort`
+  # to the wire `reasoning_effort` (verified 2026-09-14 on opencode 1.18.30
+  # against a loopback endpoint, tests/o-delegate-effort). OPENCODE_CONFIG_CONTENT
+  # is the final config merge, so the budget applies to exactly this agent for
+  # exactly this process — never to the installed config a human shares. Unset
+  # leaves the environment untouched: the wire stays byte-identical. A caller's
+  # own OPENCODE_CONFIG_CONTENT is merged into, never replaced; unparseable
+  # content refuses the turn rather than silently dropping either side.
+  local config_content=""
+  if [[ -n "$effort" ]]; then
+    config_content="$(python3 -c 'import json,sys
+agent, effort, prior = sys.argv[1], sys.argv[2], sys.argv[3]
+cfg = json.loads(prior) if prior.strip() else {}
+if not isinstance(cfg, dict) or not isinstance(cfg.setdefault("agent", {}), dict) \
+        or not isinstance(cfg["agent"].setdefault(agent, {}), dict):
+    raise SystemExit(1)
+cfg["agent"][agent]["reasoningEffort"] = effort
+print(json.dumps(cfg, separators=(",", ":")))' "$agent" "$effort" "${OPENCODE_CONFIG_CONTENT:-}" 2>/dev/null)" || {
+      echo 'o run-turn: OPENCODE_CONFIG_CONTENT is not a JSON object; refusing to drop it or the effort' >&2
+      return 2
+    }
   fi
-  chmod 600 "$stream" 2>/dev/null || { rm -f -- "$stream"; return 1; }
+  local stream rc waited=0 cursor
+  stream="${prompt_file%.prompt}.events.jsonl"
+  cursor="${stream}.cursor"
+  local sc_info sc_attempt sc_remaining
+  sc_info="$(command delegate-ledger scorecard start --run-dir "$(dirname "$prompt_file")" --lane o --model "${model:-${DELEGATE_EXECUTION_MODEL:-agent:$agent}}")" || return 3
+  sc_attempt="$(printf '%s' "$sc_info" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("attempt") or "")')"
+  sc_remaining="$(printf '%s' "$sc_info" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("remaining_s") or "")')"
+  # A nested o reservation must still obey the original task's remaining time.
+  if [[ -n "$sc_attempt" ]]; then
+    export DELEGATE_SCORECARD_ATTEMPT="$sc_attempt" DELEGATE_SCORECARD_EXECUTING=1
+    export DELEGATE_RUN_DIR="$(dirname "$prompt_file")" DELEGATE_EXECUTION_MODEL="${model:-${DELEGATE_EXECUTION_MODEL:-agent:$agent}}"
+    [[ -z "$sc_remaining" || "$sc_remaining" -ge "$timeout" ]] || timeout="$sc_remaining"
+  fi
+  # Exclusive creation refuses symlinks and stale turns. Raw evidence belongs
+  # with the private project run, never in a shared temporary directory.
+  python3 -c 'import os,sys
+fd=os.open(sys.argv[1],os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+os.close(fd)' "$stream" || return 1
   local prompt_text; prompt_text="$(cat "$prompt_file")"
-  local run_args=(run --format json --agent "$agent")
+  local run_args=(run --format json --auto --agent "$agent")
+  [[ -z "$model" ]] || run_args+=(--model "$model")
   [[ -n "$session" ]] && run_args+=(-s "$session")
-  echo "o run-turn: agent=$agent session=${session:-new} timeout=${timeout}s"
+  echo "o run-turn: agent=$agent session=${session:-new} effort=${effort:-unset} timeout=${timeout}s"
   set -m
-  "$oc" "${run_args[@]}" "$prompt_text" >"$stream" 2>&1 </dev/null &
+  # V1/V2 CLI completion adapter when installed (bin/opencode-compat): it passes
+  # v1 argv through, and on v2 drops --pure / adds --standalone / pins the
+  # agent's model. OPENCODE_BIN is the adapter's binary override (never a
+  # host-exported var — occ sets it too). When the adapter is NOT installed the
+  # resolved binary runs directly, and a caller's OPENCODE_CONFIG_CONTENT (the
+  # --effort budget) reaches it unchanged either way.
+  local compat; compat="$(_o_compat_bin)" || compat=""
+  local -a prefix=()
+  if [[ -n "$compat" ]]; then prefix=(env "OPENCODE_BIN=$oc" "$compat"); else prefix=("$oc"); fi
+  if [[ -n "$config_content" ]]; then
+    OPENCODE_CONFIG_CONTENT="$config_content" "${prefix[@]}" "${run_args[@]}" "$prompt_text" >"$stream" 2>&1 </dev/null &
+  else
+    "${prefix[@]}" "${run_args[@]}" "$prompt_text" >"$stream" 2>&1 </dev/null &
+  fi
   local pid=$!
   set +m
   # Deterministic close path: o close reads this pidfile and kills the group,
@@ -514,8 +679,9 @@ _o_run_turn() {
   # model run and its MCP children with it — otherwise every close of a busy
   # worker leaks an opencode process group (caught live 2026-09-01: a closed
   # headless proof left `opencode run` running for 40 minutes).
-  trap 'kill -TERM -- "-$pid" 2>/dev/null; sleep 1; kill -KILL -- "-$pid" 2>/dev/null; exit 143' TERM HUP INT
+  trap 'kill -TERM -- "-$pid" 2>/dev/null; sleep 1; kill -KILL -- "-$pid" 2>/dev/null; if [[ -n "$sc_attempt" ]]; then command delegate-ledger scorecard end --attempt "$sc_attempt" --status abandoned --stream "$stream" >/dev/null 2>&1 || true; fi; exit 143' TERM HUP INT
   while kill -0 "$pid" 2>/dev/null && [[ "$waited" -lt "$timeout" ]]; do
+    _o_progress_digest "$stream" "$cursor"
     sleep 1; waited=$((waited + 1))
   done
   # bin/o runs this under set -e: a nonzero wait must be captured, never fatal,
@@ -527,13 +693,19 @@ _o_run_turn() {
   else
     rc=0; wait "$pid" || rc=$?
   fi
+  _o_progress_digest "$stream" "$cursor"
+  if [[ -n "$sc_attempt" ]]; then
+    local sc_status=completed
+    [[ "$rc" == 0 ]] || sc_status=infra
+    command delegate-ledger scorecard end --attempt "$sc_attempt" --status "$sc_status" --stream "$stream" >/dev/null || true
+  fi
   # Fold the stream into the bind-event payload. Any malformed/hung/failed turn
   # still produces a TYPED terminal event — silence is the one forbidden outcome.
   local payload
   payload="$(python3 - "$stream" "$rc" <<'PY'
 import json, sys
 path, rc = sys.argv[1], int(sys.argv[2])
-sid = ""; mid = ""; finish = ""; texts = {}; last_text_mid = ""; err = ""
+sid = ""; mid = ""; finish = ""; texts = {}; err = ""
 try:
     for raw in open(path, encoding="utf-8", errors="replace"):
         raw = raw.strip()
@@ -549,7 +721,6 @@ try:
         m = part.get("messageID")
         if t == "text" and isinstance(part.get("text"), str) and isinstance(m, str):
             texts.setdefault(m, []).append(part["text"])
-            last_text_mid = m
         elif t == "step_finish" and isinstance(m, str):
             mid = m; finish = str(part.get("reason") or "")
         elif t == "error":
@@ -561,10 +732,6 @@ if rc == 124:
 elif rc != 0:
     err = err or f"exit-{rc}"
 text = "".join(texts.get(mid, [])) if mid else ""
-# A timeout can happen after useful text but before the terminal message. Keep
-# that text available to the failed-turn recovery path below.
-if err and not text.strip():
-    text = "".join(texts.get(last_text_mid, []))
 if not sid:
     sid = "ses_unbound0"      # keeps the payload well-formed; error_code marks the failure
     err = err or "no-session"
@@ -574,28 +741,53 @@ print(json.dumps({"session_id": sid, "message_id": mid, "finish": finish or ("st
                   "text": text, "error_code": err}, separators=(",", ":")))
 PY
 )"
-  if [[ "$retain_stream" == 1 ]]; then
-    # os.replace swaps the directory entry itself; it does not follow a symlink
-    # already planted at the stable transport path.
-    if ! python3 -c 'import os,sys; os.replace(sys.argv[1],sys.argv[2])' \
-        "$stream" "$final_stream"; then
-      rm -f -- "$stream"
-      return 1
-    fi
-  else
-    rm -f -- "$stream"
-  fi
+  rm -f -- "$cursor"
   if printf '%s' "$payload" | o bind-event --json >/dev/null 2>&1 || printf '%s' "$payload" | command o bind-event --json >/dev/null 2>&1; then
-    local turn; turn="$(printf '%s' "$payload" | python3 -c 'import json,sys
-d=json.load(sys.stdin)
-if d["error_code"]: print("ERROR:"+d["error_code"])
-elif d["finish"] != "stop": print("ERROR:truncated-"+(d["finish"] or "unknown"))
-else: print("IDLE")')"
+    local turn; turn="$(printf '%s' "$payload" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("IDLE" if not d["error_code"] else "ERROR:"+d["error_code"])')"
     echo "TURN-DONE-$turn"
   else
     echo "BIND-FAILED"
   fi
   return 0
+}
+
+# Content-free progress only: tool arguments, outputs, reasoning and arbitrary
+# error text remain in the mode-0600 raw stream. Bounded reads skip large events.
+_o_progress_digest() {
+  python3 - "$1" "$2" <<'PY'
+import json,os,re,sys
+path,cursor=sys.argv[1:]
+try:
+    offset=int(open(cursor).read()) if os.path.isfile(cursor) else 0
+    with open(path,'rb') as f:
+        f.seek(offset)
+        for _ in range(128):
+            start=f.tell()
+            line=f.readline(1048577)
+            if not line: break
+            if not line.endswith(b'\n'):
+                if len(line)<=1048576:
+                    f.seek(start); break
+                while line and not line.endswith(b'\n'): line=f.readline(65536)
+                continue
+            try: ev=json.loads(line)
+            except (ValueError,UnicodeError): continue
+            if not isinstance(ev,dict): continue
+            part=ev.get('part')
+            if not isinstance(part,dict): continue
+            if ev.get('type') not in ('tool_use','tool_result') and part.get('type')!='tool': continue
+            tool=part.get('tool')
+            state=part.get('state')
+            status=state.get('status') if isinstance(state,dict) else None
+            if not isinstance(tool,str) or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,64}',tool): tool='unknown'
+            if status not in ('pending','running','completed','error'): status='observed'
+            print('o progress: tool='+tool+' state='+status,flush=True)
+        offset=f.tell()
+    fd=os.open(cursor,os.O_CREAT|os.O_TRUNC|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'w') as f: f.write(str(offset))
+except (OSError,ValueError):
+    print('o progress: unavailable',flush=True)
+PY
 }
 
 # Machine-only event bridge. The OpenCode plugin calls this from the exact
@@ -712,65 +904,101 @@ print(o["opencode_session_id"]); print(o["message_id"])' "$run_abs/binding.json"
   fi
 }
 
-_o_handoff_worker() {
-  local sess="${1:-}" timeout="${O_HANDOFF_TIMEOUT_SECONDS:-600}" as_json=0
+_o_handoff_worker() (
+  local sess="${1:-}" timeout="${O_HANDOFF_TIMEOUT_SECONDS:-600}" as_json=0 no_wait=0
   [[ -n "$sess" ]] || { echo 'o handoff: SESSION is required' >&2; return 2; }
   shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --timeout) [[ $# -ge 2 ]] || { echo 'o handoff: --timeout requires seconds' >&2; return 2; }; timeout="$2"; shift 2 ;;
+      --no-wait) no_wait=1; shift ;;
       --json) as_json=1; shift ;;
       *) echo "o handoff: unknown argument '$1'" >&2; return 2 ;;
     esac
   done
+  [[ "$no_wait" != 1 ]] || timeout=0
   _o_exact_worker_session "$sess" || { [[ "$as_json" == 1 ]] && _o_json_status invalid_session "$sess" 'exact opencode-* session required'; return 2; }
   [[ "$timeout" =~ ^[0-9]+$ ]] || { [[ "$as_json" == 1 ]] && _o_json_status invalid_limit "$sess" 'timeout must be a non-negative integer'; return 2; }
   _o_has_session "$sess" || { [[ "$as_json" == 1 ]] && _o_json_status missing "$sess" 'session absent'; return 3; }
   _o_owned_worker_session "$sess" || { [[ "$as_json" == 1 ]] && _o_json_status not_owned "$sess" 'delegation ownership binding required'; return 4; }
-  local run_abs turn file pending
+  local run_abs turn waited=0 ticks file pending
   run_abs="$(_o_worker_option "$sess" @orchestratormaxxing_run_dir)"
   turn="$(_o_worker_option "$sess" @orchestratormaxxing_turn)"
   [[ -n "$run_abs" && "$turn" =~ ^[1-9][0-9]*$ ]] || {
     [[ "$as_json" == 1 ]] && _o_json_status unbound "$sess" 'worker has no durable turn binding'
     return 4
   }
+  [[ -d "$run_abs" ]] || return 4
+  local output_lock="$run_abs/.output-operation"
+  if ! (umask 077; mkdir -- "$output_lock") 2>/dev/null; then
+    [[ "$as_json" == 1 ]] && _o_json_status lock_unavailable "$sess" 'another output operation is active or its lock remains; retry after it finishes or use a fresh run-dir'
+    return 4
+  fi
+  trap 'rmdir -- "$output_lock" 2>/dev/null || true' EXIT
+  # Handoff publication and send invalidation share one portable atomic lock.
+  # Capture the turn again inside it so an old reader cannot publish after send.
+  turn="$(_o_worker_option "$sess" @orchestratormaxxing_turn)"
+  [[ "$turn" =~ ^[1-9][0-9]*$ ]] || return 4
   file="$run_abs/handoff.json"
-  # Count real elapsed time. Interpreter startup and file validation are part
-  # of the advertised wait budget, not free work outside a fixed tick count.
-  local deadline=$((SECONDS + timeout))
-  while :; do
-    if [[ -f "$file" ]] && python3 -c 'import json,sys
+  ticks=$((timeout * 5))
+  local dead_status
+  _o_handoff_bound() {
+    [[ -f "$file" ]] && python3 -c 'import json,sys
 o=json.load(open(sys.argv[1]))
 raise SystemExit(0 if o.get("worker_session")==sys.argv[2] and o.get("turn")==int(sys.argv[3]) else 1)' \
-        "$file" "$sess" "$turn" 2>/dev/null; then
-      break
+        "$file" "$sess" "$turn" 2>/dev/null
+  }
+  while :; do
+    _o_handoff_bound && break
+    # A dead pane can never bind this turn (lq-b6a9dbca): run-turn exited before
+    # its terminal event. Re-check once after observing death — a bind that
+    # landed just before the exit is a normal completion, not a death.
+    if dead_status="$(_o_pane_dead_status "$sess")"; then
+      _o_handoff_bound && break
+      _o_clear_output "$run_abs" || true
+      [[ "$as_json" == 1 ]] && _o_json_status worker_exited "$sess" "turn $turn pane exited status ${dead_status:-unknown} before binding a terminal event"
+      [[ "$as_json" == 1 ]] || echo "o handoff: $sess turn $turn pane exited status ${dead_status:-unknown} before binding a terminal event" >&2
+      return 4
     fi
-    (( SECONDS < deadline )) || {
-      # binding.json is committed before handoff.json. If the terminal binding
-      # exists but the retrievable handoff never arrives, report that state
-      # distinctly from a turn that is still pending.
-      local bound=""
-      [[ -f "$run_abs/binding.json" ]] && bound="$(python3 -c 'import json,sys
-try:
-    o=json.load(open(sys.argv[1]))
-    if o.get("worker_session")==sys.argv[2] and o.get("turn")==int(sys.argv[3]) and (o.get("message_id") or o.get("error_code")):
-        print("opencode_session="+str(o.get("opencode_session_id",""))
-              +" message_id="+str(o.get("message_id",""))
-              +" finish="+str(o.get("finish","")))
-except Exception:
-    pass' "$run_abs/binding.json" "$sess" "$turn" 2>/dev/null)"
+    [[ "$waited" -lt "$ticks" ]] || {
+      # Owned stale/malformed/pending handoff: the turn never produced a valid
+      # terminal event, so a previous turn's output.md must not remain eligible
+      # for a passing receipt. Clear it; the handoff already fails closed.
+      _o_clear_output "$run_abs" || true
       pending="$(_o_worker_option "$sess" @orchestratormaxxing_pending)"
-      if [[ -n "$bound" ]]; then
-        [[ "$as_json" == 1 ]] && _o_json_status bound_not_retrievable "$sess" "turn $turn $bound"
+      local pending_status=readiness_failure
+      [[ "$no_wait" != 1 ]] || pending_status=pending
+      if [[ "$as_json" == 1 ]]; then
+        _o_json_status "$pending_status" "$sess" "turn $turn pending=${pending:-unknown}"
       else
-        [[ "$as_json" == 1 ]] && _o_json_status readiness_failure "$sess" "turn $turn pending=${pending:-unknown}"
+        echo "o handoff: $pending_status (turn $turn); inspect with o output $sess" >&2
       fi
       return 4
     }
     sleep 0.2
+    waited=$((waited + 1))
   done
   python3 -c 'import json,os,sys,tempfile
-path,worker,turn,as_json,run_dir=sys.argv[1],sys.argv[2],int(sys.argv[3]),sys.argv[4]=="1",sys.argv[5]
+path,worker,turn,as_json,run_abs=sys.argv[1],sys.argv[2],int(sys.argv[3]),sys.argv[4]=="1",sys.argv[5]
+def publish(text):
+    # Atomic durable output: write a temp sibling, fsync, chmod 0600, then
+    # os.replace so a reader never sees a partial output.md. No symlink-following
+    # writes: os.replace over a symlink replaces the link itself, never its target.
+    fd,tmp=tempfile.mkstemp(prefix=".output.md.",dir=run_abs)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as f:
+            f.write(text); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp,0o600)
+        os.replace(tmp,os.path.join(run_abs,"output.md"))
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+def clear_stale():
+    # A failed/invalid/stale turn must not leave a previous turn output.md
+    # eligible for a passing receipt on the new turn.
+    try:
+        os.unlink(os.path.join(run_abs,"output.md"))
+    except OSError:
+        pass
 try:
     o=json.load(open(path))
     required={"schema_version","worker_session","turn","opencode_session_id",
@@ -792,30 +1020,14 @@ try:
         status="provider_empty"; rc=65
     elif n>65536:
         status="oversize"; rc=65
+    if rc==0:
+        publish(text)
+    else:
+        clear_stale()
     row={"status":status,"session":worker,"turn":turn,
          "opencode_session":o["opencode_session_id"],
          "message_id":o["message_id"],"finish":finish,
          "bytes":n,"text":text if rc==0 else ""}
-    if rc != 0 and text.strip():
-        # Partial work is repair evidence, never an accepted output. Publishing
-        # is best-effort so a read-only run directory cannot erase the typed
-        # failure that the caller needs to act on.
-        dst=os.path.join(run_dir,"output-partial.md")
-        tmp=""
-        try:
-            fd,tmp=tempfile.mkstemp(prefix=".output-partial.",dir=run_dir)
-            try:
-                with os.fdopen(fd,"wb") as stream:
-                    stream.write(text.encode("utf-8")); stream.flush(); os.fsync(stream.fileno())
-                os.chmod(tmp,0o600)
-                os.replace(tmp,dst)
-                row["partial_path"]=dst
-                row["partial_bytes"]=n
-            finally:
-                if os.path.exists(tmp): os.unlink(tmp)
-        except OSError:
-            row["partial_path"]=""
-            row["partial_bytes"]=n
     if as_json:
         print(json.dumps(row,separators=(",",":"),ensure_ascii=False))
     elif rc==0:
@@ -826,12 +1038,13 @@ try:
 except SystemExit:
     raise
 except Exception as exc:
+    clear_stale()
     row={"status":"malformed_handoff","session":worker,"turn":turn,
          "detail":str(exc)[:80]}
     if as_json: print(json.dumps(row,separators=(",",":")))
     else: print("o handoff: malformed_handoff",file=sys.stderr)
     raise SystemExit(65)' "$file" "$sess" "$turn" "$as_json" "$run_abs"
-}
+)
 
 _o_output_worker() {
   local sess="${1:-}" lines=80 as_json=0
@@ -903,6 +1116,9 @@ _o_close_worker() {
     return 4
   }
   pid="$(tmux display-message -p -t "$(_o_tmux_target "$sess"):" '#{pane_pid}' 2>/dev/null || true)"
+  # A dead pane's pane_pid names a process that already exited; the number may
+  # since belong to an unrelated process, so it is never signalled.
+  _o_pane_dead_status "$sess" >/dev/null && pid=""
   if [[ "$pid" =~ ^[0-9]+$ ]]; then
     # Revalidate identity immediately before signalling. A respawned pane or
     # reused name must never turn a stale observation into authority over a
@@ -945,13 +1161,15 @@ _o_close_worker() {
   local run_abs_close turnpid
   run_abs_close="$(_o_worker_option "$sess" @orchestratormaxxing_run_dir)"
   if [[ -d "$run_abs_close" ]]; then
-    turnpid="$(ls -1t "$run_abs_close"/turn-*.pid 2>/dev/null | head -1)"
+    # No pidfile is normal (the turn died before spawning): under bin/o's
+    # pipefail a failed glob must not abort close silently.
+    turnpid="$(ls -1t "$run_abs_close"/turn-*.pid 2>/dev/null | head -1 || true)"
     if [[ -n "$turnpid" ]] && [[ "$(cat "$turnpid" 2>/dev/null)" =~ ^[0-9]+$ ]]; then
       turnpid="$(cat "$turnpid")"
       if kill -0 "$turnpid" 2>/dev/null; then
-        kill -TERM -- "-$turnpid" 2>/dev/null || kill -TERM "$turnpid" 2>/dev/null
+        kill -TERM -- "-$turnpid" 2>/dev/null || kill -TERM "$turnpid" 2>/dev/null || true
         sleep 0.3
-        kill -KILL -- "-$turnpid" 2>/dev/null || kill -KILL "$turnpid" 2>/dev/null
+        kill -KILL -- "-$turnpid" 2>/dev/null || kill -KILL "$turnpid" 2>/dev/null || true
       fi
     fi
   fi
@@ -959,6 +1177,18 @@ _o_close_worker() {
   if _o_has_session "$sess"; then
     [[ "$as_json" == 1 ]] && _o_json_status unclosed "$sess" 'session survived kill'
     return 4
+  fi
+  # Only runtime-owned per-turn streams; contract, prompt, result and receipt
+  # remain as audit evidence. Interruption needs no /tmp cleanup path.
+  if [[ -d "$run_abs_close" ]]; then
+    command delegate-ledger scorecard abandon --run-dir "$run_abs_close" >/dev/null 2>&1 || true
+    python3 - "$run_abs_close" <<'PY'
+import os,re,sys
+for name in os.listdir(sys.argv[1]):
+    if re.fullmatch(r'turn-[0-9]+\.events\.jsonl(?:\.cursor)?',name):
+        try: os.unlink(os.path.join(sys.argv[1],name))
+        except FileNotFoundError: pass
+PY
   fi
   if [[ "$as_json" == 1 ]]; then
     _o_json_status closed "$sess" 'worker tree terminated'
@@ -1037,8 +1267,8 @@ print(json.dumps({"status":"reaped","dry_run":sys.argv[1]=="1","idle_minutes":in
   fi
 }
 
-_o_delegate_worker() {
-  local name="${1:-}" agent="" profile="" model="" selection_source="" run_dir="" as_json=0
+_o_delegate_worker() (
+  local name="${1:-}" agent="" profile="" model="" selection_source="" run_dir="" effort="" as_json=0
   [[ -n "$name" ]] || { echo 'o delegate: NAME is required' >&2; return 2; }
   shift
   while [[ $# -gt 0 ]]; do
@@ -1046,13 +1276,32 @@ _o_delegate_worker() {
       --agent) [[ $# -ge 2 ]] || { echo 'o delegate: --agent requires a value' >&2; return 2; }; agent="$2"; shift 2 ;;
       --profile) [[ $# -ge 2 ]] || { echo 'o delegate: --profile requires a value' >&2; return 2; }; profile="$2"; shift 2 ;;
       --run-dir) [[ $# -ge 2 ]] || { echo 'o delegate: --run-dir requires a value' >&2; return 2; }; run_dir="$2"; shift 2 ;;
+      --effort) [[ $# -ge 2 ]] || { echo 'o delegate: --effort requires a value' >&2; return 2; }; effort="$2"; shift 2 ;;
       --json) as_json=1; shift ;;
       *) echo "o delegate: unknown argument '$1'" >&2; return 2 ;;
     esac
   done
+  # Validate the reasoning budget FIRST, through oll's closed set (never a copy
+  # here: two lists of "what the provider accepts" drift and the drifted one
+  # fails open). Opt-in only — no measured per-model default is applied, so an
+  # unset delegation stays byte-identical on the wire (lq-aad4ca5a).
+  if [[ -n "$effort" ]]; then
+    effort="$(command oll --check-effort "$effort" </dev/null 2>/dev/null)" || {
+      [[ "$as_json" == 1 ]] && _o_json_status invalid_effort '' "unknown --effort; see oll --help"
+      return 2
+    }
+  fi
   [[ -n "$run_dir" ]] || { [[ "$as_json" == 1 ]] && _o_json_status invalid_contract '' '--run-dir required'; return 2; }
   if [[ -n "$agent" && -n "$profile" ]] || [[ -z "$agent" && -z "$profile" ]]; then
     [[ "$as_json" == 1 ]] && _o_json_status invalid_route '' 'choose exactly one of --profile or --agent'
+    return 2
+  fi
+  if _o_retired_planner "$agent" || _o_retired_planner "$profile"; then
+    if [[ "$as_json" == 1 ]]; then
+      _o_json_status invalid_route '' 'Plan with Codex or Claude'
+    else
+      echo 'o delegate: plan with Codex or Claude' >&2
+    fi
     return 2
   fi
   local route_fields="" canonical_profile="" canonical_agent="" canonical_model=""
@@ -1080,6 +1329,12 @@ _o_delegate_worker() {
       return 2
     fi
   fi
+  # Bare managed ids are Ollama. A qualified route must name Ollama
+  # explicitly to accept an effort measured on that provider.
+  if [[ -n "$effort" && "$model" != ollama-cloud/* && ( "$selection_source" == caller_override || "$model" == */* ) ]]; then
+    [[ "$as_json" == 1 ]] && _o_json_status unmeasured_effort_provider '' "--effort is measured only for ollama-cloud models; agent $agent uses $model"
+    return 2
+  fi
   local project_root run_abs contract brief contract_sha brief_sha sess prompt_text cwd_physical turn1_mode
   project_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
   cwd_physical="$(pwd -P)"
@@ -1102,17 +1357,66 @@ while True:
     return 2
   }
   contract="$run_abs/contract.md"; brief="$run_abs/brief.md"
-  if [[ ! -f "$contract" || ! -s "$contract" || -L "$contract" || -w "$contract" || \
-        ! -f "$brief" || ! -s "$brief" || -L "$brief" || -w "$brief" ]]; then
-    [[ "$as_json" == 1 ]] && _o_json_status invalid_contract '' 'contract.md and brief.md must be non-empty regular read-only files'
+  local invalid_detail
+  if ! invalid_detail="$(python3 - "$contract" "$brief" <<'PY'
+import os,stat,sys
+for path in sys.argv[1:]:
+    reason=''
+    try:
+        s=os.lstat(path)
+        if stat.S_ISLNK(s.st_mode): reason='is a symlink; provide a regular file'
+        elif not stat.S_ISREG(s.st_mode): reason='is not a regular file'
+        elif s.st_size==0: reason='is empty; write the bounded assignment or contract'
+        elif s.st_mode & 0o222:
+            import shlex
+            reason=f'is writable (mode {stat.S_IMODE(s.st_mode):04o}); run: chmod 444 '+shlex.quote(path)
+        elif not os.access(path,os.R_OK): reason='is unreadable'
+    except FileNotFoundError: reason='is missing'
+    except OSError: reason='cannot be inspected'
+    if reason:
+        print(path+' '+reason); raise SystemExit(1)
+PY
+)"; then
+    if [[ "$as_json" == 1 ]]; then _o_json_status invalid_contract '' "$invalid_detail"
+    else printf 'o delegate: %s\n' "$invalid_detail" >&2; fi
     return 2
   fi
   if ! turn1_mode="$(_o_validate_turn1_brief "$brief")"; then
     [[ "$as_json" == 1 ]] && _o_json_status invalid_turn1_task '' "$turn1_mode"
     return 2
   fi
+  if [[ "$selection_source" != caller_override ]]; then
+    local availability
+    if ! availability="$(OPENCODE_BIN= command oll --check-available-model "$model" --json </dev/null)"; then
+      if [[ "$as_json" == 1 ]]; then _o_json_status model_unavailable '' "$availability"
+      else printf 'o delegate: model preflight failed: %s\n' "$availability" >&2; fi
+      return 3
+    fi
+  fi
+  if ! command delegate-ledger scorecard check --run-dir "$run_abs" --lane o --model "$model" >/dev/null; then
+    [[ "$as_json" != 1 ]] || _o_json_status scorecard_refused '' 'Root scorecard required before dispatch'
+    return 3
+  fi
+  # A run directory belongs to one worker session, including before its first
+  # output. Refuse legacy runtime traces and atomically claim fresh admission;
+  # otherwise a concurrent/late handoff could publish into a new worker's run.
+  local prior_artifact
+  for prior_artifact in output.md binding.json handoff.json turn-1.prompt; do
+    if [[ -e "$run_abs/$prior_artifact" || -L "$run_abs/$prior_artifact" ]]; then
+      [[ "$as_json" == 1 ]] && _o_json_status invalid_contract '' 'run-dir already contains worker evidence; use a fresh run-dir'
+      return 2
+    fi
+  done
+  if ! (umask 077; mkdir -- "$run_abs/.delegation-started") 2>/dev/null; then
+    [[ "$as_json" == 1 ]] && _o_json_status invalid_contract '' 'run-dir is already claimed or unavailable; use a fresh run-dir'
+    return 2
+  fi
   contract_sha="$(_o_sha256 "$contract")" || return 2
   brief_sha="$(_o_sha256 "$brief")" || return 2
+  local sc_info sc_attempt sc_submitted=0
+  sc_info="$(command delegate-ledger scorecard start --run-dir "$run_abs" --lane o --model "$model")" || return 3
+  sc_attempt="$(printf '%s' "$sc_info" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("attempt") or "none")')"
+  trap 'if [[ "$sc_submitted" != 1 && "$sc_attempt" != none ]]; then command delegate-ledger scorecard end --attempt "$sc_attempt" --status infra >/dev/null 2>&1 || true; fi' EXIT
   # Dispatch is the natural sweep point (occ reaps orphans the same way): a new
   # delegation cleans up the workers earlier runs abandoned, so a forgotten
   # `o close` costs one idle window, not an unbounded pile of them.
@@ -1143,6 +1447,7 @@ while True:
       || ! _o_set_worker_option "$sess" @orchestratormaxxing_turn1_mode "$turn1_mode" \
       || ! _o_set_worker_option "$sess" @orchestratormaxxing_transport run \
       || ! _o_set_worker_option "$sess" @orchestratormaxxing_agent "$agent" \
+      || ! _o_set_worker_option "$sess" @orchestratormaxxing_scorecard_attempt "$sc_attempt" \
       || ! _o_set_worker_option "$sess" @orchestratormaxxing_model "$model"; then
     tmux kill-session -t "$(_o_tmux_target "$sess")" 2>/dev/null || true
     [[ "$as_json" == 1 ]] && _o_json_status ownership_failure "$sess" 'worker ownership binding failed; exact new session closed'
@@ -1153,25 +1458,34 @@ while True:
     [[ "$as_json" == 1 ]] && _o_json_status ownership_failure "$sess" 'worker profile binding failed; exact new session closed'
     return 4
   fi
+  # ALWAYS bound (a level or "unset") so dispatch can tell "no budget" from "the
+  # binding is gone". A budget that failed to bind must not run unbounded while
+  # the command line claims it was bounded: close the exact new session instead.
+  if ! _o_set_worker_option "$sess" @orchestratormaxxing_effort "${effort:-unset}"; then
+    tmux kill-session -t "$(_o_tmux_target "$sess")" 2>/dev/null || true
+    [[ "$as_json" == 1 ]] && _o_json_status ownership_failure "$sess" 'worker effort binding failed; exact new session closed'
+    return 4
+  fi
   _o_set_worker_option "$sess" @orchestratormaxxing_pending 1 || return 4
   if [[ "$turn1_mode" == "marked" ]]; then
     prompt_text="You are a delegated OpenCode worker in this project. Read the Root-authored brief at $brief and acceptance contract at $contract. Execute the complete bounded assignment inside the o-delegate-turn-1 marker block now."
   else
     prompt_text="You are a delegated OpenCode worker in this project. Read the Root-authored brief at $brief and acceptance contract at $contract. Treat the whole brief as the complete bounded turn-1 assignment and execute it now."
   fi
-  prompt_text+=" Never modify, grade, or certify either file. Work only within their scope. Give a bounded final handoff in this same session; Root alone runs acceptance, publishes output.md, and writes receipt.json."
+  prompt_text+=" Never modify, grade, or certify either file. Work only within their scope. View every listed reference before writing. A passing grader is necessary, never acceptance. Code introduced solely to move a grader metric without a product requirement is a failure: disclose it and stop. Use at most 3 grader attempts unless Root explicitly sets another limit; stop on repeated or nonshrinking failure diffs. Compare outputs against all references and list differences. Give a bounded final handoff in this same session; Root alone runs acceptance, publishes output.md, and writes receipt.json."
   if ! _o_submit_run_turn "$sess" "$agent" "" "$prompt_text"; then
     _o_set_worker_option "$sess" @orchestratormaxxing_pending 0 || true
     [[ "$as_json" == 1 ]] && _o_json_status unconfirmed "$sess" "worker preserved; attach with o ls $sess"
     return 1
   fi
+  sc_submitted=1
   if [[ "$as_json" == 1 ]]; then
-    python3 -c 'import json,sys; print(json.dumps({"status":"sent","session":sys.argv[1],"attach":"o ls "+sys.argv[1],"handoff":"o handoff "+sys.argv[1],"close":"o close "+sys.argv[1],"contract_sha256":sys.argv[2],"brief_sha256":sys.argv[3],"profile":sys.argv[4],"agent":sys.argv[5],"model":sys.argv[6],"selection_source":sys.argv[7],"cwd":sys.argv[8],"turn1_mode":sys.argv[9]},separators=(",",":")))' \
-      "$sess" "$contract_sha" "$brief_sha" "$profile" "$agent" "$model" "$selection_source" "$cwd_physical" "$turn1_mode"
+    python3 -c 'import json,sys; print(json.dumps({"status":"sent","session":sys.argv[1],"attach":"o ls "+sys.argv[1],"handoff":"o handoff "+sys.argv[1],"close":"o close "+sys.argv[1],"contract_sha256":sys.argv[2],"brief_sha256":sys.argv[3],"profile":sys.argv[4],"agent":sys.argv[5],"model":sys.argv[6],"selection_source":sys.argv[7],"cwd":sys.argv[8],"turn1_mode":sys.argv[9],"effort":sys.argv[10] or None},separators=(",",":")))' \
+      "$sess" "$contract_sha" "$brief_sha" "$profile" "$agent" "$model" "$selection_source" "$cwd_physical" "$turn1_mode" "$effort"
   else
     printf '%s\n' "$sess"
   fi
-}
+)
 
 _o_machine_main() {
   local verb="${1:-}"
@@ -1219,7 +1533,7 @@ o() {
     shift
   fi
 
-  local headless=0 attach=0 detach=0 prompt_text="" role="" feature="" agent="" workspace="shared"
+  local headless=0 attach=0 detach=0 prompt_text="" role="" feature="" agent="" workspace="shared" container_host="local"
   # Warp otherwise replaces OSC titles with its cwd/process-derived title.
   export WARP_DISABLE_AUTO_TITLE=true
   local opencode_args=()
@@ -1245,7 +1559,8 @@ o() {
         [[ $# -ge 2 ]] || { echo "o: --workspace requires shared|worktree|container" >&2; return 2; }
         workspace="$2"; shift 2 ;;
       -wt|--wt|--worktree) workspace="worktree"; shift ;;     # same as -W worktree
-      -c|--container)      workspace="container"; shift ;;    # same as -W container
+      -c|--container)      workspace="container"; container_host="local"; shift ;;   # container on THIS machine
+      -hc|--hosted-container) workspace="container"; container_host="hosted"; shift ;; # container on the GPU box, from anywhere
       --)
         shift
         while [[ $# -gt 0 ]]; do opencode_args+=("$1"); shift; done
@@ -1253,6 +1568,10 @@ o() {
       *) opencode_args+=("$1"); shift ;;
     esac
   done
+  if _o_retired_planner "$agent" || _o_retired_planner "$role"; then
+    echo 'o: plan with Codex or Claude' >&2
+    return 2
+  fi
   if [[ "$attach" == "1" && "$detach" == "1" ]]; then
     echo "o: --attach and --detach are mutually exclusive" >&2
     return 2
@@ -1271,7 +1590,7 @@ o() {
   # isolated worktree from bin/task-workspace; container = the launch wrapped
   # in `coder-ws ssh -t <slug> --` so OpenCode runs inside the Coder workspace
   # at the same absolute path. Resolved before any tmux session exists.
-  local launch_dir="$PWD" container_slug=""
+  local launch_dir="$PWD" container_slug="" container_path=""
   if [[ "$workspace" != "shared" ]]; then
     if [[ "$headless" == "1" || -n "$prompt_text" ]]; then
       echo "o: -W $workspace applies to interactive sessions only" >&2
@@ -1290,11 +1609,28 @@ o() {
         return 2
       }
       container_slug="$(basename "$PWD")"
-      # Readiness BEFORE any session exists (typed exit 2 from coder-ws, nothing created).
-      command coder-ws ssh "$container_slug" -- true >/dev/null 2>&1 || {
-        echo "o: Coder workspace '$container_slug' is not reachable — run: coder-ws status (then coder-ws start $container_slug)" >&2
+      # -c = the container on THIS machine (a Mac gets the -mac workspace on
+      # OrbStack); -hc = the GPU box's container, named after the project and
+      # mounted at ~/dev/<slug> THERE. `coder-ws ensure` creates it if missing,
+      # starts it if stopped, waits for the agent, and prints the in-container
+      # project path — before any session exists.
+      local ws_host="ubuntu" ensure_args=()
+      [[ "$container_host" == "local" && "$(uname -s 2>/dev/null)" == "Darwin" ]] && ws_host="mac"
+      if [[ "$ws_host" == "mac" ]]; then
+        container_slug="$container_slug-mac"
+        ensure_args=(--host mac --project "$PWD")
+        [[ -f "$HOME/.config/orchestratormaxxing/coder/mac-params.yaml" ]] \
+          && ensure_args+=(--parameter-file "$HOME/.config/orchestratormaxxing/coder/mac-params.yaml")
+      elif [[ "$(uname -s 2>/dev/null)" == "Darwin" ]]; then
+        ensure_args=(--project-dev-relative "$(basename "$PWD")")
+      else
+        ensure_args=(--project "$PWD")
+      fi
+      container_path="$(command coder-ws ensure "$container_slug" "${ensure_args[@]}")" || {
+        echo "o: Coder workspace '$container_slug' is not ready — run: coder-ws status" >&2
         return 2
       }
+      [[ -n "$container_path" ]] || container_path="$PWD"
       base="$base-ws"
     fi
   fi
@@ -1311,8 +1647,8 @@ o() {
   [[ "${ORCHESTRATORMAXXING_O_DELEGATED:-}" == "1" ]] \
     && env_args+=("ORCHESTRATORMAXXING_O_DELEGATED=1")
   local opencode_bin
-  opencode_bin="$(command -v opencode 2>/dev/null)" || {
-    echo "o: opencode is not installed or not on PATH" >&2
+  opencode_bin="$(_o_opencode_bin)" || {
+    echo "o: no executable opencode on PATH or at ~/.opencode/bin" >&2
     return 127
   }
 
@@ -1349,6 +1685,9 @@ o() {
     tmux new-session -d -s "$sess" -c "$PWD" \
       sh -c 'out="$1"; shift; exec "$@" >"$out" 2>&1' sh "$outfile" \
       "${env_args[@]}" occ "$prompt_text" ${agent_args[@]+"${agent_args[@]}"}
+    local pane
+    pane="$(tmux display-message -p -t "$(_o_tmux_target "$sess"):" '#{pane_id}' 2>/dev/null)"
+    command agent-tab-status idle "$pane" 2>/dev/null || true
     _o_register_role "$sess" "$role" "$feature"
     return 0
   fi
@@ -1357,17 +1696,45 @@ o() {
   # a one-shot (handled above), so no prompt flag reaches the TUI from here —
   # callers wanting a seeded interactive TUI forward opencode's own --prompt
   # through the pass-through args.
-  local tui_args=()
+  # --auto is the OpenCode equivalent of `c`'s --dangerously-skip-permissions:
+  # every `o`-launched session is the operator's own trusted environment, so
+  # auto-approve everything not explicitly denied (agent-guard's seatbelt, the
+  # explicit deny rules in the agents, and the read-only planners still block).
+  # A session wanting normal permission mode runs `opencode` directly.
+  local tui_args=(--auto)
+  local opencode_version remote_opencode_env=()
+  if [[ -n "$container_slug" ]]; then
+    opencode_version="$(command coder-ws ssh "$container_slug" -- opencode --version)" || return 2
+  else
+    opencode_version="$("$opencode_bin" --version 2>/dev/null)"
+  fi
+  if [[ "$opencode_version" == *v2.* ]]; then
+    tui_args+=(--standalone)
+    # V2's full TUI selects agents through config, not a removed --agent flag.
+    if [[ -n "$agent" ]]; then
+      local inline_config
+      inline_config="$(python3 - "$agent" <<'PYV2'
+import json,os,sys
+cfg=json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{}"))
+cfg["default_agent"]=sys.argv[1]
+print(json.dumps(cfg))
+PYV2
+)" || return 2
+      env_args+=("OPENCODE_CONFIG_CONTENT=$inline_config")
+      remote_opencode_env=(env "OPENCODE_CONFIG_CONTENT=$inline_config")
+      agent_args=()
+    fi
+  fi
   (( ${#agent_args[@]} )) && tui_args+=("${agent_args[@]}")
   (( ${#opencode_args[@]} )) && tui_args+=("${opencode_args[@]}")
 
   if [[ -n "${TMUX:-}" && "$detach" == "0" ]]; then
     if [[ -n "$container_slug" ]]; then
       command coder-ws ssh -t "$container_slug" -- bash -lc \
-        "cd $(printf '%q' "$PWD") && exec opencode $(_o_quote_args ${tui_args[@]+"${tui_args[@]}"})"
+        "cd $(printf '%q' "$container_path") && exec $(_o_quote_args ${remote_opencode_env[@]+"${remote_opencode_env[@]}"})opencode $(_o_quote_args ${tui_args[@]+"${tui_args[@]}"})"
       return $?
     fi
-    ( cd "$launch_dir" && command "$opencode_bin" ${tui_args[@]+"${tui_args[@]}"} )
+    ( cd "$launch_dir" && "${env_args[@]}" "$opencode_bin" ${tui_args[@]+"${tui_args[@]}"} )
     return $?
   fi
 
@@ -1391,7 +1758,7 @@ o() {
   local launch_cmd=("$opencode_bin" ${tui_args[@]+"${tui_args[@]}"})
   if [[ -n "$container_slug" ]]; then
     launch_cmd=(coder-ws ssh -t "$container_slug" -- bash -lc \
-      "cd $(printf '%q' "$PWD") && exec opencode $(_o_quote_args ${tui_args[@]+"${tui_args[@]}"})")
+      "cd $(printf '%q' "$container_path") && exec $(_o_quote_args ${remote_opencode_env[@]+"${remote_opencode_env[@]}"})opencode $(_o_quote_args ${tui_args[@]+"${tui_args[@]}"})")
   fi
   if [[ "$detach" == "1" ]]; then
     tmux new-session -d -s "$sess" -c "$launch_dir" \
@@ -1422,9 +1789,10 @@ exit 70' sh "$sess" "${env_args[@]}" "${launch_cmd[@]}" || create_rc=$?
   _o_bind_recovery "$sess"
   local pane
   pane="$(tmux display-message -p -t "$(_o_tmux_target "$sess"):" '#{pane_id}' 2>/dev/null)"
-  if [[ "$detach" == "1" ]]; then
-    command agent-tab-status idle "$pane" 2>/dev/null || true
-  fi
+  # Same unconditional birth title as c/g: the Warp tab shows the session name
+  # from the first moment, whether attached or detached. OpenCode's plugin
+  # takes over the title on the first lifecycle event (session.created).
+  command agent-tab-status idle "$pane" 2>/dev/null || true
   _o_register_role "$sess" "$role" "$feature"
   if [[ "$detach" == "1" ]]; then
     printf '%s\n' "$sess"
